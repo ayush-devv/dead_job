@@ -1,0 +1,5 @@
+# Private notes and personal evidence: never publish
+docs/private/
+
+# OS / editor noise
+.DS_Store
