@@ -94,6 +94,7 @@ sequenceDiagram
 | [0001](adr/0001-orchestration-model.md) | Orchestration model: a code engine with a server driver (headless `claude -p` per job, the member's own token) and a laptop plugin driver | **Accepted** 2026-11-29 (pilot gates open) |
 | [0002](adr/0002-build-and-run-location.md) | Development on a personal laptop with personal accounts; the team server is a home or office Linux machine reached over Tailscale; folder renamed to `snoozehire` | **Accepted** 2026-11-29 |
 | [0003](adr/0003-agent-architecture-layers.md) | Agent layers: no third-party agent framework. Durable-execution spine (DBOS, pending a spike) + Claude Code brain + Skills know-how + tiered browser hands + evaluator–optimizer loop | **Accepted** 2026-11-29 (DBOS spike pending; fallback is a custom spine) |
+| [0004](adr/0004-engine-language-runtime.md) | Engine language: Python 3.12+ with `uv` (DBOS, Playwright, MCP SDK, FastAPI, pydantic) | **Accepted** 2026-11-29 |
 
 ## 6. Risks (early; a full failure-mode review happens after the core decisions)
 
@@ -111,11 +112,12 @@ sequenceDiagram
 
 In decision order. ADR numbers are fixed where earlier ADRs already reference them.
 
-1. **ADR-0004: engine language and runtime** (Python vs TypeScript). It must support the spine library (DBOS: both), Playwright (both), and reuse of JobSpy and Resume-Matcher (Python).
-3. **ADR-0009: data model and storage:** per-member records, idempotency keys, an encrypted secret store. Mostly follows from the spine's database (SQLite vs Postgres).
-4. **ADR-0011: packaging and deployment:** home-server install (for example a container compose file on Ubuntu with Tailscale) and the laptop plugin.
-4. **ADR-0005: browser runtime and LinkedIn sign-in on the server:** Playwright profiles, a remote sign-in view over Tailscale.
-5. **ADR-0006: Gmail access and OTP isolation:** app password vs OAuth, scoped reads.
-6. **ADR-0007: security model:** isolation between members, prompt-injection containment, secrets.
-7. **ADR-0008: web console and notifications:** console stack, WhatsApp official API vs alternatives, Google Sheets sync, inbound webhooks on a private server.
-8. **ADR-0010: license.**
+1. **ADR-0005: browser runtime, LinkedIn sign-in on the server, and gating Submit on unknown portals.** The hardest open problem. It decides tier 2 (Playwright MCP behind the engine vs our own `observe / act / extract` tools) and per-member browser profiles.
+2. **ADR-0009: data model and storage:** per-member records, idempotency keys, an encrypted secret store; SQLite vs Postgres on the server.
+3. **ADR-0007: security model:** isolation between members, prompt-injection containment, secrets.
+4. **ADR-0006: Gmail access and OTP isolation:** app password vs OAuth, scoped reads.
+5. **ADR-0008: web console and notifications:** console UI stack, WhatsApp official API vs alternatives, Google Sheets sync, inbound webhooks on a private server.
+6. **ADR-0011: packaging and deployment:** home-server install (container compose on Ubuntu with Tailscale) and the laptop plugin.
+7. **ADR-0010: license.** Quick, and worth doing soon, because the repo is already public and we plan to reuse Apache/MIT code.
+
+After these: a full risk and failure-mode review, then a build plan that starts with the spikes (DBOS checks + ADR-0001 pilot gates).
