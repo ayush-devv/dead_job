@@ -1,0 +1,39 @@
+name: New job source
+description: Ask for (or offer) a discovery source adapter (X1, BF16, BF21, BF22).
+title: "[new source] <source name>"
+labels: ["new-source", "module:A"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Sources follow the `SourceAdapter` contract, return normalised postings, tell
+        "blocked" apart from "zero results", and ship offline fixtures. No proxies, no
+        scraping of personal profiles, and **no personal data** in this issue.
+  - type: input
+    id: source
+    attributes:
+      label: Source name and URL
+    validations:
+      required: true
+  - type: dropdown
+    id: access
+    attributes:
+      label: How is it accessed?
+      options:
+        - Public API
+        - Public HTML pages
+        - Email alerts
+        - Needs a signed-in account
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: terms
+    attributes:
+      label: Terms of service notes
+      description: Anything in the site's terms about automated access.
+  - type: textarea
+    id: fields
+    attributes:
+      label: Fields available
+      description: Title, company, location, description, apply link, IDs, salary, posted date...

@@ -1,0 +1,12 @@
+# Same bytes on macOS, Linux and Windows (fixture hashes, ruff format --check).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.gz binary
+*.zip binary

@@ -3,3 +3,33 @@ docs/private/
 
 # OS / editor noise
 .DS_Store
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+/engine/build/
+/engine/dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local runtime data: never commit databases, secrets or evidence
+.env
+.env.*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.kek
+/data/
+/evidence/

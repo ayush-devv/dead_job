@@ -1,0 +1,522 @@
+"""Configuration schema (G1, G2, A2, A4, A8, LOC1-LOC7, S1, S6, T4, T7, H1, H4, H6, H10,
+C5-C7, E6, E7, M1, M3, PV1, PV6, TM5-TM8).
+
+One persistent config per member (G1). The schema forbids unknown keys and validates on
+load so mistakes produce clear errors (G2); changes apply on the next run with no prompt
+editing. Defaults are the locked product defaults from ``docs/requirements.md`` §12;
+values marked ``[A]`` there are assumptions that can be tuned.
+
+The loader (YAML file -> :class:`SnoozeHireConfig`, page-count suggestion for A2) is
+implemented by ``snoozehire.config`` (core).
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, time
+from enum import StrEnum
+from pathlib import Path
+from typing import Protocol, Self, runtime_checkable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import EmailStr, Field, field_validator, model_validator
+
+from ._base import ContractModel, MemberId
+from .driver import ModelTier
+from .jobs import Salary, SourceKind
+from .policy import AutonomyAction
+from .resume import Level
+
+__all__ = [
+    "CONFIG_SCHEMA_VERSION",
+    "AtsLoopConfig",
+    "AutonomyConfig",
+    "CapsConfig",
+    "ConfigProvider",
+    "ConsoleConfig",
+    "EvidenceConfig",
+    "LocationConfig",
+    "MailConfig",
+    "MemberInfo",
+    "MemberRole",
+    "ModelBudgetConfig",
+    "NotifyConfig",
+    "OutreachConfig",
+    "RemoteMode",
+    "RoleFamily",
+    "RunMode",
+    "RunWindow",
+    "ScheduleConfig",
+    "ScreeningConfig",
+    "SearchConfig",
+    "ServerConfig",
+    "SheetConfig",
+    "SnoozeHireConfig",
+    "StorageConfig",
+    "UnknownLocationPolicy",
+]
+
+CONFIG_SCHEMA_VERSION = 1
+"""Bump with a migration note whenever the config schema changes (IN4)."""
+
+_CRON = re.compile(r"^\s*\S+(\s+\S+){4}\s*$")
+_ISO2 = re.compile(r"^[A-Z]{2}$")
+
+
+def _check_timezone(name: str) -> str:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        msg = f"unknown time zone {name!r}; use an IANA name such as 'Asia/Kolkata'"
+        raise ValueError(msg) from exc
+    return name
+
+
+class RemoteMode(StrEnum):
+    """Remote-job switch, independent of the city list (LOC4)."""
+
+    IN_COUNTRY = "in_country"
+    ANYWHERE = "anywhere"
+    NONE = "none"
+
+
+class UnknownLocationPolicy(StrEnum):
+    """What to do when a job's location stays unknown (LOC5)."""
+
+    PARK = "park"
+    SKIP = "skip"
+
+
+class RoleFamily(StrEnum):
+    """SDE role families accepted by screening (A4, Q1)."""
+
+    GENERAL = "general"
+    BACKEND = "backend"
+    FRONTEND = "frontend"
+    FULL_STACK = "full_stack"
+    MOBILE = "mobile"
+    ML = "ml"
+    DATA = "data"
+    INFRA = "infra"
+    SECURITY = "security"
+    EMBEDDED = "embedded"
+
+
+class RunMode(StrEnum):
+    """Laptop (plugin, localhost console) or team server (TM1, TM8)."""
+
+    LAPTOP = "laptop"
+    SERVER = "server"
+
+
+class MemberRole(StrEnum):
+    """Console roles (TM6): an admin never sees members' secrets or private data."""
+
+    MEMBER = "member"
+    ADMIN = "admin"
+
+
+# --------------------------------------------------------------------------- sections
+
+
+class SearchConfig(ContractModel):
+    """One saved search (A1, A2, BF22)."""
+
+    name: str = Field(min_length=1)
+    source: SourceKind = SourceKind.LINKEDIN_SEARCH
+    keywords: list[str] = Field(default_factory=list[str])
+    locations: list[str] = Field(default_factory=list[str])
+    remote: bool | None = None
+    recency_days: int = Field(default=7, ge=1, le=90)
+    levels: list[Level] = Field(default_factory=list[Level])
+    pages: int | None = Field(
+        default=None,
+        ge=1,
+        le=40,
+        description="Result pages per run; None uses the suggestion from the caps (A2).",
+    )
+    companies: list[str] = Field(default_factory=list[str], description="BF22 target companies.")
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _has_target(self) -> Self:
+        if not self.keywords and not self.companies:
+            msg = f"search {self.name!r} needs keywords or companies"
+            raise ValueError(msg)
+        return self
+
+
+class LocationConfig(ContractModel):
+    """Location and language targeting (LOC1-LOC7)."""
+
+    cities: list[str] = Field(
+        default_factory=list[str], description="Empty means any location (LOC1)."
+    )
+    countries: list[str] = Field(default_factory=list[str], description="ISO 3166-1 alpha-2.")
+    remote: RemoteMode = RemoteMode.IN_COUNTRY
+    unknown_location: UnknownLocationPolicy = UnknownLocationPolicy.PARK
+    jd_languages: list[str] = Field(default_factory=lambda: ["en"], min_length=1)
+    spoken_languages: list[str] = Field(default_factory=lambda: ["en"])
+    extra_aliases: dict[str, list[str]] = Field(
+        default_factory=dict[str, list[str]],
+        description="Extra city aliases on top of the shipped table (LOC2).",
+    )
+
+    @field_validator("countries")
+    @classmethod
+    def _iso2(cls, value: list[str]) -> list[str]:
+        codes = [c.strip().upper() for c in value]
+        bad = [c for c in codes if not _ISO2.fullmatch(c)]
+        if bad:
+            msg = f"countries must be ISO 3166-1 alpha-2 codes, got {bad}"
+            raise ValueError(msg)
+        return codes
+
+
+class ScreeningConfig(ContractModel):
+    """Job-fit screening rules (A4, BF13-BF15, BF17)."""
+
+    role_families: list[RoleFamily] = Field(default_factory=lambda: list(RoleFamily))
+    levels: list[Level] = Field(default_factory=list[Level], description="Empty means any.")
+    years_ceiling: float | None = Field(
+        default=None, ge=0, description="Skip jobs requiring more years than this (A4)."
+    )
+    min_stack_match: float = Field(default=0.5, ge=0.0, le=1.0, description="BF15.")
+    pay_floor: Salary | None = None
+    company_blocklist: list[str] = Field(default_factory=list[str])
+    bad_words: list[str] = Field(default_factory=list[str])
+    bad_word_exceptions: list[str] = Field(default_factory=list[str])
+    title_exclude: list[str] = Field(default_factory=list[str])
+    allow_clearance_required: bool = False
+
+
+class CapsConfig(ContractModel):
+    """Daily caps and limits, conservative by default (S1, S6, A8, O5, O7, E2, BF4, R4)."""
+
+    applications_per_day: int = Field(default=25, ge=0, le=200)
+    emails_per_day: int = Field(default=25, ge=0, le=200)
+    linkedin_actions_per_day: int = Field(default=220, ge=0, le=2000)
+    post_scans_per_day: int = Field(default=1, ge=0, le=24)
+    posts_per_scan: int = Field(default=100, ge=1, le=1000)
+    inbox_checks_per_day: int = Field(default=4, ge=0, le=48)
+    account_creations_per_day: int = Field(default=3, ge=0, le=50)
+    active_applications_per_company: int = Field(default=2, ge=1, le=50)
+    contacts_per_company: int = Field(default=2, ge=1, le=50)
+    reapply_cooldown_days: int = Field(default=90, ge=0, le=730)
+    follow_up_days: int = Field(default=5, ge=1, le=60)
+    ghosted_after_days: int = Field(default=21, ge=1, le=365)
+    bounce_pause_rate: float = Field(default=0.05, gt=0.0, le=1.0)
+    email_spacing_seconds_min: int = Field(default=45, ge=0)
+    email_spacing_seconds_max: int = Field(default=90, ge=0)
+    otp_reads_per_form: int = Field(default=2, ge=1, le=2)
+    adapter_failures_before_pause: int = Field(default=3, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _spacing(self) -> Self:
+        if self.email_spacing_seconds_min > self.email_spacing_seconds_max:
+            msg = "email_spacing_seconds_min must not exceed email_spacing_seconds_max"
+            raise ValueError(msg)
+        return self
+
+
+class ModelBudgetConfig(ContractModel):
+    """Per-application model budget and per-run budget stop (T4, T5, T7)."""
+
+    max_turns_known_portal: int = Field(default=15, ge=1, le=200)
+    max_turns_unknown_portal: int = Field(default=40, ge=1, le=400)
+    max_input_tokens_per_application: int = Field(default=3_000_000, ge=1)
+    max_output_tokens_per_application: int = Field(default=25_000, ge=1)
+    max_baseline_context_tokens: int = Field(default=40_000, ge=1)
+    max_input_tokens_per_run: int | None = Field(default=None, ge=1, description="T4 stop.")
+    model_for_tier: dict[ModelTier, str] = Field(
+        default_factory=lambda: {
+            ModelTier.CHEAP: "haiku",
+            ModelTier.STANDARD: "sonnet",
+            ModelTier.STRONG: "opus",
+        },
+        description="Claude Code model alias per tier (T5).",
+    )
+
+
+class AtsLoopConfig(ContractModel):
+    """The tailor/scan loop (C5, C6, C7)."""
+
+    target_score: float = Field(default=90.0, ge=0.0, le=100.0)
+    max_iterations: int = Field(default=3, ge=1, le=10)
+    early_stop_on_genuine_gaps: bool = True
+    evaluator_weight: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="[A] Share of the LLM rubric in the combined score; the rest is the "
+        "deterministic ATS score (C4).",
+    )
+
+
+class RunWindow(ContractModel):
+    """The active window, e.g. overnight, in the member's time zone (H10, S1)."""
+
+    start: time
+    end: time
+    timezone: str = "UTC"
+    days: list[int] = Field(
+        default_factory=lambda: [0, 1, 2, 3, 4, 5, 6],
+        description="Weekdays (Monday=0) on which a window starts.",
+    )
+    keep_awake: bool = True
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _quoted_time(cls, value: object) -> object:
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            msg = "write times as quoted 'HH:MM' strings (unquoted 22:00 is a number in YAML)"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, value: str) -> str:
+        return _check_timezone(value)
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, value: list[int]) -> list[int]:
+        if not value or any(d < 0 or d > 6 for d in value):
+            msg = "days must be a non-empty list of weekday numbers 0 (Monday) to 6 (Sunday)"
+            raise ValueError(msg)
+        return sorted(set(value))
+
+    def contains(self, moment: datetime) -> bool:
+        """True when the aware datetime ``moment`` falls inside the window. A window whose
+        end is before its start runs past midnight and belongs to its start day."""
+        if moment.tzinfo is None:
+            msg = "moment must be timezone-aware"
+            raise ValueError(msg)
+        local = moment.astimezone(ZoneInfo(self.timezone))
+        now = local.time().replace(tzinfo=None)
+        weekday = local.weekday()
+        if self.start == self.end:
+            return weekday in self.days
+        if self.start < self.end:
+            return weekday in self.days and self.start <= now < self.end
+        if now >= self.start:
+            return weekday in self.days
+        if now < self.end:
+            return (weekday - 1) % 7 in self.days
+        return False
+
+
+class ScheduleConfig(ContractModel):
+    """Cron schedules per module, evaluated in the member's time zone (H1)."""
+
+    apply: str = "0 23 * * *"
+    discovery: str = "30 22 * * *"
+    collector: str = "0 22 * * *"
+    mail_monitor: str = "*/45 * * * *"
+    linkedin_inbox: str = "0 9,13,18,22 * * *"
+    follow_ups: str = "0 10 * * *"
+
+    @field_validator("*")
+    @classmethod
+    def _cron(cls, value: str) -> str:
+        if not _CRON.fullmatch(value):
+            msg = f"{value!r} is not a 5-field cron expression"
+            raise ValueError(msg)
+        return value.strip()
+
+
+class AutonomyConfig(ContractModel):
+    """Per-action autonomy switches (H6). Fully automatic after setup (Q3), except account
+    creation and portal sign-in, which are opt-in (B3, B5). Caps always apply."""
+
+    submit: bool = True
+    otp: bool = True
+    account_creation: bool = False
+    portal_sign_in: bool = False
+    outreach_send: bool = True
+
+    def allows(self, action: AutonomyAction) -> bool:
+        """Return the switch for ``action``."""
+        switches = {
+            AutonomyAction.SUBMIT: self.submit,
+            AutonomyAction.OTP: self.otp,
+            AutonomyAction.ACCOUNT_CREATION: self.account_creation,
+            AutonomyAction.PORTAL_SIGN_IN: self.portal_sign_in,
+            AutonomyAction.OUTREACH_SEND: self.outreach_send,
+        }
+        return switches[action]
+
+
+class MailConfig(ContractModel):
+    """Gmail over IMAP/SMTP with an app password (M1, M3, ADR-0006)."""
+
+    enabled: bool = False
+    address: EmailStr | None = None
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    app_password_secret: str = Field(
+        default="mail/app_password", description="Vault secret name, never the password."
+    )
+    sender_address: EmailStr | None = Field(
+        default=None, description="Optional separate sender mailbox (M3)."
+    )
+
+    @model_validator(mode="after")
+    def _address_when_enabled(self) -> Self:
+        if self.enabled and self.address is None:
+            msg = "mail.address is required when mail is enabled"
+            raise ValueError(msg)
+        return self
+
+
+class OutreachConfig(ContractModel):
+    """Cold outreach to hiring-post authors who ask for email (O1-O7, S6)."""
+
+    enabled: bool = True
+    campaign: str = Field(default="default", min_length=1)
+    reacher_url: str | None = Field(
+        default=None, description="Self-hosted Reacher endpoint, e.g. http://localhost:8080."
+    )
+    require_genuineness_check: bool = True
+    send_follow_up: bool = True
+
+
+class NotifyConfig(ContractModel):
+    """Notification channels (E6, ADR-0008). The console view is always on."""
+
+    email_digest: bool = True
+    digest_hour: int = Field(default=8, ge=0, le=23)
+    whatsapp_number: str | None = Field(default=None, pattern=r"^\+[1-9]\d{6,14}$")
+
+
+class SheetConfig(ContractModel):
+    """Optional one-way Google Sheets sync via a service account (E7, ADR-0008)."""
+
+    google_sheet_id: str | None = None
+    sync_enabled: bool = False
+
+    @model_validator(mode="after")
+    def _id_when_enabled(self) -> Self:
+        if self.sync_enabled and not self.google_sheet_id:
+            msg = "sheet.google_sheet_id is required when sync is enabled"
+            raise ValueError(msg)
+        return self
+
+
+class EvidenceConfig(ContractModel):
+    """Evidence retention (PV6, BF3)."""
+
+    keep_confirmation_screenshots: bool = True
+    keep_error_screenshots: bool = True
+    compress_pages: bool = True
+    trace_retention_days: int = Field(default=30, ge=1, le=3650)
+
+
+class StorageConfig(ContractModel):
+    """Where data lives; None picks the per-OS user data directory (ADR-0009)."""
+
+    data_dir: Path | None = None
+    database_url: str | None = Field(
+        default=None, description="SQLAlchemy URL; None means SQLite in data_dir."
+    )
+
+
+class ConsoleConfig(ContractModel):
+    """Web console binding (TM5, ADR-0007). Laptop mode binds to localhost only."""
+
+    mode: RunMode = RunMode.LAPTOP
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def _laptop_is_local(self) -> Self:
+        if self.mode is RunMode.LAPTOP and self.host not in {"127.0.0.1", "localhost", "::1"}:
+            msg = "laptop mode must bind the console to localhost (ADR-0007)"
+            raise ValueError(msg)
+        return self
+
+
+# --------------------------------------------------------------------------- root
+
+
+class SnoozeHireConfig(ContractModel):
+    """The whole per-member configuration (G1)."""
+
+    schema_version: int = Field(default=CONFIG_SCHEMA_VERSION, ge=1)
+    member_id: MemberId = "local"
+    timezone: str | None = Field(default=None, description="IANA zone; None = system zone.")
+    dry_run: bool = Field(default=False, description="Everything except submit and send (H4).")
+    telemetry: bool = Field(default=False, description="Off by default, opt-in only (PV1).")
+    searches: list[SearchConfig] = Field(default_factory=list[SearchConfig])
+    locations: LocationConfig = Field(default_factory=LocationConfig)
+    screening: ScreeningConfig = Field(default_factory=ScreeningConfig)
+    caps: CapsConfig = Field(default_factory=CapsConfig)
+    budgets: ModelBudgetConfig = Field(default_factory=ModelBudgetConfig)
+    ats_loop: AtsLoopConfig = Field(default_factory=AtsLoopConfig)
+    run_window: RunWindow | None = None
+    schedules: ScheduleConfig = Field(default_factory=ScheduleConfig)
+    autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
+    mail: MailConfig = Field(default_factory=MailConfig)
+    outreach: OutreachConfig = Field(default_factory=OutreachConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    sheet: SheetConfig = Field(default_factory=SheetConfig)
+    evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
+    console: ConsoleConfig = Field(default_factory=ConsoleConfig)
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, value: str | None) -> str | None:
+        return None if value is None else _check_timezone(value)
+
+    @model_validator(mode="after")
+    def _unique_search_names(self) -> Self:
+        names = [s.name for s in self.searches]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            msg = f"search names must be unique, duplicated: {dupes}"
+            raise ValueError(msg)
+        if self.schema_version > CONFIG_SCHEMA_VERSION:
+            msg = (
+                f"config schema_version {self.schema_version} is newer than this engine "
+                f"supports ({CONFIG_SCHEMA_VERSION}); upgrade SnoozeHire"
+            )
+            raise ValueError(msg)
+        return self
+
+
+class MemberInfo(ContractModel):
+    """A team member as the server knows them (TM2, TM6). No secrets here."""
+
+    id: MemberId
+    display_name: str = Field(min_length=1)
+    role: MemberRole = MemberRole.MEMBER
+    active: bool = True
+    tailscale_login: str | None = Field(default=None, description="Identity header value (TM5).")
+
+
+class ServerConfig(ContractModel):
+    """Team-server settings (TM1, TM7)."""
+
+    server_concurrency: int = Field(default=3, ge=1, le=32)
+    per_member_linkedin_concurrency: int = Field(default=1, ge=1, le=1)
+    members: list[MemberInfo] = Field(default_factory=list[MemberInfo])
+
+    @model_validator(mode="after")
+    def _unique_members(self) -> Self:
+        ids = [m.id for m in self.members]
+        if len(ids) != len(set(ids)):
+            msg = "member ids must be unique"
+            raise ValueError(msg)
+        return self
+
+
+@runtime_checkable
+class ConfigProvider(Protocol):
+    """Gives each run its member's validated config (G1, G2). Implemented by core."""
+
+    def get(self, member_id: MemberId) -> SnoozeHireConfig:
+        """Return the member's config or raise :class:`~snoozehire.contracts.errors.ConfigError`."""
+        ...

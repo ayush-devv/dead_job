@@ -1,0 +1,89 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "snoozehire"
+version = "0.1.0.dev0"
+description = "Get hired while you snooze: an open-source, truthful, safety-first job-application agent that runs on Claude Code."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "SnoozeHire contributors" }]
+keywords = ["job-search", "automation", "claude-code", "ats", "mcp"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+# Runtime dependencies for every module in docs/build/BUILD_BRIEF.md section 4.
+# Exact versions are pinned in uv.lock (SEC3).
+dependencies = [
+    # contracts, config (G1, G2)
+    "pydantic[email]>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0.2",
+    "jsonschema>=4.23",
+    "platformdirs>=4.3",
+    "tzdata>=2024.2",
+    "tzlocal>=5.2",
+    # cli
+    "typer>=0.15",
+    "rich>=13.9",
+    # core: store, migrations, vault, policy (E1, IN4, SEC1, R1)
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "keyring>=25.5",
+    "cryptography>=43.0",
+    "filelock>=3.16",
+    # spine: durable workflows, MCP tool server (ADR-0001, ADR-0003)
+    "dbos>=1.0",
+    "mcp>=1.2",
+    "anyio>=4.6",
+    # http, browser (ADR-0005, BF1)
+    "httpx>=0.28",
+    "playwright>=1.49",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.3",
+    "pillow>=11.0",
+    # resume: import, scoring, rendering, parse check (ON2, C4, C8, C11, BF18, BF19)
+    "pypdf>=5.1",
+    "pdfminer.six>=20240706",
+    "python-docx>=1.1.2",
+    "reportlab>=4.2",
+    "pylatexenc>=2.10",
+    "rapidfuzz>=3.10",
+    # discovery and screening (BF16, LOC7)
+    "python-jobspy>=1.1.80",
+    "langdetect>=1.0.9",
+    # outreach (O1, BF24)
+    "dnspython>=2.7",
+    # console and notifiers (TM5, E6, E7, ADR-0008)
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "jinja2>=3.1.4",
+    "python-multipart>=0.0.18",
+    "itsdangerous>=2.2",
+    "openpyxl>=3.1.5",
+    "gspread>=6.1",
+    "google-auth>=2.36",
+]
+
+[project.scripts]
+snoozehire = "snoozehire.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ayush-devv/dead_job"
+Issues = "https://github.com/ayush-devv/dead_job/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/snoozehire"]

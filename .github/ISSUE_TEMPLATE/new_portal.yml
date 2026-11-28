@@ -1,0 +1,37 @@
+name: New portal
+description: Ask for (or offer) a tier-1 apply adapter for a portal (X2, X4, B1).
+title: "[new portal] <portal name>"
+labels: ["new-portal", "module:B"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Adapters follow the `ApplyAdapter` contract and ship offline fixtures and tests.
+        **No personal data** in this issue or in fixtures: use the synthetic persona Asha Test.
+  - type: input
+    id: portal
+    attributes:
+      label: Portal name and typical apply URL pattern
+      description: e.g. "Example ATS, https://jobs.example.com/<company>/<job>"
+    validations:
+      required: true
+  - type: textarea
+    id: flow
+    attributes:
+      label: Application flow
+      description: Steps, account requirements, email verification, file uploads, review page.
+    validations:
+      required: true
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Safety checklist
+      options:
+        - label: The flow does not need CAPTCHA solving or bot-detection evasion.
+          required: true
+        - label: I can provide scrubbed HTML fixtures without personal data.
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Will you contribute the adapter?
+      options: ["Yes", "Maybe, with help", "No"]

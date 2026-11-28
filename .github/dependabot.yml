@@ -1,0 +1,12 @@
+# Dependency update PRs (SEC3, ADR-0007). Versions stay pinned in uv.lock.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

@@ -1,0 +1,51 @@
+name: Portal broke
+description: An apply adapter or playbook stopped working on a portal (R4, X7).
+title: "[portal broke] <portal>: <what fails>"
+labels: ["portal-broke", "module:B"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Do not paste personal data**: no names, emails, phone numbers,
+        salaries, job IDs, company names from your own search, or unredacted screenshots.
+        Describe the page structure instead, or attach a scrubbed HTML snapshot.
+  - type: input
+    id: portal
+    attributes:
+      label: Portal
+      description: Workday, Greenhouse, Lever, Ashby, LinkedIn Easy Apply, ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SnoozeHire version
+      description: Output of `snoozehire --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Where did it fail?
+      options:
+        - Detecting the portal
+        - Signing in / account
+        - Filling fields
+        - Uploading the resume
+        - Email verification code (OTP)
+        - Submit / confirmation detection
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The park reason or error shown in the run report, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: snapshot
+    attributes:
+      label: Scrubbed evidence (optional)
+      description: A scrubbed step trace or HTML snippet. Remove every personal detail first.

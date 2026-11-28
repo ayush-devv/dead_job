@@ -1,0 +1,426 @@
+"""The policy layer contract: caps, budgets, idempotency, kill switch, autonomy (R1, H2,
+H6, H7, S1, S6, S7, T4, T7, PR-4, PR-6).
+
+**Every side effect goes through the policy layer** (BUILD_BRIEF rule 3). The flow is::
+
+    decision = await policy.check(request)          # optional dry check (console, planning)
+    auth = await policy.authorize(request)          # atomically: kill switch, pause,
+                                                    # autonomy, caps, reserve idempotency key
+    ...perform the side effect...
+    await policy.complete(auth, SideEffectOutcome.DONE)   # or NOT_PERFORMED / UNCERTAIN
+
+Idempotency keys are deterministic (:class:`IdempotencyKey`) and backed by a unique
+database constraint in the store, so a second submit or send for the same job or
+contact is refused even across overlapping runs and crashes (R1, H3).
+
+Implemented by ``snoozehire.policy`` (core).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from enum import StrEnum
+from typing import Protocol, Self, runtime_checkable
+
+from pydantic import AwareDatetime, Field, JsonValue, PositiveFloat, model_validator
+
+from ._base import ContractModel, FrozenContractModel, Identifier, MemberId, OpportunityId, utc_now
+from .driver import Usage
+
+__all__ = [
+    "BUDGET_SCOPES",
+    "AuditEvent",
+    "AuditSink",
+    "Authorization",
+    "AutonomyAction",
+    "BudgetCharge",
+    "BudgetKind",
+    "BudgetScope",
+    "IdempotencyKey",
+    "KillSwitch",
+    "KillSwitchState",
+    "ModuleName",
+    "PauseReason",
+    "PolicyDecision",
+    "PolicyRefusal",
+    "PolicyService",
+    "SideEffectKind",
+    "SideEffectOutcome",
+    "SideEffectRequest",
+]
+
+
+class SideEffectKind(StrEnum):
+    """Side effects that must pass the policy layer (H2, R1, ADR-0001 design rule 2)."""
+
+    SUBMIT_APPLICATION = "submit_application"
+    SEND_EMAIL = "send_email"
+    CREATE_ACCOUNT = "create_account"
+    FETCH_OTP = "fetch_otp"
+    FILL_CREDENTIAL = "fill_credential"
+    LINKEDIN_ACTION = "linkedin_action"
+
+
+_KEYED_SIDE_EFFECTS = frozenset(
+    {SideEffectKind.SUBMIT_APPLICATION, SideEffectKind.SEND_EMAIL, SideEffectKind.CREATE_ACCOUNT}
+)
+
+
+class AutonomyAction(StrEnum):
+    """Per-action autonomy switches (H6). Defaults live in the config (contracts.config)."""
+
+    SUBMIT = "submit"
+    OTP = "otp"
+    ACCOUNT_CREATION = "account_creation"
+    PORTAL_SIGN_IN = "portal_sign_in"
+    OUTREACH_SEND = "outreach_send"
+
+
+class ModuleName(StrEnum):
+    """Engine modules that can be paused individually (H7)."""
+
+    APPLY = "apply"
+    DISCOVERY = "discovery"
+    COLLECTOR = "collector"
+    OUTREACH = "outreach"
+    MONITOR = "monitor"
+    INBOX = "inbox"
+
+
+class PauseReason(StrEnum):
+    """Why a module paused itself or was paused (H7)."""
+
+    MANUAL = "manual"
+    LINKEDIN_WARNING = "linkedin_warning"
+    BOUNCE_THRESHOLD = "bounce_threshold"
+    BUDGET_STOP = "budget_stop"
+    ADAPTER_FAILURES = "adapter_failures"
+    TOKEN_INVALID = "token_invalid"  # noqa: S105 - an enum label, not a secret
+    OUTSIDE_RUN_WINDOW = "outside_run_window"
+
+
+class BudgetScope(StrEnum):
+    """What a budget counter is keyed by."""
+
+    DAY = "day"
+    """Per member, per local calendar day in the member's time zone (S1)."""
+    APPLICATION = "application"
+    """Per opportunity (T7)."""
+    FORM = "form"
+    """Per application form (BF4)."""
+    COMPANY = "company"
+    """Per normalised company within the cooldown period (A8, O7)."""
+    RUN = "run"
+    """Per scheduled run (T4)."""
+
+
+class BudgetKind(StrEnum):
+    """Every cap and budget the policy layer enforces (S1, S6, T4, T7, A8, O7, BF4)."""
+
+    APPLICATIONS_PER_DAY = "applications_per_day"
+    EMAILS_PER_DAY = "emails_per_day"
+    LINKEDIN_ACTIONS_PER_DAY = "linkedin_actions_per_day"
+    POST_SCANS_PER_DAY = "post_scans_per_day"
+    INBOX_CHECKS_PER_DAY = "inbox_checks_per_day"
+    ACCOUNT_CREATIONS_PER_DAY = "account_creations_per_day"
+    LLM_TURNS_PER_APPLICATION = "llm_turns_per_application"
+    INPUT_TOKENS_PER_APPLICATION = "input_tokens_per_application"
+    OUTPUT_TOKENS_PER_APPLICATION = "output_tokens_per_application"
+    OTP_READS_PER_FORM = "otp_reads_per_form"
+    ACTIVE_APPLICATIONS_PER_COMPANY = "active_applications_per_company"
+    CONTACTS_PER_COMPANY = "contacts_per_company"
+    INPUT_TOKENS_PER_RUN = "input_tokens_per_run"
+
+
+BUDGET_SCOPES: dict[BudgetKind, BudgetScope] = {
+    BudgetKind.APPLICATIONS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.EMAILS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.LINKEDIN_ACTIONS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.POST_SCANS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.INBOX_CHECKS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.ACCOUNT_CREATIONS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.LLM_TURNS_PER_APPLICATION: BudgetScope.APPLICATION,
+    BudgetKind.INPUT_TOKENS_PER_APPLICATION: BudgetScope.APPLICATION,
+    BudgetKind.OUTPUT_TOKENS_PER_APPLICATION: BudgetScope.APPLICATION,
+    BudgetKind.OTP_READS_PER_FORM: BudgetScope.FORM,
+    BudgetKind.ACTIVE_APPLICATIONS_PER_COMPANY: BudgetScope.COMPANY,
+    BudgetKind.CONTACTS_PER_COMPANY: BudgetScope.COMPANY,
+    BudgetKind.INPUT_TOKENS_PER_RUN: BudgetScope.RUN,
+}
+"""How each budget is keyed. Every :class:`BudgetKind` has exactly one scope."""
+
+
+class PolicyRefusal(StrEnum):
+    """Why the policy layer refused a side effect (PR-6)."""
+
+    KILL_SWITCH = "kill_switch"
+    PAUSED = "paused"
+    AUTONOMY_OFF = "autonomy_off"
+    CAP_REACHED = "cap_reached"
+    DUPLICATE = "duplicate"
+    OUTSIDE_RUN_WINDOW = "outside_run_window"
+    NOT_ALLOWLISTED = "not_allowlisted"
+    SUPPRESSED = "suppressed"
+    DRY_RUN = "dry_run"
+
+
+class SideEffectOutcome(StrEnum):
+    """How an authorised side effect ended, passed to :meth:`PolicyService.complete`."""
+
+    DONE = "done"
+    """It happened: the idempotency key stays consumed."""
+    NOT_PERFORMED = "not_performed"
+    """It provably did not happen: release the key and refund the charges."""
+    UNCERTAIN = "uncertain"
+    """Unknown (BF2 ``unknown``): keep the key consumed; re-check, never retry blindly."""
+
+
+# --------------------------------------------------------------------------- idempotency
+
+
+def _digest(parts: Sequence[str]) -> str:
+    joined = "\x1f".join(parts).encode("utf-8")
+    return hashlib.sha256(joined).hexdigest()[:40]
+
+
+class IdempotencyKey(FrozenContractModel, frozen=True):
+    """A deterministic key for one side effect (R1, H2, ADR-0006).
+
+    The same logical action always yields the same :attr:`value`, so a unique
+    constraint on it makes duplicates impossible. Use the ``for_*`` constructors.
+    """
+
+    kind: SideEffectKind
+    member_id: MemberId
+    parts: tuple[str, ...] = Field(min_length=1)
+
+    @property
+    def value(self) -> str:
+        """The string stored under a unique constraint: ``<kind>:<member>:<digest>``."""
+        return f"{self.kind.value}:{self.member_id}:{_digest(self.parts)}"
+
+    def __str__(self) -> str:
+        return self.value
+
+    @classmethod
+    def for_submit(cls, member_id: MemberId, opportunity_id: OpportunityId) -> IdempotencyKey:
+        """Key for submitting the application of one opportunity (R1, A6)."""
+        return cls(
+            kind=SideEffectKind.SUBMIT_APPLICATION,
+            member_id=member_id,
+            parts=("opportunity", opportunity_id),
+        )
+
+    @classmethod
+    def for_email(
+        cls, member_id: MemberId, contact_id: Identifier, campaign: str, sequence: int = 0
+    ) -> IdempotencyKey:
+        """Key for one email to one contact: ``sequence`` 0 is the first mail, 1 the
+        follow-up (O4, O5, O7)."""
+        if sequence < 0:
+            msg = "sequence must be >= 0"
+            raise ValueError(msg)
+        return cls(
+            kind=SideEffectKind.SEND_EMAIL,
+            member_id=member_id,
+            parts=("contact", contact_id, "campaign", campaign, "seq", str(sequence)),
+        )
+
+    @classmethod
+    def for_account(cls, member_id: MemberId, host: str) -> IdempotencyKey:
+        """Key for creating a portal account on one host (B3)."""
+        return cls(
+            kind=SideEffectKind.CREATE_ACCOUNT,
+            member_id=member_id,
+            parts=("host", host.strip().lower()),
+        )
+
+
+# --------------------------------------------------------------------------- requests
+
+
+class BudgetCharge(ContractModel):
+    """One amount to charge against a budget. ``subject`` keys company/form budgets."""
+
+    kind: BudgetKind
+    amount: PositiveFloat = 1.0
+    subject: str | None = Field(
+        default=None,
+        description="Normalised company (COMPANY scope), form ID (FORM), run ID (RUN).",
+    )
+
+
+class SideEffectRequest(ContractModel):
+    """A request to perform one side effect (R1, H2, H6, S1, S6)."""
+
+    kind: SideEffectKind
+    member_id: MemberId
+    module: ModuleName
+    opportunity_id: OpportunityId | None = None
+    idempotency_key: IdempotencyKey | None = None
+    charges: list[BudgetCharge] = Field(default_factory=list[BudgetCharge])
+    autonomy: AutonomyAction | None = None
+    dry_run: bool = False
+    reason: str = Field(default="", description="Why, for the audit log (PR-6).")
+
+    @model_validator(mode="after")
+    def _keyed(self) -> Self:
+        if self.kind in _KEYED_SIDE_EFFECTS and self.idempotency_key is None:
+            msg = f"{self.kind.value} requires an idempotency_key (H2)"
+            raise ValueError(msg)
+        if self.idempotency_key is not None:
+            if self.idempotency_key.kind is not self.kind:
+                msg = "idempotency_key.kind must match the request kind"
+                raise ValueError(msg)
+            if self.idempotency_key.member_id != self.member_id:
+                msg = "idempotency_key.member_id must match the request member (TM2)"
+                raise ValueError(msg)
+        return self
+
+
+class PolicyDecision(ContractModel):
+    """The answer of :meth:`PolicyService.check` and budget charges."""
+
+    allowed: bool
+    refusal: PolicyRefusal | None = None
+    detail: str = ""
+    remaining: dict[BudgetKind, float] = Field(default_factory=dict[BudgetKind, float])
+
+    @model_validator(mode="after")
+    def _refusal_iff_refused(self) -> Self:
+        if self.allowed == (self.refusal is not None):
+            msg = "a refused decision needs a refusal code, an allowed one must not have one"
+            raise ValueError(msg)
+        return self
+
+
+class Authorization(ContractModel):
+    """Proof that :meth:`PolicyService.authorize` granted a side effect."""
+
+    id: Identifier
+    request: SideEffectRequest
+    granted_at: AwareDatetime = Field(default_factory=utc_now)
+
+
+class KillSwitchState(ContractModel):
+    """Kill switch state, global (``member_id`` None) or for one member (H7)."""
+
+    engaged: bool
+    member_id: MemberId | None = None
+    reason: str = ""
+    actor: str = ""
+    changed_at: AwareDatetime = Field(default_factory=utc_now)
+
+
+class AuditEvent(ContractModel):
+    """One audited action: a side effect, an admin or member action, a refusal (PR-6,
+    H5, SEC4). Never put secrets in ``details`` (SEC1)."""
+
+    member_id: MemberId | None
+    actor: str = Field(description="'engine', 'driver', 'member:<id>', 'admin:<id>'.")
+    action: str
+    target: str = ""
+    outcome: str = ""
+    reason: str = ""
+    details: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
+    at: AwareDatetime = Field(default_factory=utc_now)
+
+
+# --------------------------------------------------------------------------- protocols
+
+
+@runtime_checkable
+class KillSwitch(Protocol):
+    """One command stops every module immediately (H7)."""
+
+    async def engage(
+        self, *, member_id: MemberId | None, reason: str, actor: str
+    ) -> KillSwitchState:
+        """Engage globally (``member_id`` None) or for one member."""
+        ...
+
+    async def release(self, *, member_id: MemberId | None, actor: str) -> KillSwitchState:
+        """Release the switch at the same scope."""
+        ...
+
+    async def is_engaged(self, member_id: MemberId) -> bool:
+        """True when the global switch or ``member_id``'s switch is engaged."""
+        ...
+
+
+@runtime_checkable
+class PolicyService(Protocol):
+    """Code-enforced policy for every side effect (R1, H2, H6, H7, S1, S6, T4, T7)."""
+
+    @property
+    def kill_switch(self) -> KillSwitch:
+        """The kill switch (H7)."""
+        ...
+
+    async def check(self, request: SideEffectRequest) -> PolicyDecision:
+        """Report whether ``request`` would be allowed now, without consuming anything."""
+        ...
+
+    async def authorize(self, request: SideEffectRequest) -> Authorization:
+        """Atomically check the kill switch, pauses, autonomy, caps and run window, charge
+        the budgets and reserve the idempotency key.
+
+        Raises :class:`~snoozehire.contracts.errors.KillSwitchEngaged`,
+        :class:`~snoozehire.contracts.errors.ModulePaused`,
+        :class:`~snoozehire.contracts.errors.AutonomyDisabled`,
+        :class:`~snoozehire.contracts.errors.BudgetExceeded`,
+        :class:`~snoozehire.contracts.errors.IdempotencyConflict` or
+        :class:`~snoozehire.contracts.errors.PolicyRefused` (dry run, outside the run
+        window, not allowlisted, suppressed). A ``dry_run`` request is never authorised
+        (H4).
+        """
+        ...
+
+    async def complete(self, authorization: Authorization, outcome: SideEffectOutcome) -> None:
+        """Record how the side effect ended (consume or release the key)."""
+        ...
+
+    async def charge(
+        self, member_id: MemberId, module: ModuleName, charges: Sequence[BudgetCharge]
+    ) -> PolicyDecision:
+        """Charge budgets for a non-keyed action, e.g. one LinkedIn page action (S1).
+
+        Refuses (without charging) when the kill switch is on, the module is paused or
+        any budget would be exceeded.
+        """
+        ...
+
+    async def record_usage(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        usage: Usage,
+        *,
+        known_portal: bool,
+    ) -> PolicyDecision:
+        """Add model usage to the opportunity's T7 budget; refused means park the job."""
+        ...
+
+    async def pause(
+        self, member_id: MemberId, module: ModuleName | None, reason: PauseReason, detail: str = ""
+    ) -> None:
+        """Pause one module (or all, ``module`` None) for a member, and notify (H7, E6)."""
+        ...
+
+    async def resume(self, member_id: MemberId, module: ModuleName | None) -> None:
+        """Lift a pause."""
+        ...
+
+    async def paused_reason(self, member_id: MemberId, module: ModuleName) -> PauseReason | None:
+        """Return why ``module`` is paused for ``member_id``, or None when it runs."""
+        ...
+
+
+@runtime_checkable
+class AuditSink(Protocol):
+    """Append-only audit log (PR-6, SEC4). Implemented by core."""
+
+    async def record(self, event: AuditEvent) -> None:
+        """Append ``event``."""
+        ...
