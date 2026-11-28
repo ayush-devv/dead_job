@@ -2,7 +2,7 @@
 
 **Get hired while you snooze.** SnoozeHire is an open-source job-search agent for software engineers. It runs on Claude Code. Each person uses their own Claude subscription, either on a laptop or on a small self-hosted team server.
 
-> **Status: design phase.** There's no code yet. Requirements are locked, and architecture decisions are being recorded one at a time.
+> **Status: architecture final (v1.0), build starting with verification spikes.** There is no code yet. See [architecture](docs/architecture.md).
 
 ## What it will do
 - **Find jobs:** LinkedIn search, hiring posts, job boards and public company job pages. It targets only the cities you choose.
@@ -25,4 +25,4 @@ Note: LinkedIn and other sites restrict automation in their terms. You're respon
 - [Architecture](docs/architecture.md) and [decision records](docs/adr/)
 
 ## License
-Not chosen yet (ADR-0010). Until a license is added, all rights are reserved.
+[Apache-2.0](LICENSE) (ADR-0010). Contributions use DCO sign-off (`git commit -s`).
