@@ -175,6 +175,8 @@ sequenceDiagram
 | S5 | Tailscale serve identity headers → console login; Funnel only on the webhook path | Member identified without a separate login; nothing else public | Built-in login with TOTP |
 | S6 | Laptop plugin mode | One application with `/login` on macOS, Windows and Linux | Fix the packaging (ADR-0011) |
 
+The detailed stage plan, tasks, test strategy and estimates are in [`implementation-plan.md`](implementation-plan.md).
+
 **Build order after the spikes** (sequencing, not phased releases):
 1. Engine core: store, policy, spine.
 2. Tailor + ATS loop.

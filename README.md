@@ -23,6 +23,7 @@ Note: LinkedIn and other sites restrict automation in their terms. You're respon
 - [Requirements](docs/requirements.md), locked v1.0 plus a change log
 - [Sizing](docs/sizing.md)
 - [Architecture](docs/architecture.md) and [decision records](docs/adr/)
+- [Implementation plan](docs/implementation-plan.md)
 
 ## License
 [Apache-2.0](LICENSE) (ADR-0010). Contributions use DCO sign-off (`git commit -s`).
