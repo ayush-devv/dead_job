@@ -1,0 +1,67 @@
+"""Build a member's source registry from their config (X1, BF16, BF21, BF22).
+
+Sources that reach real sites are **gated by config**: a source is registered only when
+the member has an enabled saved search of its kind and the dependency it needs (a
+browser page fetcher, a mailbox, an HTTP client) is provided. Without such a search
+nothing touches the network.
+"""
+
+from __future__ import annotations
+
+import httpx
+
+from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.connectors import MailConnector
+from snoozehire.contracts.jobs import SourceKind
+from snoozehire.screening.locations import LocationResolver
+
+from .fetch import PageFetcher
+from .pages import COUNTRIES_EXTRA, build_queries
+from .registry import SourceRegistry
+from .sources.ats_boards import AtsBoardSource
+from .sources.job_alerts import JobAlertEmailSource
+from .sources.jobspy_boards import JobSpyBoardSource, JobSpyScraper, default_sites, run_jobspy
+from .sources.linkedin_search import LinkedInSearchSource
+
+__all__ = ["build_registry"]
+
+
+def build_registry(
+    config: SnoozeHireConfig,
+    *,
+    linkedin_fetcher: PageFetcher | None = None,
+    mail: MailConnector | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    jobspy_scraper: JobSpyScraper | None = None,
+    jobspy_sites: list[str] | None = None,
+) -> SourceRegistry:
+    """Register the sources the member's enabled searches need.
+
+    The LinkedIn source is registered whenever a LinkedIn fetcher is given, because it
+    also opens jobs found in job-alert emails (A3, BF21). JobSpy boards follow the
+    member's target countries (ON4 country packs) unless ``jobspy_sites`` is given.
+    """
+    resolver = LocationResolver.from_config(config.locations)
+    kinds = {search.source for search in config.searches if search.enabled}
+    registry = SourceRegistry()
+    if linkedin_fetcher is not None and kinds & {
+        SourceKind.LINKEDIN_SEARCH,
+        SourceKind.JOB_ALERT_EMAIL,
+    }:
+        registry.register(LinkedInSearchSource(linkedin_fetcher, resolver=resolver))
+    if SourceKind.JOBSPY in kinds:
+        countries = {
+            code
+            for _, query in build_queries(config)
+            for code in query.extras.get(COUNTRIES_EXTRA, "").split(",")
+            if code
+        }
+        for site in jobspy_sites or default_sites(sorted(countries)):
+            registry.register(
+                JobSpyBoardSource(site, scraper=jobspy_scraper or run_jobspy, resolver=resolver)
+            )
+    if SourceKind.JOB_ALERT_EMAIL in kinds and mail is not None:
+        registry.register(JobAlertEmailSource(mail, resolver=resolver))
+    if SourceKind.ATS_BOARD_API in kinds and http_client is not None:
+        registry.register(AtsBoardSource(http_client, resolver=resolver))
+    return registry

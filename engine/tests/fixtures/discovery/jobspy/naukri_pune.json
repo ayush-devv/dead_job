@@ -1,0 +1,15 @@
+[
+  {
+    "id": "nk-123456789012",
+    "site": "naukri",
+    "job_url": "https://www.naukri.com/job-listings-software-engineer-initech-software-pune-2-to-5-years-123456789012",
+    "title": "Software Engineer",
+    "company": "Initech Software",
+    "location": "Pune",
+    "date_posted": "2026-11-28",
+    "job_type": "fulltime",
+    "is_remote": false,
+    "experience_range": "2-5 Yrs",
+    "description": "Java, Spring Boot and microservices. 2-5 years of experience. CTC 12-18 LPA."
+  }
+]

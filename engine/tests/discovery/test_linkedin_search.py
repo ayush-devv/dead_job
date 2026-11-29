@@ -1,0 +1,447 @@
+"""LinkedIn search source: parsing, enrichment, and the S1/S7 policy guarantees."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from snoozehire.contracts.adapters import DiscoveryStatus, SearchQuery, SourceContext
+from snoozehire.contracts.errors import (
+    AccountHealthWarning,
+    AdapterError,
+    Blocked,
+    DomainNotAllowed,
+    KillSwitchEngaged,
+    ModulePaused,
+)
+from snoozehire.contracts.jobs import ApplyRouteKind, JobPosting, ParkReason, PortalKind, SourceKind
+from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason
+from snoozehire.contracts.resume import Level
+from snoozehire.discovery.fetch import FetchedPage, HttpPageFetcher
+from snoozehire.discovery.guard import LINKEDIN_MODULES, LinkedInBudgetRefused
+from snoozehire.discovery.normalize import LINKEDIN_JOB_ID
+from snoozehire.discovery.observations import REPOSTED_EXTRA
+from snoozehire.discovery.sources.linkedin_search import (
+    EASY_APPLY_EXTRA,
+    JD_FETCHED_EXTRA,
+    LinkedInSearchSource,
+    PageProblemKind,
+    classify_page,
+    parse_job_page,
+    parse_search_page,
+)
+from snoozehire.screening.screener import CLOSED_EXTRA
+from tests.contracts.fakes import InMemoryPolicy
+from tests.discovery.helpers import FIXTURES, NOW, make_posting
+from tests.discovery.localserver import Canned, FixtureFetcher, LocalServer, serve
+
+LI = FIXTURES / "linkedin"
+
+
+def _page(name: str, url: str, status: int = 200) -> FetchedPage:
+    return FetchedPage(url=url, status=status, html=(LI / name).read_text(encoding="utf-8"))
+
+
+def _router(
+    search: dict[str, str] | None = None, jobs: dict[str, str] | None = None
+) -> Callable[[str], FetchedPage | None]:
+    """Answer search URLs by their ``location`` parameter and job URLs by job ID."""
+
+    def answer(url: str) -> FetchedPage | None:
+        parts = urlsplit(url)
+        if "/jobs/search" in parts.path:
+            location = parse_qs(parts.query).get("location", [""])[0]
+            name = (search or {}).get(location)
+            return _page(name, url) if name else _page_empty(url)
+        job_id = parts.path.rstrip("/").rsplit("/", 1)[-1]
+        name = (jobs or {}).get(job_id)
+        return _page(name, url) if name else None
+
+    return answer
+
+
+def _page_empty(url: str) -> FetchedPage:
+    return FetchedPage(url=url, status=200, html="<html><body><ul></ul></body></html>")
+
+
+SEARCH = {"Pune": "search_pune.html", "Hyderabad": "search_hyderabad.html"}
+JOBS = {"4000000001": "job_4000000001.html", "4000000004": "job_4000000004.html"}
+
+
+def _query(**fields: object) -> SearchQuery:
+    data: dict[str, object] = {
+        "name": "backend",
+        "keywords": ["backend engineer", "python"],
+        "locations": ["Pune", "Hyderabad"],
+        "pages": 2,
+        "recency_days": 7,
+    }
+    data.update(fields)
+    return SearchQuery.model_validate(data)
+
+
+def _ctx(policy: InMemoryPolicy) -> SourceContext:
+    return SourceContext(member_id="asha", policy=policy, now=NOW)
+
+
+@pytest.fixture
+def sleeps() -> list[float]:
+    return []
+
+
+def _source(fetcher: FixtureFetcher, sleeps: list[float], **kwargs: object) -> LinkedInSearchSource:
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    return LinkedInSearchSource(fetcher, sleep=record, pacing_seconds=4.0, **kwargs)  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def test_parse_guest_search_page() -> None:
+    cards = parse_search_page((LI / "search_pune.html").read_text())
+    assert [c.job_id for c in cards] == ["4000000001", "4000000002", "4000000003", "4000000004"]
+    first = cards[0]
+    assert (first.title, first.company, first.location) == (
+        "Backend Engineer II",
+        "Acme Careers Testbed",
+        "Pune, Maharashtra, India",
+    )
+    assert first.easy_apply
+    assert not first.reposted
+    assert first.posted == "2026-11-27"
+    assert cards[2].reposted
+    assert not cards[1].easy_apply
+
+
+def test_parse_signed_in_search_page() -> None:
+    cards = parse_search_page((LI / "search_hyderabad.html").read_text())
+    assert [c.job_id for c in cards] == ["4000000011", "4000000001"]
+    assert cards[0].title == "Full Stack Developer"
+    assert cards[0].company == "Acme Careers Testbed"
+    assert cards[0].easy_apply
+    assert cards[0].url == "https://www.linkedin.com/jobs/view/4000000011/?eBP=x"
+
+
+def test_parse_job_pages() -> None:
+    easy = parse_job_page((LI / "job_4000000001.html").read_text())
+    assert easy.easy_apply
+    assert "FastAPI and PostgreSQL" in easy.description
+    assert easy.seniority == "Mid-Senior level"
+    assert easy.employment_type == "Full-time"
+    external = parse_job_page((LI / "job_4000000004.html").read_text())
+    assert not external.easy_apply
+    assert external.apply_url == "https://boards.greenhouse.io/hooli/jobs/5550001?gh_src=linkedin"
+    closed = parse_job_page((LI / "job_closed.html").read_text())
+    assert closed.closed
+
+
+def test_classify_pages() -> None:
+    warning = _page("warning.html", "https://www.linkedin.com/feed/")
+    problem = classify_page(warning, has_content=False)
+    assert problem is not None
+    assert problem.kind is PageProblemKind.ACCOUNT_WARNING
+    checkpoint = FetchedPage("https://www.linkedin.com/checkpoint/challenge/x", 200, "")
+    assert classify_page(checkpoint, has_content=True) is not None
+    wall = _page("authwall.html", "https://www.linkedin.com/jobs/search/")
+    wall_problem = classify_page(wall, has_content=False)
+    assert wall_problem is not None
+    assert wall_problem.kind is PageProblemKind.SIGN_IN_REQUIRED
+    limited = classify_page(FetchedPage("https://www.linkedin.com/x", 999, ""), has_content=False)
+    assert limited is not None
+    assert limited.kind is PageProblemKind.RATE_LIMITED
+    jd = FetchedPage(
+        "https://www.linkedin.com/jobs/view/1/", 200, "<p>security verification team</p>"
+    )
+    assert classify_page(jd, has_content=True) is None
+
+
+def test_search_url_uses_linkedin_filters() -> None:
+    source = LinkedInSearchSource(FixtureFetcher(lambda _: None))
+    url = source.search_url(_query(remote=True, levels=[Level.SDE_2, Level.SENIOR]), "Pune", 2)
+    params = parse_qs(urlsplit(url).query)
+    assert params["keywords"] == ['"backend engineer" OR python']
+    assert params["location"] == ["Pune"]
+    assert params["f_TPR"] == ["r604800"]
+    assert params["f_WT"] == ["2"]
+    assert params["f_E"] == ["3,4"]
+    assert params["start"] == ["50"]
+
+
+# --------------------------------------------------------------------------- discover
+
+
+async def test_discover_reads_pages_and_builds_cards(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    fetcher = FixtureFetcher(_router(SEARCH))
+    result = await _source(fetcher, sleeps).discover(_query(), _ctx(policy))
+    assert result.status is DiscoveryStatus.OK
+    assert result.actions_used == 2
+    assert result.pages_fetched == 2
+    assert len(fetcher.calls) == 2
+    assert policy.used[("asha", BudgetKind.LINKEDIN_ACTIONS_PER_DAY, None)] == 2
+    ids = [p.extras[LINKEDIN_JOB_ID] for p in result.postings]
+    assert ids == ["4000000001", "4000000002", "4000000003", "4000000004", "4000000011"]
+    first = result.postings[0]
+    assert first.apply_route.kind is ApplyRouteKind.LINKEDIN_EASY_APPLY
+    assert first.apply_route.portal is PortalKind.LINKEDIN
+    assert first.apply_route.url == "https://www.linkedin.com/jobs/view/4000000001/"
+    assert first.extras[JD_FETCHED_EXTRA] == "false"
+    assert first.extras[EASY_APPLY_EXTRA] == "true"
+    assert first.locations[0].city == "Pune"
+    assert first.description == ""
+    assert first.source_refs[0].source is SourceKind.LINKEDIN_SEARCH
+    assert first.source_refs[0].seen_at == NOW
+    assert result.postings[2].extras[REPOSTED_EXTRA] == "true"
+    assert result.postings[2].posted_at is not None
+    assert sleeps == [4.0]  # paced between loads, not before the first
+
+
+async def test_short_pages_stop_paging_a_location(sleeps: list[float]) -> None:
+    fetcher = FixtureFetcher(_router(SEARCH))
+    result = await _source(fetcher, sleeps).discover(_query(pages=6), _ctx(InMemoryPolicy()))
+    assert len(fetcher.calls) == 2  # both locations returned fewer than 25 cards
+    assert result.status is DiscoveryStatus.OK
+
+
+async def test_zero_results(sleeps: list[float]) -> None:
+    fetcher = FixtureFetcher(_router({}))
+    result = await _source(fetcher, sleeps).discover(_query(pages=1), _ctx(InMemoryPolicy()))
+    assert result.status is DiscoveryStatus.ZERO_RESULTS
+    assert result.postings == []
+
+
+async def test_no_keywords_means_no_page_loads(sleeps: list[float]) -> None:
+    fetcher = FixtureFetcher(_router(SEARCH))
+    query = SearchQuery(name="companies", companies=["lever:acme"])
+    result = await _source(fetcher, sleeps).discover(query, _ctx(InMemoryPolicy()))
+    assert result.status is DiscoveryStatus.ZERO_RESULTS
+    assert fetcher.calls == []
+
+
+# --------------------------------------------------------------------------- S1 budget
+
+
+async def test_budget_refusal_means_no_fetch(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy(limits={BudgetKind.LINKEDIN_ACTIONS_PER_DAY: 0})
+    fetcher = FixtureFetcher(_router(SEARCH))
+    result = await _source(fetcher, sleeps).discover(_query(), _ctx(policy))
+    assert result.status is DiscoveryStatus.BUDGET_EXHAUSTED
+    assert fetcher.calls == []
+    assert result.postings == []
+    assert result.actions_used == 0
+
+
+async def test_budget_limit_n_gives_exactly_n_page_loads(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy(limits={BudgetKind.LINKEDIN_ACTIONS_PER_DAY: 1})
+    fetcher = FixtureFetcher(_router(SEARCH))
+    result = await _source(fetcher, sleeps).discover(_query(), _ctx(policy))
+    assert len(fetcher.calls) == 1
+    assert result.status is DiscoveryStatus.BUDGET_EXHAUSTED
+    assert result.actions_used == 1
+    assert len(result.postings) == 4  # what the one allowed page found is kept
+    assert policy.used[("asha", BudgetKind.LINKEDIN_ACTIONS_PER_DAY, None)] == 1
+
+
+async def test_kill_switch_stops_before_any_load(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    await policy.kill_switch.engage(member_id=None, reason="test", actor="member:asha")
+    fetcher = FixtureFetcher(_router(SEARCH))
+    with pytest.raises(KillSwitchEngaged):
+        await _source(fetcher, sleeps).discover(_query(), _ctx(policy))
+    assert fetcher.calls == []
+
+
+async def test_paused_module_stops_before_any_load(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    await policy.pause("asha", ModuleName.DISCOVERY, PauseReason.MANUAL)
+    fetcher = FixtureFetcher(_router(SEARCH))
+    with pytest.raises(ModulePaused):
+        await _source(fetcher, sleeps).discover(_query(), _ctx(policy))
+    assert fetcher.calls == []
+
+
+# --------------------------------------------------------------------------- S7 warnings
+
+
+async def test_warning_page_pauses_every_linkedin_module(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    fetcher = FixtureFetcher(lambda url: _page("warning.html", url))
+    source = _source(fetcher, sleeps)
+    result = await source.discover(_query(), _ctx(policy))
+    assert result.status is DiscoveryStatus.BLOCKED
+    assert result.detail.startswith("account_warning")
+    assert len(fetcher.calls) == 1  # stops at once, no retry around it
+    for module in LINKEDIN_MODULES:
+        assert await policy.paused_reason("asha", module) is PauseReason.LINKEDIN_WARNING
+    assert await policy.paused_reason("asha", ModuleName.MONITOR) is None
+    with pytest.raises(ModulePaused):
+        await source.discover(_query(), _ctx(policy))
+
+
+async def test_sign_in_wall_and_rate_limit_are_blocked(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    wall = FixtureFetcher(lambda url: _page("authwall.html", url))
+    result = await _source(wall, sleeps).discover(_query(), _ctx(policy))
+    assert result.status is DiscoveryStatus.BLOCKED
+    assert "sign_in_required" in result.detail
+    assert await policy.paused_reason("asha", ModuleName.DISCOVERY) is None
+    limited = FixtureFetcher(lambda url: FetchedPage(url, 999, ""))
+    result = await _source(limited, sleeps).discover(_query(), _ctx(policy))
+    assert result.status is DiscoveryStatus.BLOCKED
+    assert "rate_limited" in result.detail
+
+
+async def test_fetch_error_is_reported(sleeps: list[float]) -> None:
+    fetcher = FixtureFetcher(lambda _: None)
+    result = await _source(fetcher, sleeps).discover(_query(), _ctx(InMemoryPolicy()))
+    assert result.status is DiscoveryStatus.ERROR
+
+
+async def test_domain_pinning(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    fetcher = FixtureFetcher(_router(SEARCH))
+    source = _source(fetcher, sleeps, base_url="https://evil.example")
+    with pytest.raises(DomainNotAllowed):
+        await source.discover(_query(), _ctx(policy))
+    assert fetcher.calls == []
+    assert policy.used == {}
+
+
+async def test_redirect_off_the_pinned_hosts_is_not_read(sleeps: list[float]) -> None:
+    """S3: a page that lands on another host is discarded, even with job-like HTML."""
+    evil = FixtureFetcher(
+        lambda _: FetchedPage(
+            url="https://evil.example/jobs", status=200, html=(LI / "search_pune.html").read_text()
+        )
+    )
+    result = await _source(evil, sleeps).discover(_query(), _ctx(InMemoryPolicy()))
+    assert result.status is DiscoveryStatus.ERROR
+    assert "redirected off the pinned hosts" in result.detail
+    assert result.postings == []
+    with pytest.raises(AdapterError):
+        await _source(evil, sleeps).enrich(_card("4000000001"), _ctx(InMemoryPolicy()))
+
+
+# --------------------------------------------------------------------------- enrich (A3)
+
+
+def _card(job_id: str) -> JobPosting:
+    return make_posting(
+        source=SourceKind.LINKEDIN_SEARCH,
+        job_id=job_id,
+        description="",
+        url=f"https://www.linkedin.com/jobs/view/{job_id}/",
+        extras={LINKEDIN_JOB_ID: job_id, JD_FETCHED_EXTRA: "false"},
+    )
+
+
+async def test_enrich_easy_apply(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    fetcher = FixtureFetcher(_router(jobs=JOBS))
+    source = _source(fetcher, sleeps)
+    card = _card("4000000001")
+    assert source.can_enrich(card)
+    enriched = await source.enrich(card, _ctx(policy))
+    assert "FastAPI and PostgreSQL" in enriched.description
+    assert enriched.apply_route.kind is ApplyRouteKind.LINKEDIN_EASY_APPLY
+    assert enriched.extras[JD_FETCHED_EXTRA] == "true"
+    assert enriched.seniority == "Mid-Senior level"
+    assert enriched.source_refs == card.source_refs
+    assert policy.used[("asha", BudgetKind.LINKEDIN_ACTIONS_PER_DAY, None)] == 1
+
+
+async def test_enrich_keeps_direct_external_apply_url(sleeps: list[float]) -> None:
+    fetcher = FixtureFetcher(_router(jobs=JOBS))
+    enriched = await _source(fetcher, sleeps).enrich(_card("4000000004"), _ctx(InMemoryPolicy()))
+    assert enriched.apply_route.kind is ApplyRouteKind.EXTERNAL_PORTAL
+    assert enriched.apply_route.portal is PortalKind.GREENHOUSE
+    assert (
+        enriched.apply_route.url
+        == "https://boards.greenhouse.io/hooli/jobs/5550001?gh_src=linkedin"
+    )
+
+
+async def test_enrich_closed_posting(sleeps: list[float]) -> None:
+    fetcher = FixtureFetcher(_router(jobs={"4000000011": "job_closed.html"}))
+    enriched = await _source(fetcher, sleeps).enrich(_card("4000000011"), _ctx(InMemoryPolicy()))
+    assert enriched.extras[CLOSED_EXTRA] == "true"
+
+
+async def test_enrich_alert_posting_by_linkedin_id(sleeps: list[float]) -> None:
+    alert = make_posting(
+        source=SourceKind.JOB_ALERT_EMAIL,
+        job_id="4000000001",
+        description="",
+        extras={LINKEDIN_JOB_ID: "4000000001"},
+    )
+    fetcher = FixtureFetcher(_router(jobs=JOBS))
+    source = _source(fetcher, sleeps)
+    assert source.can_enrich(alert)
+    enriched = await source.enrich(alert, _ctx(InMemoryPolicy()))
+    assert enriched.description
+    assert fetcher.calls == ["https://www.linkedin.com/jobs/view/4000000001/"]
+    assert not source.can_enrich(make_posting())
+
+
+async def test_enrich_refused_budget_fetches_nothing(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy(limits={BudgetKind.LINKEDIN_ACTIONS_PER_DAY: 0})
+    fetcher = FixtureFetcher(_router(jobs=JOBS))
+    with pytest.raises(LinkedInBudgetRefused):
+        await _source(fetcher, sleeps).enrich(_card("4000000001"), _ctx(policy))
+    assert fetcher.calls == []
+
+
+async def test_enrich_warning_and_wall(sleeps: list[float]) -> None:
+    policy = InMemoryPolicy()
+    warn = FixtureFetcher(lambda url: _page("warning.html", url))
+    with pytest.raises(AccountHealthWarning):
+        await _source(warn, sleeps).enrich(_card("4000000001"), _ctx(policy))
+    assert await policy.paused_reason("asha", ModuleName.APPLY) is PauseReason.LINKEDIN_WARNING
+    wall = FixtureFetcher(lambda url: _page("authwall.html", url))
+    with pytest.raises(Blocked) as info:
+        await _source(wall, sleeps).enrich(_card("4000000001"), _ctx(InMemoryPolicy()))
+    assert info.value.reason is ParkReason.SIGN_IN_REQUIRED
+
+
+# --------------------------------------------------------------------------- local HTTP
+
+
+async def test_over_local_http_with_the_httpx_fetcher(sleeps: list[float]) -> None:
+    """The real HttpPageFetcher path against a loopback server (testbed style)."""
+
+    def search(path: str, query: Mapping[str, list[str]]) -> Canned | None:
+        if path == "/jobs/search/" and query.get("location") == ["Pune"]:
+            return Canned((LI / "search_pune.html").read_text(), content_type="text/html")
+        return None
+
+    server = LocalServer(handlers=[search])
+    with serve(server) as running:
+        async with httpx.AsyncClient(timeout=5) as client:
+            source = LinkedInSearchSource(
+                HttpPageFetcher(client),
+                base_url=running.base_url,
+                allowed_hosts=["127.0.0.1"],
+                sleep=_no_sleep,
+            )
+            result = await source.discover(
+                _query(locations=["Pune"], pages=1), _ctx(InMemoryPolicy())
+            )
+    assert result.status is DiscoveryStatus.OK
+    assert len(result.postings) == 4
+    assert running.requests[0].startswith("/jobs/search/?")
+
+
+async def _no_sleep(seconds: float) -> None:
+    del seconds
+
+
+def test_fixture_files_use_only_synthetic_data() -> None:
+    for path in Path(LI).glob("*.html"):
+        text = path.read_text(encoding="utf-8").lower()
+        assert "@gmail.com" not in text, path
