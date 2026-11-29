@@ -1,0 +1,17 @@
+{
+  "name": "snoozehire",
+  "owner": {
+    "name": "SnoozeHire contributors"
+  },
+  "metadata": {
+    "description": "The SnoozeHire Claude Code plugin, served from its own repository (ADR-0011)."
+  },
+  "plugins": [
+    {
+      "name": "snoozehire",
+      "source": "./plugin",
+      "description": "Truthful, safety-first job applications on your own Claude Code account.",
+      "license": "Apache-2.0"
+    }
+  ]
+}

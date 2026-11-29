@@ -1,0 +1,16 @@
+# Nightly encrypted backup of the SnoozeHire team server (SEC4, PV6).
+# Install (as the admin user that owns the install directory):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/snoozehire-backup.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now snoozehire-backup.timer
+#   loginctl enable-linger "$USER"   # so the timer runs without a login session
+[Unit]
+Description=SnoozeHire encrypted backup
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# --online snapshots the database without stopping members' overnight runs.
+ExecStart=%h/.local/bin/snoozehire server backup --online --keep 14 --dir %h/snoozehire-server
+Nice=10
+IOSchedulingClass=idle
