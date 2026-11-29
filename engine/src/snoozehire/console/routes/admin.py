@@ -23,16 +23,13 @@ from snoozehire.contracts.policy import ModuleName
 from ..audit import audit
 from ..auth import AdminUser, verify_csrf
 from ..context import get_console
+from ..reserved import GLOBAL_PROBE_MEMBER, is_reserved
 from ..sheet import member_opportunities
 from ..web import flash, form_bool, form_str, render, see_other
 
-__all__ = ["GLOBAL_PROBE_MEMBER", "MemberHealth", "router"]
+__all__ = ["MemberHealth", "router"]
 
 router = APIRouter(dependencies=[Depends(verify_csrf)])
-
-GLOBAL_PROBE_MEMBER = "snoozehire-global-probe"
-"""A member ID that never has its own switch, so ``is_engaged`` on it reports the global
-kill switch alone (the KillSwitch contract has no direct global query)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +101,9 @@ async def save_member(request: Request, principal: AdminUser) -> Response:
         )
     except (ValidationError, ValueError):
         flash(request, "Check the member ID (letters, digits, . _ : @ -) and the name.", "error")
+        return see_other("/admin")
+    if is_reserved(member.id):
+        flash(request, f"The member ID {member.id!r} is reserved by SnoozeHire.", "error")
         return see_other("/admin")
     if member.id == principal.member_id and member.role is not MemberRole.ADMIN:
         flash(request, "You cannot remove your own admin role.", "error")

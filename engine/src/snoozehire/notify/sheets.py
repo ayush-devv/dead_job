@@ -9,6 +9,8 @@
   plus one row per opportunity, written with ``value_input_option=RAW`` so untrusted
   posting text is never evaluated as a formula.
 * gspread is synchronous, so writes run in a worker thread.
+* The kill switch stops the sync like every other outbound write (H7). There is no
+  policy side-effect kind for it yet (contract change request).
 
 The real backend (:class:`GspreadBackend`) needs network and a real service account:
 it is exercised only by ``pytest -m live``. Tests inject a fake :class:`SheetsBackend`.
@@ -33,6 +35,7 @@ from snoozehire.contracts.connectors import (
     SyncResult,
 )
 from snoozehire.contracts.errors import SecretUnavailable
+from snoozehire.contracts.policy import KillSwitch
 
 from .email_digest import MemberConfigs
 from .whatsapp import SERVER_SECRETS_OWNER
@@ -184,10 +187,12 @@ class GoogleSheetsSync:
         *,
         configs: MemberConfigs,
         backend_factory: SheetsBackendFactory,
+        kill_switch: KillSwitch,
         worksheet_title: str = WORKSHEET_TITLE,
     ) -> None:
         self._configs = configs
         self._backend_factory = backend_factory
+        self._kill = kill_switch
         self._title = worksheet_title
 
     @property
@@ -196,7 +201,10 @@ class GoogleSheetsSync:
         return "google_sheets"
 
     async def sync(self, member_id: MemberId, rows: Sequence[SheetRow]) -> SyncResult:
-        """Replace the member's worksheet with ``rows`` (one-way)."""
+        """Replace the member's worksheet with ``rows`` (one-way). Nothing is written
+        while the member's (or the global) kill switch is engaged (H7, rule 3)."""
+        if await self._kill.is_engaged(member_id):
+            return SyncResult(ok=False, detail="kill_switch")
         config = await self._configs.load(member_id)
         if config is None or not config.sheet.sync_enabled or not config.sheet.google_sheet_id:
             return SyncResult(ok=False, detail="sync_disabled")

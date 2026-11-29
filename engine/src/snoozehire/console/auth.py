@@ -26,6 +26,7 @@ from fastapi import Depends, Request
 from snoozehire.contracts.config import MemberInfo, MemberRole, RunMode
 
 from .context import get_console
+from .reserved import is_reserved
 
 __all__ = [
     "CSRF_FIELD",
@@ -126,6 +127,9 @@ async def current_principal(request: Request) -> Principal:
         principal = await _laptop_principal(request)
     else:
         principal = await _tailscale_principal(request)
+    if is_reserved(principal.member_id):
+        msg = "this member ID is reserved by SnoozeHire"
+        raise Forbidden(msg)
     request.state.principal = principal
     return principal
 

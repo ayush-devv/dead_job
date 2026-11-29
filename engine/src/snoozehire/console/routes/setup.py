@@ -35,6 +35,7 @@ from snoozehire.contracts.resume import ImportFormat, Level
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import ConsoleDeps, get_console
+from ..numbers import ConfigRegisteredNumbers
 from ..web import (
     config_errors,
     flash,
@@ -248,6 +249,12 @@ async def _save(
         ref = SecretRef(member_id=principal.member_id, name=new_config.mail.app_password_secret)
         await deps.secrets.put(ref, SecretStr(password))
         fields.append("mail_app_password")
+    number = new_config.notify.whatsapp_number
+    if slug == "alerts" and number:
+        registry = ConfigRegisteredNumbers(members=deps.members, configs=deps.configs)
+        others = [m for m in await registry.holders(number) if m != principal.member_id]
+        if others:
+            raise _StepError(["That WhatsApp number is already registered by another member."])
     await deps.configs.save(new_config)
     return fields
 

@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.config import MemberInfo, ServerConfig, SnoozeHireConfig
 
+from .reserved import is_reserved
+
 __all__ = ["InMemoryConfigStore", "InMemoryMemberDirectory"]
 
 
@@ -19,6 +21,10 @@ class InMemoryMemberDirectory:
 
     def __init__(self, members: Iterable[MemberInfo] = ()) -> None:
         self._members: dict[str, MemberInfo] = {m.id: m for m in members}
+        reserved = [m for m in self._members if is_reserved(m)]
+        if reserved:
+            msg = f"reserved member IDs: {reserved}"
+            raise ValueError(msg)
 
     @classmethod
     def from_server_config(cls, config: ServerConfig) -> InMemoryMemberDirectory:
@@ -44,7 +50,11 @@ class InMemoryMemberDirectory:
         return None
 
     async def save(self, member: MemberInfo) -> MemberInfo:
-        """Add or replace ``member``; a Tailscale login may belong to one member only."""
+        """Add or replace ``member``; a Tailscale login may belong to one member only and
+        engine-reserved IDs are refused."""
+        if is_reserved(member.id):
+            msg = f"the member ID {member.id!r} is reserved by SnoozeHire"
+            raise ValueError(msg)
         if member.tailscale_login:
             owner = await self.by_login(member.tailscale_login)
             if owner is not None and owner.id != member.id:

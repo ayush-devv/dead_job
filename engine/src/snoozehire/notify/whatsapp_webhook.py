@@ -205,10 +205,14 @@ class RegisteredNumbers(Protocol):
 
 
 class InMemoryRegisteredNumbers:
-    """A :class:`RegisteredNumbers` backed by a dict (numbers normalised to E.164)."""
+    """A :class:`RegisteredNumbers` backed by a dict (numbers normalised to E.164). Two
+    spellings of one number mapped to different members make it ambiguous: unregistered."""
 
     def __init__(self, numbers: dict[str, MemberId] | None = None) -> None:
-        self._numbers = {normalize_number(k): v for k, v in (numbers or {}).items()}
+        owners: dict[str, set[MemberId]] = {}
+        for raw, member_id in (numbers or {}).items():
+            owners.setdefault(normalize_number(raw), set()).add(member_id)
+        self._numbers = {k: next(iter(v)) for k, v in owners.items() if len(v) == 1}
 
     async def member_for(self, number: str) -> MemberId | None:
         """Look ``number`` up after normalising it."""

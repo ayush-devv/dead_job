@@ -33,6 +33,7 @@ from snoozehire.notify.whatsapp import (
     WhatsAppSettings,
 )
 from tests.console.fakes import InMemorySecretStore
+from tests.contracts.fakes import InMemoryKillSwitch
 
 pytestmark = pytest.mark.live
 
@@ -85,7 +86,9 @@ async def test_live_google_sheets_sync() -> None:
         ]
     )
     sync = GoogleSheetsSync(
-        configs=configs, backend_factory=service_account_backend_factory(secrets)
+        configs=configs,
+        backend_factory=service_account_backend_factory(secrets),
+        kill_switch=InMemoryKillSwitch(),
     )
     row = SheetRow(
         opportunity_id="live-test-1",

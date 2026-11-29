@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 
@@ -29,6 +30,7 @@ from snoozehire.notify.sheets import (
 )
 from tests.console.conftest import LAPTOP_TOKEN, Env, csrf_of, laptop_client, seed
 from tests.console.fakes import FakeSheetsBackend, InMemorySecretStore
+from tests.contracts.fakes import InMemoryKillSwitch
 
 SHEET_ID = "sheet-id-for-tests"
 
@@ -39,12 +41,18 @@ def _configs(enabled: bool = True) -> InMemoryConfigStore:
 
 
 def _sync(
-    backend: FakeSheetsBackend, configs: InMemoryConfigStore | None = None
+    backend: FakeSheetsBackend,
+    configs: InMemoryConfigStore | None = None,
+    kill: InMemoryKillSwitch | None = None,
 ) -> GoogleSheetsSync:
     async def factory() -> SheetsBackend:
         return backend
 
-    return GoogleSheetsSync(configs=configs or _configs(), backend_factory=factory)
+    return GoogleSheetsSync(
+        configs=configs or _configs(),
+        backend_factory=factory,
+        kill_switch=kill or InMemoryKillSwitch(),
+    )
 
 
 def _row(company: str = "Acme Testbed") -> SheetRow:
@@ -94,6 +102,18 @@ async def test_sync_disabled_or_missing_config() -> None:
     assert backend.sheets == {}
 
 
+async def test_kill_switch_stops_the_sync() -> None:
+    backend = FakeSheetsBackend()
+    kill = InMemoryKillSwitch()
+    await kill.engage(member_id=None, reason="incident", actor="admin:admin")
+    result = await _sync(backend, kill=kill).sync("asha", [_row()])
+    assert not result.ok
+    assert result.detail == "kill_switch"
+    assert backend.sheets == {}
+    await kill.release(member_id=None, actor="admin:admin")
+    assert (await _sync(backend, kill=kill).sync("asha", [_row()])).ok
+
+
 async def test_sync_reports_backend_errors() -> None:
     result = await _sync(FakeSheetsBackend(fail=True)).sync("asha", [_row()])
     assert not result.ok
@@ -104,7 +124,9 @@ async def test_sync_without_service_account() -> None:
     async def factory() -> SheetsBackend:
         raise SecretUnavailable(SERVICE_ACCOUNT_SECRET.uri)
 
-    sync = GoogleSheetsSync(configs=_configs(), backend_factory=factory)
+    sync = GoogleSheetsSync(
+        configs=_configs(), backend_factory=factory, kill_switch=InMemoryKillSwitch()
+    )
     assert (await sync.sync("asha", [_row()])).detail == "service_account_missing"
 
 
@@ -156,7 +178,9 @@ def test_sync_now_button(env: Env, laptop_settings: ConsoleSettings) -> None:
         resumes=env.resumes,
         health=env.health,
         notifications=env.log,
-        sheet_sync=GoogleSheetsSync(configs=env.configs, backend_factory=factory),
+        sheet_sync=GoogleSheetsSync(
+            configs=env.configs, backend_factory=factory, kill_switch=env.policy.kill_switch
+        ),
     )
     seed(env.store, "asha", "Backend Engineer", "Acme Testbed")
     seed(env.store, "bo", "Bo Role", "Hidden Testbed")
@@ -172,6 +196,14 @@ def test_sync_now_button(env: Env, laptop_settings: ConsoleSettings) -> None:
     event = next(e for e in env.audit.events if e.action == "console.sheet_sync")
     assert event.outcome == "ok"
     assert LAPTOP_TOKEN not in event.model_dump_json()
+    # The kill switch stops the button too.
+    asyncio.run(env.policy.kill_switch.engage(member_id="asha", reason="t", actor="member:asha"))
+    backend.sheets.clear()
+    token = csrf_of(client)
+    client.post("/sheet/sync", data={"csrf_token": token})
+    assert backend.sheets == {}
+    assert "Sync did not run: kill_switch." in client.get("/sheet").text
+    assert env.audit.events[-1].outcome == "failed"
 
 
 def test_sync_now_without_sync_configured(laptop: TestClient) -> None:

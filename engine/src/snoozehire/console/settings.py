@@ -23,6 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.config import RunMode
 
+from .reserved import is_reserved
+
 __all__ = [
     "LAPTOP_HOSTS",
     "ConsoleSettings",
@@ -87,6 +89,9 @@ class ConsoleSettings(BaseModel):
 
     @model_validator(mode="after")
     def _mode_requirements(self) -> Self:
+        if is_reserved(self.laptop_member_id):
+            msg = f"laptop_member_id {self.laptop_member_id!r} is reserved by SnoozeHire"
+            raise ValueError(msg)
         if self.mode is RunMode.LAPTOP:
             token = self.laptop_token.get_secret_value() if self.laptop_token else ""
             if len(token) < 24:
