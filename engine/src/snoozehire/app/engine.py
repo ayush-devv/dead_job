@@ -39,7 +39,8 @@ from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.adapters import ApplyAdapter
 from snoozehire.contracts.config import ConfigProvider, RunMode
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
-from snoozehire.contracts.driver import BrainDriver
+from snoozehire.contracts.driver import BrainDriver, ProcessRunner
+from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.tools import ToolName
 from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
 from snoozehire.mail.connector import ImapSmtpConnector
@@ -57,6 +58,8 @@ from snoozehire.profile import FileFactBankProvider, FileProfileStore, FileQaBan
 from snoozehire.profile import register_tools as register_profile_tools
 from snoozehire.render import ResumeParseChecker, ResumeRenderer
 from snoozehire.scoring import DeterministicAtsScorer
+from snoozehire.server.skills import playbook_for as skill_playbook_for
+from snoozehire.server.skills import skills_root as find_skills_root
 from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
 from snoozehire.spine.ats_loop import AtsLoopParts
 from snoozehire.spine.provenance import FileProvenanceStore
@@ -104,7 +107,9 @@ class EngineSettings(BaseModel):
         default=None, description="Per-run Claude Code directories; None: <data_dir>/runs."
     )
     skills_root: Path | None = Field(
-        default=None, description="Where tier-2 apply runs find the portal playbooks."
+        default=None,
+        description="Where tier-2 apply runs find the portal playbooks; None: the "
+        "bundled or checked-out skills folder (snoozehire.server.skills.skills_root).",
     )
 
     @classmethod
@@ -117,7 +122,6 @@ class EngineSettings(BaseModel):
         env = os.environ if environ is None else environ
         hosts = [h for h in env.get("SNOOZEHIRE_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
         runs = env.get("SNOOZEHIRE_RUNS_DIR")
-        skills = env.get("SNOOZEHIRE_SKILLS_DIR")
         return cls(
             data_dir=data_dir,
             mode=mode,
@@ -125,7 +129,7 @@ class EngineSettings(BaseModel):
             tool_port=int(env.get("SNOOZEHIRE_MCP_PORT", "0") or 0),
             tool_allowed_hosts=[h.strip() for h in hosts] or None,
             runs_dir=Path(runs) if runs else None,
-            skills_root=Path(skills) if skills else None,
+            skills_root=find_skills_root(env),
         )
 
     @property
@@ -133,11 +137,17 @@ class EngineSettings(BaseModel):
         """``<data_dir>/members``: every member's files live in ``<members_root>/<id>``."""
         return self.data_dir / "members"
 
+    def resolved_skills_root(self) -> Path | None:
+        """``skills_root``, else the bundled or checked-out skills folder (None: none)."""
+        return self.skills_root or find_skills_root()
 
-def playbook_for(portal: object) -> str | None:
-    """The deploy module's playbook skill for a portal (``skills/playbook-<portal>``)."""
-    value = str(getattr(portal, "value", portal) or "unknown")
-    return f"playbook-{value}"
+
+def playbook_for(portal: PortalKind, root: Path | None = None) -> str | None:
+    """The playbook skill a tier-2 run loads for ``portal``: its own
+    (``playbook-<portal>``) when the skills folder has it, else ``playbook-unknown``;
+    None when no skills folder is found (the run then goes without a playbook)."""
+    base = root if root is not None else find_skills_root()
+    return skill_playbook_for(portal, base) if base is not None else None
 
 
 @dataclass(slots=True)
@@ -244,16 +254,21 @@ def build_engine(
     adapters: Sequence[ApplyAdapter] | None = None,
     db: Database | None = None,
     clock: Callable[[], datetime] = utc_now,
+    process_runner: ProcessRunner | None = None,
 ) -> Engine:
     """Wire every module (see the module docstring).
 
     ``driver`` defaults to the real :class:`ClaudeCodeDriver` (it needs ``secrets`` for
-    the member's Claude token); tests pass a ``FakeDriver``. ``mail`` defaults to
-    connectors built from each member's config and vault. ``db`` shares a database the
-    caller already opened (for example the one the vault uses).
+    the member's Claude token); tests pass a ``FakeDriver``, or keep the real driver and
+    pass a fake ``process_runner`` in place of the local ``claude`` subprocess. ``mail``
+    defaults to connectors built from each member's config and vault. ``db`` shares a
+    database the caller already opened (for example the one the vault uses).
     """
     data_dir = settings.data_dir
     members_root = settings.members_root
+    # One skills folder for both the playbook choice and the driver's skill copy, so a
+    # chosen playbook always exists where the driver looks (tier 2, ADR-0001).
+    skills = settings.resolved_skills_root()
     if db is None:
         db = (
             Database.open(settings.database_url)
@@ -317,17 +332,16 @@ def build_engine(
             msg = "the Claude Code driver needs the vault (secrets) for the member's token"
             raise ValueError(msg)
         driver = ClaudeCodeDriver(
-            ClaudeCodeSettings(
-                runs_root=settings.runs_dir or data_dir / "runs", skills_root=settings.skills_root
-            ),
+            ClaudeCodeSettings(runs_root=settings.runs_dir or data_dir / "runs", skills_root=skills),
             secrets,
             tool_access=access,
+            runner=process_runner,
         )
 
     agent = AgentApplyExecutor(
         access,
         sessions,
-        playbook_for=playbook_for,
+        playbook_for=lambda portal: playbook_for(portal, skills),
         # X6/B2: proposals from tier-2 runs, for review only (never applied, S3).
         proposals=lambda member_id: ProposalWriter(
             member_dir(data_dir, member_id) / "proposals", clock=clock
