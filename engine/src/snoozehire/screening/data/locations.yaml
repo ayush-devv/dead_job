@@ -1,0 +1,190 @@
+# Location alias table (LOC2). Shipped as data so contributors can extend it without code.
+#
+# * countries: ISO 3166-1 alpha-2 code -> display name and aliases.
+# * regions:   states and provinces. They tell the country, they never expand to cities.
+#              `codes` are postal abbreviations, only trusted after a city ("Austin, TX").
+# * cities:    canonical name, country, optional region and aliases (old names, short forms).
+# * metros:    region labels that mean several cities ("Delhi NCR"). A posting or a target
+#              naming a metro is treated as all of its member cities (LOC2, LOC3).
+#
+# Matching folds case, accents and punctuation, so "Delhi/NCR", "delhi-ncr" and
+# "Delhi NCR" are the same key. LinkedIn-style "Greater X Area" is handled in code.
+version: 1
+
+countries:
+  IN: {name: India, aliases: [india, bharat, ind]}
+  US: {name: United States, aliases: [united states, united states of america, usa, us, u s, u s a, america]}
+  GB: {name: United Kingdom, aliases: [united kingdom, uk, u k, great britain, britain, england, scotland, wales, northern ireland, gbr]}
+  IE: {name: Ireland, aliases: [ireland, republic of ireland]}
+  CA: {name: Canada, aliases: [canada]}
+  DE: {name: Germany, aliases: [germany, deutschland]}
+  FR: {name: France, aliases: [france]}
+  NL: {name: Netherlands, aliases: [netherlands, the netherlands, holland]}
+  ES: {name: Spain, aliases: [spain, espana]}
+  PT: {name: Portugal, aliases: [portugal]}
+  PL: {name: Poland, aliases: [poland, polska]}
+  CH: {name: Switzerland, aliases: [switzerland, schweiz, suisse]}
+  SE: {name: Sweden, aliases: [sweden]}
+  SG: {name: Singapore, aliases: [singapore]}
+  AE: {name: United Arab Emirates, aliases: [united arab emirates, uae]}
+  AU: {name: Australia, aliases: [australia]}
+  NZ: {name: New Zealand, aliases: [new zealand]}
+  JP: {name: Japan, aliases: [japan]}
+
+regions:
+  # India
+  - {name: Karnataka, country: IN}
+  - {name: Maharashtra, country: IN}
+  - {name: Telangana, country: IN}
+  - {name: Andhra Pradesh, country: IN}
+  - {name: Tamil Nadu, country: IN}
+  - {name: Kerala, country: IN}
+  - {name: Haryana, country: IN}
+  - {name: Uttar Pradesh, country: IN}
+  - {name: Delhi, country: IN, aliases: [nct of delhi, national capital territory of delhi]}
+  - {name: Gujarat, country: IN}
+  - {name: Rajasthan, country: IN}
+  - {name: West Bengal, country: IN}
+  - {name: Madhya Pradesh, country: IN}
+  - {name: Odisha, country: IN, aliases: [orissa]}
+  - {name: Punjab, country: IN}
+  - {name: Chandigarh UT, country: IN}
+  # United States
+  - {name: California, country: US, codes: ["ca"]}
+  - {name: Washington, country: US, codes: ["wa"]}
+  - {name: New York State, country: US, aliases: [new york state], codes: ["ny"]}
+  - {name: Texas, country: US, codes: ["tx"]}
+  - {name: Massachusetts, country: US, codes: ["ma"]}
+  - {name: Illinois, country: US, codes: ["il"]}
+  - {name: Georgia, country: US, codes: ["ga"]}
+  - {name: Colorado, country: US, codes: ["co"]}
+  - {name: Oregon, country: US, codes: ["or"]}
+  - {name: North Carolina, country: US, codes: ["nc"]}
+  - {name: Virginia, country: US, codes: ["va"]}
+  - {name: New Jersey, country: US, codes: ["nj"]}
+  - {name: Florida, country: US, codes: ["fl"]}
+  - {name: Indiana, country: US, codes: ["in"]}
+  - {name: District of Columbia, country: US, codes: ["dc"]}
+  # Canada
+  - {name: Ontario, country: CA, codes: ["on"]}
+  - {name: British Columbia, country: CA, codes: ["bc"]}
+  - {name: Quebec, country: CA, codes: ["qc"]}
+  - {name: Alberta, country: CA, codes: ["ab"]}
+  # United Kingdom, Australia
+  - {name: Greater London, country: GB}
+  - {name: New South Wales, country: AU, codes: ["nsw"]}
+  - {name: Victoria, country: AU, codes: ["vic"]}
+
+cities:
+  # India
+  - {name: Bengaluru, country: IN, region: Karnataka, aliases: [bangalore, bengalooru, blr, bangalore urban, bengaluru urban]}
+  - {name: Hyderabad, country: IN, region: Telangana, aliases: [hyd, secunderabad, cyberabad, hitech city, hyderabad secunderabad]}
+  - {name: Pune, country: IN, region: Maharashtra, aliases: [poona, pimpri chinchwad, hinjewadi, hinjawadi]}
+  - {name: Mumbai, country: IN, region: Maharashtra, aliases: [bombay, mumbai suburban]}
+  - {name: Navi Mumbai, country: IN, region: Maharashtra, aliases: [new bombay]}
+  - {name: Thane, country: IN, region: Maharashtra}
+  - {name: Chennai, country: IN, region: Tamil Nadu, aliases: [madras]}
+  - {name: Kolkata, country: IN, region: West Bengal, aliases: [calcutta]}
+  - {name: New Delhi, country: IN, region: Delhi, aliases: [delhi, new delhi city]}
+  - {name: Gurugram, country: IN, region: Haryana, aliases: [gurgaon, ggn]}
+  - {name: Noida, country: IN, region: Uttar Pradesh, aliases: [noida sector 62]}
+  - {name: Greater Noida, country: IN, region: Uttar Pradesh}
+  - {name: Ghaziabad, country: IN, region: Uttar Pradesh}
+  - {name: Faridabad, country: IN, region: Haryana}
+  - {name: Ahmedabad, country: IN, region: Gujarat, aliases: [amdavad]}
+  - {name: Vadodara, country: IN, region: Gujarat, aliases: [baroda]}
+  - {name: Jaipur, country: IN, region: Rajasthan}
+  - {name: Kochi, country: IN, region: Kerala, aliases: [cochin, ernakulam]}
+  - {name: Thiruvananthapuram, country: IN, region: Kerala, aliases: [trivandrum]}
+  - {name: Coimbatore, country: IN, region: Tamil Nadu}
+  - {name: Mysuru, country: IN, region: Karnataka, aliases: [mysore]}
+  - {name: Chandigarh, country: IN, region: Chandigarh UT}
+  - {name: Mohali, country: IN, region: Punjab, aliases: [sas nagar]}
+  - {name: Indore, country: IN, region: Madhya Pradesh}
+  - {name: Bhubaneswar, country: IN, region: Odisha}
+  - {name: Visakhapatnam, country: IN, region: Andhra Pradesh, aliases: [vizag, vishakhapatnam]}
+  - {name: Nagpur, country: IN, region: Maharashtra}
+  - {name: Lucknow, country: IN, region: Uttar Pradesh}
+  # United States
+  - {name: New York, country: US, region: New York State, aliases: [new york city, nyc, manhattan, brooklyn]}
+  - {name: San Francisco, country: US, region: California, aliases: [sf, san fran]}
+  - {name: San Jose, country: US, region: California}
+  - {name: Mountain View, country: US, region: California}
+  - {name: Palo Alto, country: US, region: California}
+  - {name: Sunnyvale, country: US, region: California}
+  - {name: Santa Clara, country: US, region: California}
+  - {name: Menlo Park, country: US, region: California}
+  - {name: Redwood City, country: US, region: California}
+  - {name: Oakland, country: US, region: California}
+  - {name: Los Angeles, country: US, region: California, aliases: [la]}
+  - {name: San Diego, country: US, region: California}
+  - {name: Seattle, country: US, region: Washington}
+  - {name: Bellevue, country: US, region: Washington}
+  - {name: Redmond, country: US, region: Washington}
+  - {name: Kirkland, country: US, region: Washington}
+  - {name: Austin, country: US, region: Texas}
+  - {name: Dallas, country: US, region: Texas}
+  - {name: Houston, country: US, region: Texas}
+  - {name: Boston, country: US, region: Massachusetts}
+  # Same name in two countries: the region or country part of the text picks one.
+  - {name: Cambridge, country: US, region: Massachusetts}
+  - {name: Chicago, country: US, region: Illinois}
+  - {name: Atlanta, country: US, region: Georgia}
+  - {name: Denver, country: US, region: Colorado}
+  - {name: Portland, country: US, region: Oregon}
+  - {name: Washington DC, country: US, region: District of Columbia, aliases: [washington d c, dc]}
+  - {name: Jersey City, country: US, region: New Jersey}
+  - {name: Indianapolis, country: US, region: Indiana}
+  # Canada
+  - {name: Toronto, country: CA, region: Ontario}
+  - {name: Vancouver, country: CA, region: British Columbia}
+  - {name: Montreal, country: CA, region: Quebec, aliases: [montréal]}
+  - {name: Waterloo, country: CA, region: Ontario}
+  # Europe
+  - {name: London, country: GB, region: Greater London}
+  - {name: Manchester, country: GB}
+  - {name: Edinburgh, country: GB}
+  - {name: Cambridge, country: GB}
+  - {name: Dublin, country: IE}
+  - {name: Berlin, country: DE}
+  - {name: Munich, country: DE, aliases: [münchen, muenchen]}
+  - {name: Hamburg, country: DE}
+  - {name: Amsterdam, country: NL}
+  - {name: Paris, country: FR}
+  - {name: Madrid, country: ES}
+  - {name: Barcelona, country: ES}
+  - {name: Lisbon, country: PT, aliases: [lisboa]}
+  - {name: Warsaw, country: PL, aliases: [warszawa]}
+  - {name: Krakow, country: PL, aliases: [kraków, cracow]}
+  - {name: Zurich, country: CH, aliases: [zürich, zuerich]}
+  - {name: Stockholm, country: SE}
+  # Asia-Pacific, Middle East
+  - {name: Singapore City, country: SG, aliases: [singapore]}
+  - {name: Dubai, country: AE}
+  - {name: Abu Dhabi, country: AE}
+  - {name: Sydney, country: AU, region: New South Wales}
+  - {name: Melbourne, country: AU, region: Victoria}
+  - {name: Auckland, country: NZ}
+  - {name: Tokyo, country: JP}
+
+metros:
+  - name: Delhi NCR
+    country: IN
+    aliases: [ncr, delhi ncr, delhi ncr region, national capital region, greater delhi, greater delhi area, delhi national capital region]
+    cities: [New Delhi, Gurugram, Noida, Greater Noida, Ghaziabad, Faridabad]
+  - name: Mumbai Metropolitan Region
+    country: IN
+    aliases: [mmr, greater mumbai, greater mumbai area, mumbai metropolitan region]
+    cities: [Mumbai, Navi Mumbai, Thane]
+  - name: San Francisco Bay Area
+    country: US
+    aliases: [bay area, sf bay area, san francisco bay area, silicon valley, greater san francisco area]
+    cities: [San Francisco, San Jose, Mountain View, Palo Alto, Sunnyvale, Santa Clara, Menlo Park, Redwood City, Oakland]
+  - name: Greater Seattle Area
+    country: US
+    aliases: [greater seattle, greater seattle area, seattle metro, puget sound]
+    cities: [Seattle, Bellevue, Redmond, Kirkland]
+  - name: New York Metropolitan Area
+    country: US
+    aliases: [new york metropolitan area, new york city metropolitan area, nyc metro, tri state area]
+    cities: [New York, Jersey City]
