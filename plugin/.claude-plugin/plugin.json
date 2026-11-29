@@ -1,0 +1,12 @@
+{
+  "name": "snoozehire",
+  "version": "0.1.0",
+  "description": "Get hired while you snooze: a truthful, safety-first job-application agent. The engine enforces caps, exactly-once submits and the kill switch; Claude does the judgment.",
+  "author": {
+    "name": "SnoozeHire contributors"
+  },
+  "homepage": "https://github.com/ayush-devv/dead_job",
+  "repository": "https://github.com/ayush-devv/dead_job",
+  "license": "Apache-2.0",
+  "keywords": ["job-search", "ats", "resume", "mcp"]
+}

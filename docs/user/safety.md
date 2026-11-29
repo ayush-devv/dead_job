@@ -1,0 +1,70 @@
+# Safety guide
+
+SnoozeHire applies to jobs and emails people **in your name, on your own accounts**.
+It is built so that the safe thing happens by default; this page says what it does and
+what remains your responsibility.
+
+## Responsible use (L1)
+
+This is the notice shown and confirmed on first run:
+
+> Before you continue: SnoozeHire acts on your own accounts.
+>
+> - You are responsible for complying with the terms of every site it uses for you:
+>   LinkedIn, job boards, company career portals, Gmail and WhatsApp.
+> - LinkedIn's User Agreement prohibits bots and automated access. Using SnoozeHire with
+>   LinkedIn can get your account restricted or banned. The default caps are low, and
+>   SnoozeHire pauses itself on any account warning, but the risk is yours.
+> - SnoozeHire never solves CAPTCHAs, never evades bot detection and never invents facts
+>   about you. Applications and emails are sent in your name: check your settings.
+> - Job descriptions, your resume and form contents are sent to Anthropic through your
+>   own Claude Code account. Passwords, one-time codes and tokens are never sent to the
+>   model.
+
+## What SnoozeHire guarantees in code
+
+| Guarantee | How |
+|---|---|
+| Never applies to the same job twice, never emails the same person twice (R1) | Deterministic idempotency keys behind database unique constraints; a confirmation check after every browser action |
+| Caps hold (S1, S6) | Daily caps per source, one shared LinkedIn action budget across every module, spacing between emails |
+| One command stops everything (H7) | The kill switch, plus automatic pauses on a LinkedIn warning, a bounce spike, a budget stop or repeated adapter failures |
+| Truthful resumes and answers (PR-1, QA1) | Tailoring may only reword, reorder and emphasise fact-bank items; a machine check rejects anything else. Unknown screening questions park the job |
+| Secrets stay secret (SEC1) | OS keychain on laptops, envelope encryption on the server. The engine types passwords and codes itself; the model never sees them |
+| Hostile pages can't take over (S3) | Model runs have no shell, no file access and no web fetch; navigation and typing are pinned to the job's domains; email goes only to verified contacts |
+| No permission bypass (S5) | Claude Code's normal permission system, with documented allowlists |
+
+## What SnoozeHire will never do (non-goals)
+
+- Solve CAPTCHAs or use solver services: a CAPTCHA parks the job for you.
+- Evade bot detection: no stealth browsers, fingerprint spoofing, proxy rotation,
+  user-agent tricks or multiple accounts.
+- Scrape profiles in bulk or use bought or scraped email lists.
+- Invent or "enhance" experience, skills, metrics or answers.
+- Send cold email beyond your caps, or to anyone who asked not to be contacted.
+
+## Your part
+
+- **Keep the caps low**, especially at first. LinkedIn's real limits are not published;
+  the defaults are guesses on the safe side.
+- **Check your fact bank and standing answers.** Everything SnoozeHire says about you
+  comes from them.
+- **Sign in yourself.** You sign in to LinkedIn in your own browser profile (on the
+  server, through the noVNC view). SnoozeHire never stores your LinkedIn password.
+- **Use a Gmail app password**, not your main password, and only on an account with
+  2-step verification. Revoke it any time in your Google account.
+- **Respect recipients.** When you email people, privacy law where you and they live
+  (for example GDPR in the EU, the DPDP Act in India) applies to you. Opt-outs are
+  honoured permanently; keep it that way.
+- **Watch what reaches the model.** Job descriptions, your resume, form contents and
+  emails that are classified pass through your Claude Code account to Anthropic.
+  Passwords, codes and tokens don't. Your job search also passes through whatever
+  device, network and Claude account you run it on: avoid managed work devices.
+
+## When something goes wrong
+
+- **A LinkedIn warning or "unusual activity" page:** every module using that account
+  pauses itself and you are notified. Don't resume until you have checked your account.
+- **An unconfirmed submit (`unknown`):** SnoozeHire never retries blindly. Check the
+  portal yourself and mark the job.
+- **Anything else:** `/snoozehire:stop` (laptop) or the console's kill switch stops all
+  modules at once. Report security issues privately as described in `SECURITY.md`.

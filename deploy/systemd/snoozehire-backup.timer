@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the SnoozeHire backup every night
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

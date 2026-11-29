@@ -1,0 +1,17 @@
+{
+  "description": "SnoozeHire defence-in-depth guard: no permission bypass, no reading SnoozeHire secrets or its data directory directly, no self-editing of the plugin. The engine's own policy checks are the real gate.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "snoozehire server hook pre-tool-use",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
