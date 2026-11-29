@@ -1,0 +1,231 @@
+# Configuration reference
+
+One YAML file per member holds every setting (G1). It is validated when loaded, and an
+error names the exact key and the fix (G2). Changes apply on the next run; no prompt
+editing is ever needed.
+
+- Laptop: `snoozehire config path` shows the file; `snoozehire config init` creates it;
+  `snoozehire config validate` checks it.
+- Team server: each member edits their settings in the console; the file lives at
+  `data/members/<member>/config.yaml`.
+
+Unknown keys are errors (a typo never gets silently ignored). Write times as quoted
+strings (`"23:00"`): an unquoted `23:00` is a number in YAML. Defaults below are the
+product defaults; values marked *[A]* are assumptions you may tune.
+
+```yaml
+schema_version: 1
+member_id: asha
+timezone: Asia/Kolkata
+searches:
+  - name: backend-pune
+    keywords: [backend engineer, python]
+    locations: [Pune]
+locations:
+  cities: [Pune, Hyderabad]
+  countries: [IN]
+run_window:
+  start: "23:00"
+  end: "06:00"
+  timezone: Asia/Kolkata
+```
+
+## Top level
+
+| Key | Default | Meaning |
+|---|---|---|
+| `schema_version` | `1` | Config format version; a newer file than the engine supports is refused (IN4) |
+| `member_id` | `local` | Whose workspace this is (TM2). On a laptop it stays `local` |
+| `timezone` | system zone | IANA zone for caps, schedules and run windows, e.g. `Asia/Kolkata` |
+| `dry_run` | `false` | Do everything except submit and send (H4) |
+| `telemetry` | `false` | Off by default and opt-in only (PV1) |
+
+## `searches` (A1, A2, BF22)
+
+A list; names must be unique.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | A unique label |
+| `source` | `linkedin_search` | `linkedin_search`, `jobspy`, `job_alert_email`, `ats_board_api`, `company_page`, ... |
+| `keywords` | `[]` | Search words; a search needs keywords or companies |
+| `locations` | `[]` | Passed to the source's own location filter; results are re-checked (LOC6) |
+| `remote` | unset | Ask the source for remote jobs only |
+| `recency_days` | `7` | Only postings this recent (1-90) |
+| `levels` | `[]` | `intern`, `new_grad`, `sde_1`, `sde_2`, `sde_3`, `senior`, `staff`, `principal` |
+| `pages` | suggested | Result pages per run; empty uses the suggestion from your caps (A2) |
+| `companies` | `[]` | Target companies for public ATS board APIs (BF22) |
+| `enabled` | `true` | Turn a search off without deleting it |
+
+## `locations` (LOC1-LOC7)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `cities` | `[]` | Target only these cities; empty means any location (LOC1) |
+| `countries` | `[]` | ISO codes such as `IN`, `US`, `GB` |
+| `remote` | `in_country` | `in_country`, `anywhere` or `none`, independent of cities (LOC4) |
+| `unknown_location` | `park` | `park` or `skip` when a job's location can't be found (LOC5) |
+| `jd_languages` | `[en]` | Apply only to job descriptions in these languages (LOC7) |
+| `spoken_languages` | `[en]` | Skip jobs demanding a spoken language you don't list |
+| `extra_aliases` | `{}` | Extra city aliases on top of the shipped table (LOC2) |
+
+## `screening` (A4, BF13-BF17)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `role_families` | all | `general`, `backend`, `frontend`, `full_stack`, `mobile`, `ml`, `data`, `infra`, `security`, `embedded` |
+| `levels` | `[]` | Accepted levels; empty means any |
+| `years_ceiling` | unset | Skip jobs asking for more years than this |
+| `min_stack_match` | `0.5` | Minimum share of required skills you have (BF15) |
+| `pay_floor` | unset | `{min_amount, currency, interval}`; only stated pay can skip a job (BF17) |
+| `company_blocklist` | `[]` | Never apply to these companies |
+| `bad_words` | `[]` | Skip a JD containing these words (BF14) |
+| `bad_word_exceptions` | `[]` | Exceptions to `bad_words` (for example staffing firms you accept) |
+| `title_exclude` | `[]` | Skip titles containing these words |
+| `allow_clearance_required` | `false` | Allow jobs that require a security clearance |
+
+## `caps` (S1, S6, A8, O5, O7, E2, BF4, R4)
+
+Conservative on purpose. **The LinkedIn number counts every LinkedIn page action across
+every module** (search, opening jobs, applying, posts, inbox), not just applications.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `applications_per_day` | `25` *[A]* | All sources combined |
+| `emails_per_day` | `25` *[A]* | Cold outreach emails |
+| `linkedin_actions_per_day` | `220` *[A]* | The shared LinkedIn budget (S1) |
+| `post_scans_per_day` | `1` | Hiring-post collector runs |
+| `posts_per_scan` | `100` | Posts read per run |
+| `inbox_checks_per_day` | `4` | LinkedIn inbox reads (E4) |
+| `account_creations_per_day` | `3` | Portal accounts (only with the autonomy switch on) |
+| `active_applications_per_company` | `2` *[A]* | Per-company cap (A8) |
+| `contacts_per_company` | `2` *[A]* | Outreach contacts per company (O7) |
+| `reapply_cooldown_days` | `90` *[A]* | Never re-apply to a company + role within this (A8) |
+| `follow_up_days` | `5` *[A]* | One follow-up after this many days without a reply (O5) |
+| `ghosted_after_days` | `21` *[A]* | Silence after which an application is "ghosted" (E2) |
+| `bounce_pause_rate` | `0.05` *[A]* | Outreach pauses itself above this bounce rate (S6) |
+| `email_spacing_seconds_min` | `45` | Minimum gap between outreach emails |
+| `email_spacing_seconds_max` | `90` | Maximum gap between outreach emails |
+| `otp_reads_per_form` | `2` | Mailbox reads per verification code (BF4, at most 2) |
+| `adapter_failures_before_pause` | `3` | Repeated adapter failures that pause applying (R4, H7) |
+
+## `budgets` (T4, T5, T7)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_turns_known_portal` | `15` | Model turns per application on a portal with an adapter |
+| `max_turns_unknown_portal` | `40` | Then the job is parked |
+| `max_input_tokens_per_application` | `3000000` | Mostly cache reads |
+| `max_output_tokens_per_application` | `25000` | |
+| `max_baseline_context_tokens` | `40000` | The clean per-run setup must stay under this |
+| `max_input_tokens_per_run` | unset | A whole-run budget stop (T4) |
+| `model_for_tier` | `cheap: haiku`, `standard: sonnet`, `strong: opus` | Claude Code model per tier (T5) |
+
+## `ats_loop` (C4-C7)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `target_score` | `90` | Stop retrying at this score |
+| `max_iterations` | `3` | Tailoring rounds at most; then the best version is used (C6) |
+| `early_stop_on_genuine_gaps` | `true` | Stop when only skills you don't have are missing (C7) |
+| `evaluator_weight` | `0.3` *[A]* | Share of the recruiter rubric in the combined score |
+
+## `run_window` (H10, S1)
+
+Optional. Without it, schedules run at any time.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `start` | required | `"23:00"` (quoted) |
+| `end` | required | `"06:00"`; an end before the start runs past midnight |
+| `timezone` | `UTC` | IANA zone of the window |
+| `days` | every day | Weekdays a window starts on, Monday = 0 |
+| `keep_awake` | `true` | Keep the laptop awake while the window is open |
+
+## `schedules` (H1)
+
+Five-field cron expressions in your time zone.
+
+| Key | Default |
+|---|---|
+| `apply` | `0 23 * * *` |
+| `discovery` | `30 22 * * *` |
+| `collector` | `0 22 * * *` |
+| `mail_monitor` | `*/45 * * * *` |
+| `linkedin_inbox` | `0 9,13,18,22 * * *` |
+| `follow_ups` | `0 10 * * *` |
+
+## `autonomy` (H6)
+
+Fully automatic after setup (Q3), except account creation and portal sign-in. The caps
+always apply, whatever these say.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `submit` | `true` | Submit applications without asking |
+| `otp` | `true` | Read verification codes from your mailbox |
+| `account_creation` | `false` | Create portal accounts (B3) |
+| `portal_sign_in` | `false` | Sign in to existing portal accounts (B5) |
+| `outreach_send` | `true` | Send outreach emails |
+
+## `mail` (M1, M3, ADR-0006)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turn on the Gmail connector |
+| `address` | unset | Your Gmail address (required when enabled) |
+| `imap_host` | `imap.gmail.com` | |
+| `imap_port` | `993` | |
+| `smtp_host` | `smtp.gmail.com` | |
+| `smtp_port` | `465` | |
+| `app_password_secret` | `mail/app_password` | The vault name of the app password, never the password |
+| `sender_address` | unset | An optional separate sending mailbox (M3) |
+
+## `outreach` (O1-O7)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Email hiring-post authors who ask for email |
+| `campaign` | `default` | Groups emails for "never twice per campaign" (O7) |
+| `reacher_url` | unset | Your self-hosted Reacher, e.g. `http://localhost:8080` (BF24) |
+| `require_genuineness_check` | `true` | Company and email domain must match (O2) |
+| `send_follow_up` | `true` | One follow-up (O5) |
+
+## `notify` (E6)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `email_digest` | `true` | A daily summary plus instant mail for offers, interviews, assessments |
+| `digest_hour` | `8` | Local hour of the digest |
+| `whatsapp_number` | unset | Your number in international format, e.g. `+15550100` |
+
+## `sheet` (E7)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `google_sheet_id` | unset | A sheet you shared with the server's service account |
+| `sync_enabled` | `false` | One-way sync engine -> sheet |
+
+## `evidence` (PV6, BF3)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `keep_confirmation_screenshots` | `true` | |
+| `keep_error_screenshots` | `true` | |
+| `compress_pages` | `true` | Saved pages are gzipped |
+| `trace_retention_days` | `30` *[A]* | Step traces are deleted after this |
+
+## `storage` (ADR-0009)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `data_dir` | per-OS user data dir | Where the database and evidence live |
+| `database_url` | SQLite in `data_dir` | A SQLAlchemy URL (Postgres is optional) |
+
+## `console` (TM5, ADR-0007)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `laptop` | `laptop` or `server` |
+| `host` | `127.0.0.1` | Laptop mode must stay on localhost |
+| `port` | `8765` | |

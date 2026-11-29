@@ -11,8 +11,9 @@ Use the `conductor` skill.
 2. Run `snoozehire config init` (it never overwrites an existing config), then
    `snoozehire config validate`. Explain any error in plain words.
 3. If the user gave a resume path ($ARGUMENTS), run `snoozehire profile import "$ARGUMENTS"`
-   and summarise the facts it found. Ask the user to confirm or correct them; never add a
-   fact they did not confirm.
+   (a preview: nothing is stored yet) and summarise the facts it found. Ask the user to
+   confirm or correct them; never add a fact they did not confirm. Only after they
+   confirm, run `snoozehire profile import "$ARGUMENTS" --save` to store the fact bank.
 4. Ask only what can't be inferred: target roles, cities (or "anywhere"), remote
    preference, expected salary, notice period and work authorisation per country.
 5. Run `snoozehire console open` and tell the user to finish there: Claude token, Gmail

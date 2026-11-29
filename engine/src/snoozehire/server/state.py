@@ -138,6 +138,10 @@ class ServerState(_Model):
     members: list[MemberRecord] = Field(default_factory=list[MemberRecord])
     next_index: int = Field(default=1, ge=1)
     last_backup: str | None = None
+    pre_update_backup: str | None = Field(
+        default=None,
+        description="The archive taken just before the last update: what rollback restores.",
+    )
     last_update: AwareDatetime | None = None
 
     @field_validator("network_base")

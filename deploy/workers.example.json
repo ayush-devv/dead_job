@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "workers": [
+    {
+      "member_id": "asha",
+      "service": "worker-asha",
+      "ip": "10.89.1.10",
+      "supervisor_url": "http://10.89.1.10:7070",
+      "cdp_url": "http://10.89.1.10:9222",
+      "novnc_url": "http://10.89.1.10:6080/",
+      "mcp_url": "http://10.89.1.2:8766/mcp",
+      "runs_dir": "/runs/asha",
+      "token_file": "/run/secrets/workers/asha.token",
+      "vnc_password_file": "/run/secrets/workers/asha.vnc"
+    },
+    {
+      "member_id": "ops",
+      "service": "worker-ops",
+      "ip": "10.89.2.10",
+      "supervisor_url": "http://10.89.2.10:7070",
+      "cdp_url": "http://10.89.2.10:9222",
+      "novnc_url": "http://10.89.2.10:6080/",
+      "mcp_url": "http://10.89.2.2:8766/mcp",
+      "runs_dir": "/runs/ops",
+      "token_file": "/run/secrets/workers/ops.token",
+      "vnc_password_file": "/run/secrets/workers/ops.vnc"
+    }
+  ]
+}

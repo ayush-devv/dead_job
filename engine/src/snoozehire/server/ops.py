@@ -182,6 +182,7 @@ def install(
     uid, gid = _ids()
     if layout.exists():
         state = layout.load_state()
+        state.webhook_funnel = state.webhook_funnel or options.webhook_funnel
         report.step("found an existing install: keeping its keys, members and data")
     else:
         state = ServerState(
@@ -307,8 +308,8 @@ def add_member(
         ensure_private_dir(config_file.parent)
         config_file.write_text(_member_config(member_id), encoding="utf-8")
         report.step(f"wrote a starter config for {member_id}")
-    state.members = [*state.members, record]
     state.next_index += 1
+    state.members = [*state.members, record]
     layout.save_state(state)
     report.step("wrote " + ", ".join(write_generated(layout, state)))
     if start:
@@ -458,6 +459,30 @@ def run_backup(
     return report
 
 
+def _ensure_member_files(layout: ServerLayout, state: ServerState, report: OpReport) -> None:
+    """Re-issue worker secrets and folders a restored state needs (never in backups)."""
+    issued: list[str] = []
+    for member in state.members:
+        if not member.active:
+            continue
+        for path, make in (
+            (layout.supervisor_token_file(member.id), new_supervisor_token),
+            (layout.vnc_password_file(member.id), new_vnc_password),
+        ):
+            if not path.exists():
+                create_text_secret(path, make())
+                issued.append(member.id)
+        ensure_private_dir(layout.worker_home(member.id))
+        ensure_private_dir(layout.member_runs_dir(member.id))
+    for member_id in dict.fromkeys(issued):
+        report.step(f"issued a new worker token and VNC password for {member_id}")
+    if issued:
+        report.warn(
+            "members with new worker secrets keep their data; if their browser profile was "
+            "lost too, they sign in to LinkedIn again from the console"
+        )
+
+
 def restore(
     layout: ServerLayout, runner: CommandRunner, archive: Path, *, now: datetime
 ) -> OpReport:
@@ -469,6 +494,7 @@ def restore(
     previous = backups.restore_backup(layout, archive, key, now=now)
     report.step(f"restored {archive.name}; the previous data is in {previous.name}/")
     state = layout.load_state()
+    _ensure_member_files(layout, state, report)
     report.step("wrote " + ", ".join(write_generated(layout, state)))
     if not layout.kek_file.exists():
         report.warn("data/keys/kek.key is missing: copy it back from your offline key backup")
@@ -483,28 +509,33 @@ def restore(
 def update(
     layout: ServerLayout, runner: CommandRunner, *, now: datetime, tag: str | None = None
 ) -> OpReport:
-    """Back up, pull the new pinned images, migrate, restart (IN4, ADR-0011).
+    """Pull the new pinned images, back up, migrate, restart (IN4, ADR-0011).
 
-    Any failure stops the sequence: before migration the old stack is started again;
-    after a failed migration the stack stays down and ``rollback`` restores the backup.
+    The images are pulled while the old stack still runs, so a failed pull changes
+    nothing. Then the stack stops and is backed up; that archive is recorded as
+    ``pre_update_backup`` before anything else changes. A failed backup starts the old
+    stack again; after a failed migration the stack stays down and ``rollback``
+    restores the pre-update archive.
     """
     state = layout.load_state()
     key = load_key_file(layout.backup_key_file)
     report = OpReport()
+    target = default_images(tag)
+    _pull(runner, target)
+    pinned = _pin_images(runner, target)
+    report.step(f"pulled {pinned.engine} and {pinned.worker}")
     _compose(runner, layout, "stop", what="compose stop")
     report.step("stopped the stack")
     try:
         archive = backups.create_backup(layout, key, now=now)
-        report.backup = archive
-        report.step(f"backed up to {archive.name}")
-        target = default_images(tag)
-        _pull(runner, target)
-        pinned = _pin_images(runner, target)
-        report.step(f"pulled {pinned.engine} and {pinned.worker}")
     except Exception as exc:
         _compose(runner, layout, "up", "--detach", "--remove-orphans", what="restart old stack")
         msg = f"update aborted, the previous version was started again: {exc}"
         raise ServerOpError(msg) from exc
+    report.backup = archive
+    state.pre_update_backup = state.last_backup = archive.name
+    layout.save_state(state)
+    report.step(f"backed up to {archive.name}")
     env = {**os.environ, "SNOOZEHIRE_ENGINE_IMAGE": pinned.engine}
     try:
         _compose(
@@ -534,7 +565,6 @@ def update(
     state.image_history = [*state.image_history, state.images][-10:]
     state.images = pinned
     state.last_update = now
-    state.last_backup = archive.name
     layout.save_state(state)
     write_generated(layout, state)
     _compose(runner, layout, "up", "--detach", "--remove-orphans", what="compose up")
@@ -545,13 +575,16 @@ def update(
 def rollback(
     layout: ServerLayout, runner: CommandRunner, *, now: datetime, archive: Path | None = None
 ) -> OpReport:
-    """Restore the pre-update backup, which also brings back the previous image digests."""
+    """Restore the pre-update backup, which also brings back the previous image digests.
+
+    Nightly backups never move this pointer: rollback always undoes the last update.
+    """
     state = layout.load_state()
     if archive is None:
-        if state.last_backup is None:
-            msg = "no backup is recorded; pass the archive to restore"
+        if state.pre_update_backup is None:
+            msg = "no update backup is recorded; pass --archive to restore a specific backup"
             raise ServerOpError(msg)
-        archive = layout.backups_dir / state.last_backup
+        archive = layout.backups_dir / state.pre_update_backup
     return restore(layout, runner, archive, now=now)
 
 

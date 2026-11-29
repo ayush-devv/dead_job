@@ -138,7 +138,7 @@ def update(
     directory: Dir = DEFAULT_DIR,
     tag: Annotated[str | None, typer.Option(help="Image tag (default: this version).")] = None,
 ) -> None:
-    """Back up, pull pinned images, migrate the database and restart (IN4)."""
+    """Pull pinned images, back up, migrate the database and restart (IN4)."""
     layout = _layout(directory)
     report = _guard(lambda: ops.update(layout, runner_factory(), now=clock(), tag=tag))
     typer.echo("updated")
@@ -149,7 +149,7 @@ def update(
 def rollback(
     directory: Dir = DEFAULT_DIR,
     archive: Annotated[
-        Path | None, typer.Option(help="Backup to restore (default: the last one).")
+        Path | None, typer.Option(help="Backup to restore (default: the pre-update one).")
     ] = None,
     yes: Annotated[bool, typer.Option("--yes", help="Confirm replacing the current data.")] = False,
 ) -> None:

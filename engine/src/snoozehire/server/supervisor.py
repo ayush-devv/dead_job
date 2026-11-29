@@ -10,8 +10,9 @@ and runs it with the system Python, without installing the engine package.
 * ``POST /v1/runs`` runs one fresh Claude Code process. The supervisor never runs an
   arbitrary command: ``argv[0]`` must be ``claude`` and is replaced by the pinned
   binary, only an allowlist of flags is accepted, permission bypass is refused, the
-  run must be tool-less except for the engine's MCP tools (``--tools ""`` and
-  ``--strict-mcp-config``), and the working directory and every path variable must lie
+  run must be tool-less except for the engine's MCP tools (``--tools ""``,
+  ``--strict-mcp-config``, and an ``--mcp-config`` naming only ``http`` servers, never
+  a ``stdio`` command), and the working directory and every path variable must lie
   inside this member's runs directory (shared with the engine at the same path).
 * The member's Claude token arrives in the request's ``env`` for that one run. It goes
   only into the child's environment: it is never written to disk or logged, and it is
@@ -63,7 +64,8 @@ _ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - a variable name, not a secret
 """[S2] The variable the Claude Code CLI reads a ``setup-token`` from."""
 
-_PATH_ENV = frozenset({"HOME", "CLAUDE_CONFIG_DIR"})
+_PATH_ENV = frozenset({"HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"})
+"""Must point inside the runs directory (the driver sets ``USERPROFILE`` for Windows)."""
 _TMP_ENV = frozenset({"TMPDIR", "TMP", "TEMP"})
 """Kept only when they point inside the runs directory; otherwise dropped."""
 _PLAIN_ENV = frozenset(
@@ -128,6 +130,8 @@ class SupervisorConfig:
     max_timeout_s: float = 3600.0
     child_path: str = "/usr/local/bin:/usr/bin:/bin"
     extra_env_keys: frozenset[str] = frozenset()
+    base_env: Mapping[str, str] = field(default_factory=dict[str, str])
+    """Set by the supervisor itself for every child (e.g. ``SYSTEMROOT`` on Windows)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +266,25 @@ def _check_flag(name: str, value: str | None, runs_dir: Path) -> None:
         path = Path(value or "")
         if not path.is_absolute() or not _inside(path, runs_dir) or not path.is_file():
             raise HttpError(400, "--mcp-config must be a file inside the member's runs dir")
+        _check_mcp_config(path)
+
+
+def _check_mcp_config(path: Path) -> None:
+    """Only remote (``http``) MCP servers: a ``stdio`` entry would be a command to run."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise HttpError(400, "--mcp-config is not a JSON file") from None
+    servers = cast("dict[str, object]", data).get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict) or not servers:
+        raise HttpError(400, "--mcp-config must list mcpServers")
+    for entry in cast("dict[str, object]", servers).values():
+        server = cast("dict[str, object]", entry) if isinstance(entry, dict) else {}
+        url = server.get("url")
+        if server.get("type") != "http" or not isinstance(url, str) or "command" in server:
+            raise HttpError(400, "--mcp-config may only name http MCP servers")
+        if not url.startswith(("http://", "https://")):
+            raise HttpError(400, "--mcp-config server URLs must be http(s)")
 
 
 def _check_argv(argv: Sequence[str], runs_dir: Path) -> list[str]:
@@ -283,7 +306,7 @@ def _check_env(
     env: Mapping[str, str], config: SupervisorConfig
 ) -> tuple[dict[str, str], tuple[str, ...]]:
     allowed = _PATH_ENV | _PLAIN_ENV | {TOKEN_ENV} | config.extra_env_keys
-    out: dict[str, str] = {"PATH": config.child_path, "LANG": "C.UTF-8"}
+    out: dict[str, str] = {"PATH": config.child_path, "LANG": "C.UTF-8", **config.base_env}
     secrets: list[str] = []
     for key, value in env.items():
         if key in _IGNORED_ENV:
