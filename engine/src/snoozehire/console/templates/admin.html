@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Admin{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+<p class="muted">Run health only: counts and switch states. Members' jobs, resumes, messages and secrets are never shown here.</p>
+<section class="card {{ 'danger' if global_killed else '' }}">
+  <h2>Global kill switch</h2>
+  <p>{% if global_killed %}<strong>Engaged</strong> for every member.{% else %}Off.{% endif %}</p>
+  <form method="post" action="/admin/kill-switch" class="inline">
+    {% include "_csrf.html" %}
+    {% if global_killed %}
+    <input type="hidden" name="action" value="release">
+    <button type="submit">Release for everyone</button>
+    {% else %}
+    <input type="hidden" name="action" value="engage">
+    <input type="text" name="reason" maxlength="300" placeholder="Reason" aria-label="Reason">
+    <button type="submit" class="danger">Stop every member</button>
+    {% endif %}
+  </form>
+</section>
+<section class="card">
+  <h2>Members</h2>
+  <p class="muted">Totals: {{ totals.applied }} applied, {{ totals.parked }} parked, {{ totals.unknown }} unconfirmed, {{ totals.stopped }} stopped.</p>
+  <table>
+    <thead><tr><th>ID</th><th>Name</th><th>Role</th><th>Tailscale login</th><th>Status</th><th>Applied</th><th>Parked</th><th>Unconfirmed</th><th></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td><code>{{ r.member.id }}</code></td>
+        <td>{{ r.member.display_name }}</td>
+        <td>{{ r.member.role.value }}</td>
+        <td>{{ r.member.tailscale_login or "" }}</td>
+        <td>{% if not r.member.active %}deactivated{% elif r.killed %}stopped{% elif r.paused %}paused: {{ r.paused | join(", ") }}{% else %}running{% endif %}</td>
+        <td>{{ r.applied }}</td><td>{{ r.parked }}</td><td>{{ r.unknown }}</td>
+        <td>
+          <form method="post" action="/admin/members/{{ r.member.id | urlencode }}/active" class="inline">
+            {% include "_csrf.html" %}
+            {% if not r.member.active %}<input type="hidden" name="active" value="on">{% endif %}
+            <button type="submit" class="secondary">{{ "Deactivate" if r.member.active else "Activate" }}</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h3>Add or update a member</h3>
+  <form method="post" action="/admin/members" class="grid">
+    {% include "_csrf.html" %}
+    <label>ID <input type="text" name="id" required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9._:@\-]*"></label>
+    <label>Name <input type="text" name="display_name" required maxlength="100"></label>
+    <label>Role <select name="role">{% for role in roles %}<option value="{{ role.value }}">{{ role.value }}</option>{% endfor %}</select></label>
+    <label>Tailscale login <input type="text" name="tailscale_login" maxlength="320" placeholder="name@example.com"></label>
+    <button type="submit">Save member</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Server health</h2>
+  {% if health %}
+  <ul class="health">{% for h in health %}<li class="{{ 'ok' if h.ok else 'error' }}"><strong>{{ h.name }}</strong>: {{ "ok" if h.ok else "problem" }}{% if h.detail %} · {{ h.detail }}{% endif %}</li>{% endfor %}</ul>
+  {% else %}<p class="muted">No health checks reported.</p>{% endif %}
+</section>
+<section class="card">
+  <h2>Updates</h2>
+  <p>SnoozeHire {{ version }}. Update on the server host with <code>snoozehire server update</code> (it backs up first).</p>
+</section>
+{% endblock %}

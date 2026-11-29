@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Needs attention{% endblock %}
+{% block content %}
+<h1>Needs attention</h1>
+{% if not items and not alerts %}<p class="muted">Nothing needs you right now.</p>{% endif %}
+{% for o in items %}
+<article class="card item">
+  <h2>{{ o.posting.company }} · {{ o.posting.title }}</h2>
+  <p class="meta"><span class="state state-{{ o.state.value }}">{{ o.state.value | replace("_", " ") }}</span>
+  {% if o.parked %}<span class="badge">{{ o.parked.reason.value | replace("_", " ") }}</span>{% endif %}</p>
+  {% if o.parked %}
+    {% if o.parked.detail %}<p>{{ o.parked.detail }}</p>{% endif %}
+    {% if o.parked.action %}<p><strong>What to do:</strong> {{ o.parked.action }}</p>{% endif %}
+    {% if o.parked.step %}<p class="muted">Continues from step: {{ o.parked.step }}</p>{% endif %}
+  {% elif o.state.value == "unknown" %}
+    <p>The submit was not confirmed. Check the portal: if the application went out, confirm it so it is never sent twice.</p>
+  {% endif %}
+  <form method="post" action="/attention/{{ o.id | urlencode }}/resolve" class="resolve" hx-post="/attention/{{ o.id | urlencode }}/resolve" hx-target="closest article" hx-swap="outerHTML">
+    {% include "_csrf.html" %}
+    {% if o.parked and o.parked.reason.value == "needs_answer" %}
+    <label>Your answer <textarea name="answer" rows="3" maxlength="2000"></textarea></label>
+    {% endif %}
+    <label>Note (optional) <input type="text" name="note" maxlength="500"></label>
+    <div class="buttons">
+      {% if o.parked %}<button type="submit" name="action" value="resume">Resolved, continue</button>{% endif %}
+      {% if o.state.value == "unknown" %}<button type="submit" name="action" value="confirm_submitted">It was submitted</button>{% endif %}
+      <button type="submit" name="action" value="skip" class="secondary">Skip this job</button>
+    </div>
+  </form>
+</article>
+{% endfor %}
+{% if alerts %}
+<h2>Alerts</h2>
+<ul class="alerts">
+{% for a in alerts %}
+  <li class="alert prio-{{ a.notification.priority.value }}">
+    <span class="badge">{{ a.notification.kind.value | replace("_", " ") }}</span>
+    <strong>{{ a.notification.title }}</strong>
+    {% if a.notification.body %}<span>{{ a.notification.body }}</span>{% endif %}
+    <span class="muted">{{ a.at.strftime("%Y-%m-%d %H:%M") }}</span>
+    <form method="post" action="/attention/alerts/{{ a.id | urlencode }}/dismiss" class="inline" hx-post="/attention/alerts/{{ a.id | urlencode }}/dismiss" hx-target="closest li" hx-swap="outerHTML">
+      {% include "_csrf.html" %}
+      <button type="submit" class="link">Dismiss</button>
+    </form>
+  </li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

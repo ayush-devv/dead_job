@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<h1>Sign in</h1>
+<p>Run <code>snoozehire console open</code> in a terminal to sign in with one click, or paste your console token below.</p>
+{% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/login" class="card narrow">
+  {% include "_csrf.html" %}
+  <input type="hidden" name="next" value="{{ next }}">
+  <label>Console token
+    <input type="password" name="token" autocomplete="off" required>
+  </label>
+  <button type="submit">Sign in</button>
+</form>
+{% endblock %}

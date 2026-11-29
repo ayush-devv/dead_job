@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% if errors %}
+<div class="flash error" role="alert"><p>Nothing was saved. Please fix:</p>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+<form method="post" action="/settings" class="card">
+  {% include "_csrf.html" %}
+  <fieldset>
+    <legend>General</legend>
+    <label><input type="checkbox" name="dry_run"{% if config.dry_run %} checked{% endif %}> Dry run: do everything except submit and send</label>
+    <label>Time zone <input type="text" name="timezone" value="{{ config.timezone or '' }}" placeholder="Asia/Kolkata"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Autonomy</legend>
+    {% for name, on in autonomy %}
+    <label><input type="checkbox" name="autonomy.{{ name }}"{% if on %} checked{% endif %}> {{ name | replace("_", " ") }}</label>
+    {% endfor %}
+  </fieldset>
+  <fieldset>
+    <legend>Run window</legend>
+    <label><input type="checkbox" name="window.enabled"{% if window %} checked{% endif %}> Only run inside a window</label>
+    <label>Start <input type="time" name="window.start" value="{{ window_start }}"></label>
+    <label>End <input type="time" name="window.end" value="{{ window_end }}"></label>
+    <label>Time zone <input type="text" name="window.timezone" value="{{ window.timezone if window else (config.timezone or 'UTC') }}"></label>
+    <div class="days">{% for index, label in weekdays %}
+      <label><input type="checkbox" name="window.days" value="{{ index }}"{% if index in window_days %} checked{% endif %}> {{ label }}</label>
+    {% endfor %}</div>
+    <label><input type="checkbox" name="window.keep_awake"{% if not window or window.keep_awake %} checked{% endif %}> Keep the laptop awake during the window</label>
+  </fieldset>
+  <fieldset>
+    <legend>Caps</legend>
+    <div class="grid">
+    {% for name, value in caps %}
+      <label>{{ name | replace("_", " ") }}
+        <input type="number" name="caps.{{ name }}" value="{{ value }}" step="{{ 'any' if value is float else 1 }}" min="0">
+      </label>
+    {% endfor %}
+    </div>
+  </fieldset>
+  <button type="submit">Save settings</button>
+</form>
+{% endblock %}

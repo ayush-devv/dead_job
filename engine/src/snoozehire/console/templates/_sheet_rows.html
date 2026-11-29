@@ -1,0 +1,36 @@
+<p class="muted">{{ rows | length }} of {{ total }} opportunities</p>
+<div class="table-wrap">
+<table class="sheet">
+  <thead>
+    <tr>
+      <th>Status</th><th>Company</th><th>Role</th><th>Location</th><th>Source</th>
+      <th>ATS</th><th>Resume</th><th>Discovered</th><th>Applied</th><th>Last signal</th><th>Next action</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>
+      <td><span class="state state-{{ row.status.value }}">{{ row.status.value | replace("_", " ") }}</span>
+        {% if row.parked_reason %}<span class="badge">parked: {{ row.parked_reason.value | replace("_", " ") }}</span>{% endif %}</td>
+      <td>{{ row.company }}</td>
+      <td>{% if row.url.startswith("https://") or row.url.startswith("http://") %}<a href="{{ row.url }}" rel="noopener noreferrer nofollow" target="_blank">{{ row.role }}</a>{% else %}{{ row.role }}{% endif %}</td>
+      <td>{{ row.location }}</td>
+      <td>{{ row.source | replace("_", " ") }}</td>
+      <td>{% if row.ats_score is not none %}{{ "%.0f" | format(row.ats_score) }}{% endif %}</td>
+      <td><code>{{ row.resume_version }}</code></td>
+      <td>{% if row.discovered_at %}{{ row.discovered_at.strftime("%Y-%m-%d") }}{% endif %}</td>
+      <td>{% if row.applied_at %}{{ row.applied_at.strftime("%Y-%m-%d") }}{% endif %}</td>
+      <td>{{ row.last_signal | replace("_", " ") }}{% if row.last_signal_at %} <span class="muted">{{ row.last_signal_at.strftime("%Y-%m-%d") }}</span>{% endif %}</td>
+      <td>{{ row.next_action }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="11" class="muted">Nothing matches these filters yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="exports">Export:
+  <a href="/sheet/export.csv?{{ export_query }}">CSV</a> ·
+  <a href="/sheet/export.xlsx?{{ export_query }}">XLSX</a> ·
+  <a href="/sheet/export.json?{{ export_query }}">JSON</a>
+</p>

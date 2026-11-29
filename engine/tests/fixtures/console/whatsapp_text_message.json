@@ -1,0 +1,33 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "100000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550100999",
+              "phone_number_id": "100000000000002"
+            },
+            "contacts": [
+              {"profile": {"name": "Asha Test"}, "wa_id": "15550100123"}
+            ],
+            "messages": [
+              {
+                "from": "15550100123",
+                "id": "wamid.FIXTURE.0001",
+                "timestamp": "__TIMESTAMP__",
+                "type": "text",
+                "text": {"body": "Status"},
+                "context": {"forwarded": false}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+{% if summary %}
+<section class="card">
+  <h2>Imported: {{ summary.file_name }}</h2>
+  <p>{{ summary.facts }} facts found{% if summary.skills %}, including {{ summary.skills[:12] | join(", ") }}{% endif %}.</p>
+  {% if summary.detail %}<p class="muted">{{ summary.detail }}</p>{% endif %}
+  <p>Check the facts in your profile; SnoozeHire only ever uses what is in your resume.</p>
+  <p><a class="button" href="/setup/roles">Looks right, next</a></p>
+</section>
+{% endif %}
+<form method="post" action="/setup/resume" enctype="multipart/form-data" class="card">
+  {% include "_csrf.html" %}
+  <label>Resume (PDF, DOCX, LaTeX, Markdown or text, up to {{ max_mb }} MB)
+    <input type="file" name="resume" accept=".pdf,.docx,.tex,.md,.markdown,.txt" required>
+  </label>
+  <button type="submit">Upload and read it</button>
+</form>
+{% endblock %}

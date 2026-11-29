@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+{% set floor = config.screening.pay_floor %}
+<form method="post" action="/setup/salary" class="card">
+  {% include "_csrf.html" %}
+  <p>Jobs that clearly pay less than this are skipped. Leave the amount empty for no floor.</p>
+  <label>Minimum <input type="number" name="min_amount" min="0" step="any" value="{{ floor.min_amount if floor and floor.min_amount is not none else '' }}"></label>
+  <label>Currency <input type="text" name="currency" maxlength="3" value="{{ floor.currency if floor else 'INR' }}"></label>
+  <label>Per
+    <select name="interval">{% for i in intervals %}<option value="{{ i.value }}"{% if (floor and floor.interval == i) or (not floor and i.value == 'year') %} selected{% endif %}>{{ i.value }}</option>{% endfor %}</select>
+  </label>
+  <button type="submit">Save and continue</button>
+</form>
+{% endblock %}

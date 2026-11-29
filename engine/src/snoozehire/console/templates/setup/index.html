@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Setup{% endblock %}
+{% block content %}
+<h1>Setup</h1>
+{% set step = none %}
+{% include "setup/_steps.html" %}
+{% if done %}<p class="flash ok">Setup is complete. SnoozeHire runs on its own from here; check the sheet and Needs attention.</p>
+{% else %}<p>Finish the required steps and SnoozeHire runs on its own.</p>{% endif %}
+{% endblock %}
