@@ -1,0 +1,143 @@
+"""What the console needs from other modules, beyond the shared contracts.
+
+The contracts cover opportunities, policy, audit, secrets, notifiers and sheet sync. The
+console also needs a few things no contract defines yet; they are small protocols here
+(listed as contract change requests so the integrator can move them into ``contracts``):
+
+* :class:`MemberDirectory`: team members and their roles (TM2, TM6). Core/server.
+* :class:`ConfigStore`: read *and save* a member's config (G1, G2). ``ConfigProvider``
+  only reads. Core.
+* :class:`RunController`: "run now" and resume-a-parked-job (H8, H9). Spine.
+* :class:`ResumeImporter`: resume upload -> fact bank (ON1, ON2). Resume.
+* :class:`HealthProbe`: connector and server health for the admin page (ON7, TM6).
+* :class:`SignInLauncher`: open the local headed browser for LinkedIn sign-in on a
+  laptop (ON6, TM4). Browser.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Protocol, runtime_checkable
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
+from snoozehire.contracts.config import MemberInfo, SnoozeHireConfig
+from snoozehire.contracts.connectors import ConnectorHealth
+from snoozehire.contracts.policy import ModuleName
+from snoozehire.contracts.resume import ImportFormat
+
+__all__ = [
+    "ConfigStore",
+    "HealthProbe",
+    "MemberDirectory",
+    "ResumeImportSummary",
+    "ResumeImporter",
+    "RunController",
+    "SignInLauncher",
+]
+
+
+@runtime_checkable
+class MemberDirectory(Protocol):
+    """Team members as the server knows them (TM2, TM6). Holds no secrets."""
+
+    async def list_members(self) -> list[MemberInfo]:
+        """Every member, active or not, sorted by ID."""
+        ...
+
+    async def get(self, member_id: MemberId) -> MemberInfo | None:
+        """One member by ID."""
+        ...
+
+    async def by_login(self, login: str) -> MemberInfo | None:
+        """The member whose ``tailscale_login`` equals ``login`` (case-insensitive)."""
+        ...
+
+    async def save(self, member: MemberInfo) -> MemberInfo:
+        """Add or replace a member (admin only)."""
+        ...
+
+
+@runtime_checkable
+class ConfigStore(Protocol):
+    """Member config persistence (G1). ``save`` receives an already validated config."""
+
+    async def load(self, member_id: MemberId) -> SnoozeHireConfig | None:
+        """The member's config, or None before setup."""
+        ...
+
+    async def save(self, config: SnoozeHireConfig) -> None:
+        """Persist ``config`` for ``config.member_id``; applies on the next run (G1)."""
+        ...
+
+
+@runtime_checkable
+class RunController(Protocol):
+    """Starts runs and resumes parked jobs (H8, H9). Implemented by the spine, which
+    enforces the kill switch, pauses and run windows again (the console checks first)."""
+
+    async def run_now(self, member_id: MemberId, module: ModuleName | None) -> str:
+        """Queue a run of ``module`` (None: every module) now; returns a run ID."""
+        ...
+
+    async def resume_parked(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        *,
+        step: str | None,
+        inputs: Mapping[str, str],
+    ) -> None:
+        """Continue a resolved job from ``step`` without redoing finished steps (H9).
+        ``inputs`` carries what the member supplied, e.g. ``{"answer": "..."}``."""
+        ...
+
+
+class ResumeImportSummary(BaseModel):
+    """What the setup wizard shows after a resume upload (ON1: the member confirms)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    file_name: str
+    format: ImportFormat
+    facts: int = Field(default=0, ge=0)
+    skills: list[str] = Field(default_factory=list[str])
+    fact_bank_version: int | None = Field(default=None, ge=1)
+    detail: str = ""
+    imported_at: AwareDatetime = Field(default_factory=utc_now)
+
+
+@runtime_checkable
+class ResumeImporter(Protocol):
+    """Resume upload -> fact bank (ON1, ON2). Implemented by the resume module."""
+
+    async def import_resume(
+        self, member_id: MemberId, file_name: str, content: bytes, fmt: ImportFormat
+    ) -> ResumeImportSummary:
+        """Import ``content``; raise ``ValueError`` with a member-readable message when
+        the file cannot be read."""
+        ...
+
+    async def latest(self, member_id: MemberId) -> ResumeImportSummary | None:
+        """The member's latest import, or None."""
+        ...
+
+
+@runtime_checkable
+class HealthProbe(Protocol):
+    """Connector health checks (ON7). ``member_id`` None means server-wide checks only;
+    results never include secret values (SEC1)."""
+
+    async def check(self, member_id: MemberId | None) -> list[ConnectorHealth]:
+        """Run the checks and return one result per connector."""
+        ...
+
+
+@runtime_checkable
+class SignInLauncher(Protocol):
+    """Opens a site's sign-in page in the member's own headed browser (laptop, TM4)."""
+
+    async def open_sign_in(self, member_id: MemberId, site: str) -> str:
+        """Open the sign-in view and return a member-readable instruction."""
+        ...

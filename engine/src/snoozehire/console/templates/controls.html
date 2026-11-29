@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Run controls{% endblock %}
+{% block content %}
+<h1>Run controls</h1>
+<section class="card {{ 'danger' if killed else '' }}">
+  <h2>Kill switch</h2>
+  {% if killed %}
+  <p><strong>Engaged.</strong> Every module is stopped.</p>
+  <form method="post" action="/controls/release">
+    {% include "_csrf.html" %}
+    <button type="submit">Release the kill switch</button>
+  </form>
+  {% else %}
+  <p>Stops every module immediately. Jobs in progress are left unfinished, never half-submitted.</p>
+  <form method="post" action="/controls/kill" hx-confirm="Stop everything now?">
+    {% include "_csrf.html" %}
+    <label>Reason (optional) <input type="text" name="reason" maxlength="300"></label>
+    <button type="submit" class="danger">Stop everything</button>
+  </form>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>Run now</h2>
+  <form method="post" action="/controls/run-now" class="inline">
+    {% include "_csrf.html" %}
+    <select name="module" aria-label="Module">
+      <option value="all">Everything</option>
+      {% for m in modules %}<option value="{{ m.name }}">{{ m.name }}</option>{% endfor %}
+    </select>
+    <button type="submit">Run now</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Modules</h2>
+  <table>
+    <thead><tr><th>Module</th><th>State</th><th></th></tr></thead>
+    <tbody>
+    {% for m in modules %}
+      <tr>
+        <td>{{ m.name }}</td>
+        <td>{% if m.paused %}<span class="badge">paused: {{ m.paused | replace("_", " ") }}</span>{% else %}running{% endif %}</td>
+        <td>
+          <form method="post" action="/controls/{{ 'resume' if m.paused else 'pause' }}" class="inline">
+            {% include "_csrf.html" %}
+            <input type="hidden" name="module" value="{{ m.name }}">
+            <button type="submit" class="secondary">{{ "Resume" if m.paused else "Pause" }}</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/controls/pause" class="inline">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="module" value="all">
+    <button type="submit" class="secondary">Pause everything</button>
+  </form>
+  <form method="post" action="/controls/resume" class="inline">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="module" value="all">
+    <button type="submit" class="secondary">Resume everything</button>
+  </form>
+</section>
+{% endblock %}

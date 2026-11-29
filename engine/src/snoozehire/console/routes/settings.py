@@ -1,0 +1,133 @@
+"""Settings: caps, run window, autonomy switches and dry run (S1, S6, H4, H6, H10, G2).
+
+The whole config is re-validated on save; problems are shown next to the form and
+nothing is stored until it is valid (G2). Caps can be lowered or raised only within the
+schema's bounds. Changes apply on the next run (G1).
+"""
+
+from __future__ import annotations
+
+from datetime import time
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
+from pydantic import ValidationError
+from starlette.datastructures import FormData
+
+from snoozehire.contracts.config import AutonomyConfig, CapsConfig, SnoozeHireConfig
+
+from ..audit import audit
+from ..auth import CurrentUser, Principal, verify_csrf
+from ..context import get_console
+from ..web import (
+    config_errors,
+    flash,
+    form_bool,
+    form_list,
+    form_str,
+    render,
+    see_other,
+    updated_config,
+)
+
+__all__ = ["CAP_FIELDS", "router"]
+
+router = APIRouter(dependencies=[Depends(verify_csrf)])
+
+CAP_FIELDS: tuple[str, ...] = tuple(CapsConfig.model_fields)
+"""Every cap shown on the settings page (S1, S6, A8, O5, O7, R4)."""
+
+_AUTONOMY: tuple[str, ...] = tuple(AutonomyConfig.model_fields)
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+async def _config(request: Request, member_id: str) -> SnoozeHireConfig:
+    deps = get_console(request).deps
+    return await deps.configs.load(member_id) or SnoozeHireConfig(member_id=member_id)
+
+
+def _page(
+    request: Request,
+    principal: Principal,
+    config: SnoozeHireConfig,
+    *,
+    errors: list[str] | None = None,
+    status_code: int = 200,
+) -> Response:
+    caps = config.caps.model_dump()
+    autonomy = config.autonomy.model_dump()
+    window = config.run_window
+    return render(
+        request,
+        "settings.html",
+        {
+            "config": config,
+            "caps": [(name, caps[name]) for name in CAP_FIELDS],
+            "autonomy": [(name, autonomy[name]) for name in _AUTONOMY],
+            "window": window,
+            "window_start": window.start.strftime("%H:%M") if window else "22:00",
+            "window_end": window.end.strftime("%H:%M") if window else "06:00",
+            "window_days": window.days if window else list(range(7)),
+            "weekdays": list(enumerate(_WEEKDAYS)),
+            "errors": errors or [],
+        },
+        principal=principal,
+        status_code=status_code,
+    )
+
+
+@router.get("/settings")
+async def settings_page(request: Request, principal: CurrentUser) -> Response:
+    """The settings form."""
+    return _page(request, principal, await _config(request, principal.member_id))
+
+
+def _patch(config: SnoozeHireConfig, form: FormData) -> dict[str, object]:
+    caps: dict[str, object] = {}
+    for name in CAP_FIELDS:
+        raw = form_str(form, f"caps.{name}")
+        if raw:
+            caps[name] = raw
+    window: dict[str, object] | None = None
+    if form_bool(form, "window.enabled"):
+        start = form_str(form, "window.start") or "22:00"
+        end = form_str(form, "window.end") or "06:00"
+        window = {
+            "start": _parse_time(start),
+            "end": _parse_time(end),
+            "timezone": form_str(form, "window.timezone") or config.timezone or "UTC",
+            "days": [int(d) for d in form_list(form, "window.days") if d.isdigit()],
+            "keep_awake": form_bool(form, "window.keep_awake"),
+        }
+    return {
+        "caps": caps,
+        "autonomy": {name: form_bool(form, f"autonomy.{name}") for name in _AUTONOMY},
+        "run_window": window,
+        "dry_run": form_bool(form, "dry_run"),
+        "timezone": form_str(form, "timezone") or None,
+    }
+
+
+def _parse_time(value: str) -> time | str:
+    try:
+        return time.fromisoformat(value)
+    except ValueError:
+        return value  # the config validator reports it
+
+
+@router.post("/settings")
+async def save_settings(request: Request, principal: CurrentUser) -> Response:
+    """Validate and save the settings (G2)."""
+    config = await _config(request, principal.member_id)
+    form = await request.form()
+    try:
+        new_config = updated_config(config, _patch(config, form))
+    except ValidationError as exc:
+        return _page(request, principal, config, errors=config_errors(exc), status_code=422)
+    before = config.model_dump(mode="json")
+    after = new_config.model_dump(mode="json")
+    changed = sorted(k for k in after if before.get(k) != after[k])
+    await get_console(request).deps.configs.save(new_config)
+    await audit(request, principal, "console.settings.update", details={"changed": [*changed]})
+    flash(request, "Settings saved. They apply from the next run.", "ok")
+    return see_other("/settings")

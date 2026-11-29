@@ -1,0 +1,66 @@
+"""The console's dependencies and per-app context (wired at integration, ADR-0008)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import cast
+
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+
+from snoozehire.contracts.connectors import SecretStore, SheetSync
+from snoozehire.contracts.jobs import OpportunityStore
+from snoozehire.contracts.policy import AuditSink, PolicyService
+from snoozehire.notify.dispatcher import NotificationDispatcher
+from snoozehire.notify.log import NotificationLog
+from snoozehire.notify.whatsapp_webhook import WhatsAppWebhook
+
+from .ports import (
+    ConfigStore,
+    HealthProbe,
+    MemberDirectory,
+    ResumeImporter,
+    RunController,
+    SignInLauncher,
+)
+from .ratelimit import SlidingWindowLimiter
+from .settings import ConsoleSettings
+
+__all__ = ["ConsoleContext", "ConsoleDeps", "get_console"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConsoleDeps:
+    """Everything the console calls. Contract protocols where they exist (store, policy,
+    audit, vault, sheet sync), console ports otherwise (:mod:`.ports`)."""
+
+    store: OpportunityStore
+    policy: PolicyService
+    audit: AuditSink
+    secrets: SecretStore
+    members: MemberDirectory
+    configs: ConfigStore
+    runner: RunController
+    resumes: ResumeImporter
+    health: HealthProbe
+    notifications: NotificationLog
+    dispatcher: NotificationDispatcher | None = None
+    sign_in: SignInLauncher | None = None
+    sheet_sync: SheetSync | None = None
+    whatsapp_webhook: WhatsAppWebhook | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConsoleContext:
+    """Per-app state stored on ``app.state.console``."""
+
+    deps: ConsoleDeps
+    settings: ConsoleSettings
+    templates: Jinja2Templates
+    login_limiter: SlidingWindowLimiter
+    htmx: bool
+
+
+def get_console(request: Request) -> ConsoleContext:
+    """The :class:`ConsoleContext` of the app serving ``request``."""
+    return cast("ConsoleContext", request.app.state.console)

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Monitoring sheet{% endblock %}
+{% block content %}
+<h1>Monitoring sheet</h1>
+<section class="funnel" aria-label="Funnel">
+  {% for stage in funnel %}
+  <div class="stage">
+    <span class="label">{{ stage.label }}</span>
+    <progress max="100" value="{{ stage.percent }}">{{ stage.percent }}%</progress>
+    <span class="count">{{ stage.count }}</span>
+  </div>
+  {% endfor %}
+</section>
+{% if parked %}
+<p class="muted">Parked: {% for reason, count in parked.items() %}{{ reason.value | replace("_", " ") }} {{ count }}{% if not loop.last %}, {% endif %}{% endfor %} · <a href="/attention">review</a></p>
+{% endif %}
+<form method="get" action="/sheet" class="filters" hx-get="/sheet" hx-target="#rows" hx-trigger="change, keyup changed delay:400ms from:#q" hx-push-url="true">
+  <label>Status
+    <select name="state">
+      <option value="">Any</option>
+      {% for s in states %}<option value="{{ s.value }}"{% if filter.state == s %} selected{% endif %}>{{ s.value | replace("_", " ") }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Parked
+    <select name="parked">
+      <option value="">Any</option>
+      <option value="yes"{% if filter.parked == true %} selected{% endif %}>Parked</option>
+      <option value="no"{% if filter.parked == false %} selected{% endif %}>Not parked</option>
+    </select>
+  </label>
+  <label>Source
+    <select name="source">
+      <option value="">Any</option>
+      {% for s in sources %}<option value="{{ s.value }}"{% if filter.source == s %} selected{% endif %}>{{ s.value | replace("_", " ") }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>From <input type="date" name="since" value="{{ filter.since or '' }}"></label>
+  <label>To <input type="date" name="until" value="{{ filter.until or '' }}"></label>
+  <label>Search <input type="search" id="q" name="q" value="{{ filter.q }}" placeholder="company, role, city"></label>
+  <button type="submit">Filter</button>
+</form>
+<div id="rows">
+{% include "_sheet_rows.html" %}
+</div>
+{% if sync_available %}
+<form method="post" action="/sheet/sync" class="inline">
+  {% include "_csrf.html" %}
+  <button type="submit" class="secondary">Sync to Google Sheets now</button>
+</form>
+{% endif %}
+{% endblock %}

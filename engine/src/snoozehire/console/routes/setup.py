@@ -1,0 +1,359 @@
+"""The setup wizard: resume, roles, cities, salary, Claude token, Gmail, LinkedIn sign-in
+and alerts (ON1, ON6, TM3, TM4, G1, G2, SEC1).
+
+* Each step saves straight into the member's config, **re-validated as a whole** (G2),
+  so a bad value is reported on the page and nothing half-valid is stored.
+* Secrets (the Claude token, the Gmail app password) go only into the vault through
+  :class:`SecretStore.put`. They are never echoed back, logged or audited; the console
+  never reads a secret back (SEC1, TM6).
+* LinkedIn sign-in is done by the member themself: in server mode through the noVNC view
+  of their own worker browser, on a laptop in the local headed browser (TM4).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import PurePath
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import EmailStr, SecretStr, TypeAdapter, ValidationError
+from starlette.datastructures import FormData, UploadFile
+
+from snoozehire.contracts.config import (
+    RemoteMode,
+    RoleFamily,
+    RunMode,
+    SnoozeHireConfig,
+    UnknownLocationPolicy,
+)
+from snoozehire.contracts.connectors import SecretRef
+from snoozehire.contracts.jobs import SalaryInterval
+from snoozehire.contracts.resume import ImportFormat, Level
+
+from ..audit import audit
+from ..auth import CurrentUser, Principal, verify_csrf
+from ..context import ConsoleDeps, get_console
+from ..web import (
+    config_errors,
+    flash,
+    form_bool,
+    form_list,
+    form_str,
+    render,
+    see_other,
+    split_list,
+    updated_config,
+)
+
+__all__ = [
+    "CLAUDE_TOKEN_SECRET",
+    "CONSOLE_SEARCH",
+    "STEPS",
+    "Step",
+    "router",
+]
+
+router = APIRouter(dependencies=[Depends(verify_csrf)])
+
+CLAUDE_TOKEN_SECRET = "claude/token"  # noqa: S105 - a vault path, not a secret
+"""Vault name of the member's Claude Code token (TM3)."""
+
+CONSOLE_SEARCH = "console"
+"""Name of the saved search the wizard manages (A1)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """One wizard step."""
+
+    slug: str
+    title: str
+    required: bool
+
+
+STEPS: tuple[Step, ...] = (
+    Step("resume", "Upload your resume", True),
+    Step("roles", "Roles you want", True),
+    Step("locations", "Cities and remote", True),
+    Step("salary", "Salary floor", False),
+    Step("claude", "Claude Code token", True),
+    Step("gmail", "Gmail", False),
+    Step("linkedin", "LinkedIn sign-in", True),
+    Step("alerts", "Alerts and sheet", False),
+)
+_BY_SLUG = {s.slug: s for s in STEPS}
+
+_EXTENSIONS: dict[str, ImportFormat] = {
+    ".pdf": ImportFormat.PDF,
+    ".docx": ImportFormat.DOCX,
+    ".tex": ImportFormat.LATEX,
+    ".md": ImportFormat.MARKDOWN,
+    ".markdown": ImportFormat.MARKDOWN,
+    ".txt": ImportFormat.TEXT,
+}
+_TOKEN = re.compile(r"^[A-Za-z0-9._~+/=-]{20,400}$")
+_APP_PASSWORD = re.compile(r"^[A-Za-z]{16}$")
+_EMAIL: TypeAdapter[EmailStr] = TypeAdapter(EmailStr)
+
+
+class _StepError(Exception):
+    def __init__(self, errors: list[str]) -> None:
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+async def _config(deps: ConsoleDeps, member_id: str) -> SnoozeHireConfig:
+    return await deps.configs.load(member_id) or SnoozeHireConfig(member_id=member_id)
+
+
+async def _status(deps: ConsoleDeps, member_id: str, config: SnoozeHireConfig) -> dict[str, bool]:
+    health = {h.name: h.ok for h in await deps.health.check(member_id)}
+    mail_secret = SecretRef(member_id=member_id, name=config.mail.app_password_secret)
+    return {
+        "resume": await deps.resumes.latest(member_id) is not None,
+        "roles": bool(config.searches),
+        "locations": bool(config.locations.cities or config.locations.countries),
+        "salary": config.screening.pay_floor is not None,
+        "claude": await deps.secrets.exists(
+            SecretRef(member_id=member_id, name=CLAUDE_TOKEN_SECRET)
+        ),
+        "gmail": config.mail.enabled and await deps.secrets.exists(mail_secret),
+        "linkedin": health.get("linkedin", False),
+        "alerts": bool(config.notify.whatsapp_number) or config.sheet.sync_enabled,
+    }
+
+
+def _next_url(slug: str) -> str:
+    slugs = [s.slug for s in STEPS]
+    index = slugs.index(slug)
+    return f"/setup/{slugs[index + 1]}" if index + 1 < len(slugs) else "/setup"
+
+
+@router.get("/setup")
+async def setup_index(request: Request, principal: CurrentUser) -> Response:
+    """The wizard checklist."""
+    deps = get_console(request).deps
+    config = await _config(deps, principal.member_id)
+    status = await _status(deps, principal.member_id, config)
+    done = all(status[s.slug] for s in STEPS if s.required)
+    return render(
+        request,
+        "setup/index.html",
+        {"steps": STEPS, "status": status, "done": done},
+        principal=principal,
+    )
+
+
+async def _step_context(
+    request: Request, principal: Principal, step: Step, config: SnoozeHireConfig
+) -> dict[str, object]:
+    console = get_console(request)
+    deps = console.deps
+    search = next((s for s in config.searches if s.name == CONSOLE_SEARCH), None)
+    context: dict[str, object] = {
+        "step": step,
+        "steps": STEPS,
+        "config": config,
+        "status": await _status(deps, principal.member_id, config),
+        "errors": [],
+        "keywords": ", ".join(search.keywords) if search else "",
+        "role_families": list(RoleFamily),
+        "levels": list(Level),
+        "remote_modes": list(RemoteMode),
+        "unknown_policies": list(UnknownLocationPolicy),
+        "intervals": list(SalaryInterval),
+    }
+    if step.slug == "resume":
+        context["summary"] = await deps.resumes.latest(principal.member_id)
+        context["max_mb"] = console.settings.max_upload_bytes // (1024 * 1024)
+    if step.slug == "linkedin":
+        laptop = console.settings.mode is RunMode.LAPTOP
+        context["novnc_url"] = None if laptop else console.settings.novnc_url(principal.member_id)
+        context["can_launch"] = laptop and deps.sign_in is not None
+    return context
+
+
+@router.get("/setup/{slug}")
+async def setup_step(request: Request, principal: CurrentUser, slug: str) -> Response:
+    """One wizard step's form."""
+    step = _BY_SLUG.get(slug)
+    if step is None:
+        raise HTTPException(status_code=404)
+    config = await _config(get_console(request).deps, principal.member_id)
+    context = await _step_context(request, principal, step, config)
+    return render(request, f"setup/{slug}.html", context, principal=principal)
+
+
+@router.post("/setup/linkedin/open")
+async def open_linkedin(request: Request, principal: CurrentUser) -> Response:
+    """Laptop: open LinkedIn's sign-in page in the member's own browser (TM4)."""
+    deps = get_console(request).deps
+    if deps.sign_in is None:
+        flash(request, "The local browser is not available in this mode.", "error")
+        return see_other("/setup/linkedin")
+    message = await deps.sign_in.open_sign_in(principal.member_id, "linkedin")
+    await audit(request, principal, "console.setup.linkedin_open")
+    flash(request, message, "info")
+    return see_other("/setup/linkedin")
+
+
+@router.post("/setup/{slug}")
+async def save_step(request: Request, principal: CurrentUser, slug: str) -> Response:
+    """Validate and save one step, then go to the next."""
+    step = _BY_SLUG.get(slug)
+    if step is None:
+        raise HTTPException(status_code=404)
+    deps = get_console(request).deps
+    config = await _config(deps, principal.member_id)
+    form = await request.form()
+    try:
+        fields = await _save(request, principal, slug, config, form)
+    except _StepError as exc:
+        context = await _step_context(request, principal, step, config)
+        context["errors"] = exc.errors
+        return render(request, f"setup/{slug}.html", context, principal=principal, status_code=422)
+    await audit(request, principal, f"console.setup.{slug}", details={"fields": [*fields]})
+    flash(request, f"Saved: {step.title}.", "ok")
+    return see_other(_next_url(slug))
+
+
+async def _save(
+    request: Request, principal: Principal, slug: str, config: SnoozeHireConfig, form: FormData
+) -> list[str]:
+    """Apply one step; returns the names of the fields it changed (never values)."""
+    deps = get_console(request).deps
+    if slug == "resume":
+        return await _save_resume(request, principal, form)
+    if slug == "claude":
+        token = form_str(form, "token", limit=1000)
+        if not _TOKEN.fullmatch(token):
+            msg = "Paste the token printed by 'claude setup-token' (one line, no spaces)."
+            raise _StepError([msg])
+        ref = SecretRef(member_id=principal.member_id, name=CLAUDE_TOKEN_SECRET)
+        await deps.secrets.put(ref, SecretStr(token))
+        return ["claude_token"]
+    if slug == "linkedin":
+        return ["linkedin_confirmed"]
+    patch, fields = _patch_for(slug, config, form)
+    try:
+        new_config = updated_config(config, patch)
+    except ValidationError as exc:
+        raise _StepError(config_errors(exc)) from None
+    if slug == "gmail":
+        password = form_str(form, "app_password", limit=100).replace(" ", "")
+        if not _APP_PASSWORD.fullmatch(password):
+            raise _StepError(["The Gmail app password is 16 letters (spaces are fine)."])
+        ref = SecretRef(member_id=principal.member_id, name=new_config.mail.app_password_secret)
+        await deps.secrets.put(ref, SecretStr(password))
+        fields.append("mail_app_password")
+    await deps.configs.save(new_config)
+    return fields
+
+
+async def _save_resume(request: Request, principal: Principal, form: FormData) -> list[str]:
+    console = get_console(request)
+    upload = form.get("resume")
+    if not isinstance(upload, UploadFile) or not upload.filename:
+        raise _StepError(["Choose a resume file to upload."])
+    name = PurePath(upload.filename.replace("\\", "/")).name[:200]
+    fmt = _EXTENSIONS.get(PurePath(name).suffix.lower())
+    if fmt is None:
+        raise _StepError(["Upload a PDF, DOCX, LaTeX (.tex), Markdown or text file."])
+    limit = console.settings.max_upload_bytes
+    content = await upload.read(limit + 1)
+    if len(content) > limit:
+        raise _StepError([f"The file is larger than {limit // (1024 * 1024)} MB."])
+    if not content:
+        raise _StepError(["The file is empty."])
+    if fmt is ImportFormat.PDF and not content.startswith(b"%PDF-"):
+        raise _StepError(["That file is not a PDF."])
+    if fmt is ImportFormat.DOCX and not content.startswith(b"PK\x03\x04"):
+        raise _StepError(["That file is not a DOCX document."])
+    try:
+        summary = await console.deps.resumes.import_resume(principal.member_id, name, content, fmt)
+    except ValueError as exc:
+        raise _StepError([f"Could not read the resume: {exc}"]) from None
+    await audit(
+        request,
+        principal,
+        "console.resume.import",
+        target=summary.file_name,
+        details={"format": fmt.value, "bytes": len(content), "facts": summary.facts},
+    )
+    return ["resume"]
+
+
+def _patch_for(
+    slug: str, config: SnoozeHireConfig, form: FormData
+) -> tuple[dict[str, object], list[str]]:
+    if slug == "roles":
+        keywords = split_list(form_str(form, "keywords"))
+        levels = form_list(form, "levels")
+        years = form_str(form, "years_ceiling")
+        search: dict[str, object] = {
+            "name": CONSOLE_SEARCH,
+            "keywords": keywords,
+            "levels": levels,
+            "locations": list(config.locations.cities),
+        }
+        others = [s.model_dump() for s in config.searches if s.name != CONSOLE_SEARCH]
+        screening: dict[str, object] = {
+            "role_families": form_list(form, "role_families") or list(RoleFamily),
+            "levels": levels,
+            "years_ceiling": years or None,
+        }
+        return {"searches": [*others, search], "screening": screening}, [
+            "searches",
+            "screening.role_families",
+            "screening.levels",
+            "screening.years_ceiling",
+        ]
+    if slug == "locations":
+        cities = split_list(form_str(form, "cities"))
+        locations: dict[str, object] = {
+            "cities": cities,
+            "countries": split_list(form_str(form, "countries")),
+            "remote": form_str(form, "remote") or RemoteMode.IN_COUNTRY.value,
+            "unknown_location": form_str(form, "unknown_location")
+            or UnknownLocationPolicy.PARK.value,
+        }
+        searches = [
+            {**s.model_dump(), "locations": cities} if s.name == CONSOLE_SEARCH else s.model_dump()
+            for s in config.searches
+        ]
+        return {"locations": locations, "searches": searches}, ["locations"]
+    if slug == "salary":
+        amount = form_str(form, "min_amount").replace(",", "")
+        floor: dict[str, object] | None = None
+        if amount:
+            floor = {
+                "min_amount": amount,
+                "currency": form_str(form, "currency").upper(),
+                "interval": form_str(form, "interval") or SalaryInterval.YEAR.value,
+            }
+        return {"screening": {"pay_floor": floor}}, ["screening.pay_floor"]
+    if slug == "gmail":
+        address = form_str(form, "address", limit=254)
+        try:
+            _EMAIL.validate_python(address)
+        except ValidationError:
+            raise _StepError(["Enter your Gmail address."]) from None
+        return {"mail": {"enabled": True, "address": address}}, ["mail.enabled", "mail.address"]
+    if slug == "alerts":
+        number = form_str(form, "whatsapp_number").replace(" ", "")
+        sheet_id = form_str(form, "google_sheet_id", limit=200)
+        patch: dict[str, object] = {
+            "notify": {
+                "whatsapp_number": number or None,
+                "email_digest": form_bool(form, "email_digest"),
+                "digest_hour": form_str(form, "digest_hour") or config.notify.digest_hour,
+            },
+            "sheet": {
+                "google_sheet_id": sheet_id or None,
+                "sync_enabled": form_bool(form, "sync_enabled"),
+            },
+        }
+        return patch, ["notify", "sheet"]
+    raise HTTPException(status_code=404)

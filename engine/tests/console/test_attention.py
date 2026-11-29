@@ -1,0 +1,208 @@
+"""Needs attention: resolve, skip and confirm actions, H9 resume, member scoping (E2, H9, R1)."""
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from snoozehire.contracts.connectors import Notification, NotificationKind
+from snoozehire.contracts.jobs import LifecycleState, ParkInfo, ParkReason
+from tests.console.conftest import ASHA, BO, Env, csrf_of, seed, server_client
+
+_S = LifecycleState
+
+
+def _parked(reason: ParkReason = ParkReason.SIGN_IN_REQUIRED, step: str = "fill_form") -> ParkInfo:
+    return ParkInfo(reason=reason, detail="the portal asked to sign in", action="sign in", step=step)
+
+
+def test_page_lists_parked_unknown_and_alerts(laptop: TestClient, env: Env) -> None:
+    seed(env.store, "asha", "Parked Role", "Acme Testbed", parked=_parked())
+    seed(env.store, "asha", "Unknown Role", "Beta Testbed", state=_S.UNKNOWN)
+    seed(env.store, "asha", "Fine Role", "Gamma Testbed", state=_S.SUBMITTED)
+    asyncio.run(
+        env.dispatcher.notify(
+            Notification(member_id="asha", kind=NotificationKind.INTERVIEW, title="Interview invite")
+        )
+    )
+    page = laptop.get("/attention").text
+    assert "Parked Role" in page and "sign in" in page and "fill_form" in page
+    assert "Unknown Role" in page and "It was submitted" in page
+    assert "Fine Role" not in page
+    assert "Interview invite" in page
+
+
+def test_resume_unparks_and_hands_step_to_spine(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.PREPARED, parked=_parked())
+    token = csrf_of(laptop, "/attention")
+    response = laptop.post(
+        f"/attention/{opp.id}/resolve",
+        data={"action": "resume", "note": "signed in again", "csrf_token": token},
+    )
+    assert response.status_code == 303
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None and stored.parked is None
+    assert env.runner.resumed == [("asha", opp.id, "fill_form", {"note": "signed in again"})]
+    assert "console.attention.resume" in env.actions()
+
+
+def test_resume_needs_answer_requires_answer(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", parked=_parked(ParkReason.NEEDS_ANSWER))
+    token = csrf_of(laptop, "/attention")
+    page = laptop.get("/attention").text
+    assert 'name="answer"' in page
+    laptop.post(f"/attention/{opp.id}/resolve", data={"action": "resume", "csrf_token": token})
+    assert env.runner.resumed == []
+    assert "needs your answer" in laptop.get("/attention").text
+    laptop.post(
+        f"/attention/{opp.id}/resolve",
+        data={"action": "resume", "answer": "30 days", "csrf_token": token},
+    )
+    assert env.runner.resumed[0][3] == {"answer": "30 days"}
+
+
+def test_resume_is_refused_while_kill_switch_is_on(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", parked=_parked())
+    asyncio.run(env.policy.kill_switch.engage(member_id=None, reason="test", actor="admin:admin"))
+    token = csrf_of(laptop, "/attention")
+    laptop.post(f"/attention/{opp.id}/resolve", data={"action": "resume", "csrf_token": token})
+    assert env.runner.resumed == []
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None and stored.parked is not None
+    assert "kill switch is on" in laptop.get("/attention").text
+
+
+def test_resume_of_unparked_job_is_refused(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.UNKNOWN)
+    token = csrf_of(laptop, "/attention")
+    laptop.post(f"/attention/{opp.id}/resolve", data={"action": "resume", "csrf_token": token})
+    assert env.runner.resumed == []
+
+
+def test_skip_before_submit_marks_skipped(laptop: TestClient, env: Env) -> None:
+    opp = seed(
+        env.store, "asha", "SDE", "Acme Testbed", state=_S.SCREENED_ELIGIBLE, parked=_parked()
+    )
+    token = csrf_of(laptop, "/attention")
+    laptop.post(f"/attention/{opp.id}/resolve", data={"action": "skip", "csrf_token": token})
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None
+    assert stored.state is _S.SCREENED_SKIPPED
+    assert stored.parked is None
+    history = asyncio.run(env.store.history("asha", opp.id))
+    assert history[-1].actor == "member:asha"
+
+
+def test_skip_after_submit_withdraws(server_app: FastAPI, env: Env) -> None:
+    opp = seed(
+        env.store,
+        "asha",
+        "SDE",
+        "Acme Testbed",
+        state=_S.SUBMITTED,
+        parked=_parked(ParkReason.ACCOUNT_WARNING),
+    )
+    client = server_client(server_app, ASHA.tailscale_login)
+    token = csrf_of(client, "/attention")
+    client.post(f"/attention/{opp.id}/resolve", data={"action": "skip", "csrf_token": token})
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None and stored.state is _S.WITHDRAWN
+
+
+def test_skip_of_terminal_job_is_refused(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.REJECTED, parked=_parked())
+    token = csrf_of(laptop, "/attention")
+    laptop.post(f"/attention/{opp.id}/resolve", data={"action": "skip", "csrf_token": token})
+    assert "cannot be skipped" in laptop.get("/attention").text
+
+
+def test_confirm_submitted_moves_unknown_to_submitted(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.UNKNOWN)
+    token = csrf_of(laptop, "/attention")
+    laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "confirm_submitted", "csrf_token": token}
+    )
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None and stored.state is _S.SUBMITTED
+    assert stored.applied_at is not None
+    assert env.runner.resumed == []  # never retried (R1)
+
+
+def test_confirm_submitted_only_for_unknown(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.PREPARED, parked=_parked())
+    token = csrf_of(laptop, "/attention")
+    laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "confirm_submitted", "csrf_token": token}
+    )
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None and stored.state is _S.PREPARED
+
+
+def test_htmx_resolve_returns_fragment(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", parked=_parked())
+    token = csrf_of(laptop, "/attention")
+    response = laptop.post(
+        f"/attention/{opp.id}/resolve",
+        data={"action": "resume"},
+        headers={"HX-Request": "true", "X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    assert response.text.startswith("<article")
+    assert "Resumed Acme Testbed: SDE." in response.text
+
+
+def test_unknown_action_is_400(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", parked=_parked())
+    token = csrf_of(laptop, "/attention")
+    response = laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "submit", "csrf_token": token}
+    )
+    assert response.status_code == 400
+
+
+def test_member_cannot_resolve_another_members_job(server_app: FastAPI, env: Env) -> None:
+    theirs = seed(env.store, "bo", "Bo Role", "Hidden Testbed", parked=_parked())
+    asha = server_client(server_app, ASHA.tailscale_login)
+    token = csrf_of(asha, "/attention")
+    for action in ("resume", "skip", "confirm_submitted"):
+        response = asha.post(
+            f"/attention/{theirs.id}/resolve", data={"action": action, "csrf_token": token}
+        )
+        assert response.status_code == 404
+    stored = asyncio.run(env.store.get("bo", theirs.id))
+    assert stored is not None and stored.parked is not None
+    assert env.runner.resumed == []
+    bo = server_client(server_app, BO.tailscale_login)
+    assert "Bo Role" in bo.get("/attention").text
+    assert "Bo Role" not in asha.get("/attention").text
+
+
+def test_dismiss_alert(laptop: TestClient, env: Env) -> None:
+    asyncio.run(
+        env.dispatcher.notify(
+            Notification(member_id="asha", kind=NotificationKind.PARKED, title="Job parked")
+        )
+    )
+    record = asyncio.run(env.log.recent("asha"))[0]
+    token = csrf_of(laptop, "/attention")
+    response = laptop.post(f"/attention/alerts/{record.id}/dismiss", data={"csrf_token": token})
+    assert response.status_code == 303
+    assert "Job parked" not in laptop.get("/attention").text
+    missing = laptop.post("/attention/alerts/ntf-999/dismiss", data={"csrf_token": token})
+    assert missing.status_code == 404
+
+
+def test_member_cannot_dismiss_another_members_alert(server_app: FastAPI, env: Env) -> None:
+    asyncio.run(
+        env.dispatcher.notify(
+            Notification(member_id="bo", kind=NotificationKind.OFFER, title="Bo offer")
+        )
+    )
+    record = asyncio.run(env.log.recent("bo"))[0]
+    asha = server_client(server_app, ASHA.tailscale_login)
+    token = csrf_of(asha, "/attention")
+    response = asha.post(f"/attention/alerts/{record.id}/dismiss", data={"csrf_token": token})
+    assert response.status_code == 404
+    assert asyncio.run(env.log.recent("bo"))

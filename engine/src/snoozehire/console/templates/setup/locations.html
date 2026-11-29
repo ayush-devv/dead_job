@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<form method="post" action="/setup/locations" class="card">
+  {% include "_csrf.html" %}
+  <label>Cities (comma separated; empty means anywhere)
+    <input type="text" name="cities" value="{{ config.locations.cities | join(', ') }}" placeholder="Pune, Hyderabad">
+  </label>
+  <label>Countries (two-letter codes)
+    <input type="text" name="countries" value="{{ config.locations.countries | join(', ') }}" placeholder="IN">
+  </label>
+  <label>Remote jobs
+    <select name="remote">{% for m in remote_modes %}<option value="{{ m.value }}"{% if config.locations.remote == m %} selected{% endif %}>{{ m.value | replace("_", " ") }}</option>{% endfor %}</select>
+  </label>
+  <label>When a job's location is unclear
+    <select name="unknown_location">{% for p in unknown_policies %}<option value="{{ p.value }}"{% if config.locations.unknown_location == p %} selected{% endif %}>{{ p.value }}</option>{% endfor %}</select>
+  </label>
+  <button type="submit">Save and continue</button>
+</form>
+{% endblock %}

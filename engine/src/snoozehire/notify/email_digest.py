@@ -1,0 +1,301 @@
+"""Email notifications: instant mail for offers, interviews and assessments, plus a daily
+digest of everything else (E6, ADR-0008, ADR-0006).
+
+* The only recipient is the member's **own** address (``config.mail.address``): the
+  notifier has no way to mail anyone else.
+* Every send goes through the policy layer (BUILD_BRIEF rule 3): ``authorize`` a
+  ``send_email`` side effect with a deterministic idempotency key, send through the
+  member's :class:`MailConnector`, then ``complete`` it. A refusal (kill switch, paused
+  ``monitor`` module, duplicate key) comes back as an undelivered :class:`NotifyResult`,
+  never as an exception.
+* Self-notifications charge no outreach budget (``emails_per_day`` is the S6 outreach
+  cap), so a busy outreach day can never swallow an offer alert.
+* The digest key is ``("digest", <local date>)``: one digest per member per day, even if
+  the scheduler fires twice.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import date, datetime
+from typing import Protocol, runtime_checkable
+from zoneinfo import ZoneInfo
+
+from snoozehire.contracts._base import MemberId, utc_now
+from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.connectors import (
+    MailConnector,
+    Notification,
+    NotificationKind,
+    NotifyResult,
+    OutgoingEmail,
+    Priority,
+    deterministic_message_id,
+)
+from snoozehire.contracts.errors import SnoozeHireError
+from snoozehire.contracts.policy import (
+    IdempotencyKey,
+    ModuleName,
+    PolicyService,
+    SideEffectKind,
+    SideEffectOutcome,
+    SideEffectRequest,
+)
+from snoozehire.contracts.tools import SendStatus
+
+from .text import one_line
+
+__all__ = [
+    "INSTANT_EMAIL_KINDS",
+    "DigestQueue",
+    "EmailNotifier",
+    "InMemoryDigestQueue",
+    "MailConnectorFactory",
+    "MemberConfigs",
+    "compose_digest",
+    "digest_due",
+    "local_date",
+]
+
+INSTANT_EMAIL_KINDS: frozenset[NotificationKind] = frozenset(
+    {NotificationKind.OFFER, NotificationKind.INTERVIEW, NotificationKind.ASSESSMENT}
+)
+"""Kinds mailed at once (ADR-0008: "instant mail for offers, interviews and assessments")."""
+
+MailConnectorFactory = Callable[[MemberId], Awaitable[MailConnector]]
+"""Returns the member's own mail connector (ADR-0006)."""
+
+_SUBJECT_PREFIX = "[SnoozeHire]"
+
+
+@runtime_checkable
+class MemberConfigs(Protocol):
+    """Read access to a member's validated config (G1). The console's config store and
+    core's config loader both satisfy it."""
+
+    async def load(self, member_id: MemberId) -> SnoozeHireConfig | None:
+        """Return the member's config, or None when the member has none yet."""
+        ...
+
+
+@runtime_checkable
+class DigestQueue(Protocol):
+    """Notifications waiting for the member's daily digest."""
+
+    async def add(self, notification: Notification) -> None:
+        """Queue ``notification``; a repeated ``dedupe_key`` is queued once."""
+        ...
+
+    async def drain(self, member_id: MemberId) -> list[Notification]:
+        """Return and remove the member's queued notifications, oldest first."""
+        ...
+
+    async def restore(self, notifications: Sequence[Notification]) -> None:
+        """Put back notifications whose digest was not sent."""
+        ...
+
+
+class InMemoryDigestQueue:
+    """A :class:`DigestQueue` held in memory (tests and the laptop demo)."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, list[Notification]] = {}
+
+    async def add(self, notification: Notification) -> None:
+        """Queue ``notification`` unless its dedupe key is already queued."""
+        items = self._items.setdefault(notification.member_id, [])
+        key = notification.dedupe_key
+        if key and any(n.dedupe_key == key for n in items):
+            return
+        items.append(notification)
+
+    async def drain(self, member_id: MemberId) -> list[Notification]:
+        """Return and clear the member's queue."""
+        items = self._items.pop(member_id, [])
+        return sorted(items, key=lambda n: n.created_at)
+
+    async def restore(self, notifications: Sequence[Notification]) -> None:
+        """Re-queue ``notifications``."""
+        for notification in notifications:
+            await self.add(notification)
+
+
+def local_date(config: SnoozeHireConfig, moment: datetime) -> date:
+    """The member's calendar date at ``moment`` (their time zone, else UTC)."""
+    return moment.astimezone(ZoneInfo(config.timezone or "UTC")).date()
+
+
+def digest_due(config: SnoozeHireConfig, now: datetime, last_sent_on: date | None) -> bool:
+    """True when today's digest should go out: digests on, the member's local hour has
+    reached ``notify.digest_hour`` and no digest went out today (E6)."""
+    if not config.notify.email_digest:
+        return False
+    local = now.astimezone(ZoneInfo(config.timezone or "UTC"))
+    if local.hour < config.notify.digest_hour:
+        return False
+    return last_sent_on is None or last_sent_on < local.date()
+
+
+def compose_digest(
+    items: Sequence[Notification], *, day: date, extra_lines: Sequence[str] = ()
+) -> tuple[str, str]:
+    """Return ``(subject, body)`` of the digest for ``day``. Plain text only."""
+    subject = f"{_SUBJECT_PREFIX} Daily summary for {day.isoformat()}"
+    lines = [f"SnoozeHire daily summary, {day.isoformat()}", ""]
+    if extra_lines:
+        lines.extend(one_line(line, 300) for line in extra_lines)
+        lines.append("")
+    if items:
+        lines.append(f"{len(items)} update(s) since the last summary:")
+        for item in items:
+            label = item.kind.value.replace("_", " ")
+            text = f"- [{label}] {one_line(item.title, 200)}"
+            if item.body:
+                text += f": {one_line(item.body, 300)}"
+            lines.append(text)
+            if item.link:
+                lines.append(f"  {one_line(item.link, 500)}")
+    else:
+        lines.append("No new updates.")
+    lines.extend(["", "Open the SnoozeHire console for details and the Needs attention list."])
+    return subject, "\n".join(lines) + "\n"
+
+
+def _fingerprint(notification: Notification) -> str:
+    raw = "\x1f".join(
+        [
+            notification.kind.value,
+            notification.opportunity_id or "",
+            notification.title,
+            notification.created_at.isoformat(),
+        ]
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+_OUTCOMES: dict[SendStatus, SideEffectOutcome] = {
+    SendStatus.SENT: SideEffectOutcome.DONE,
+    SendStatus.DUPLICATE: SideEffectOutcome.DONE,
+    SendStatus.REFUSED: SideEffectOutcome.NOT_PERFORMED,
+    SendStatus.FAILED: SideEffectOutcome.NOT_PERFORMED,
+    SendStatus.DRY_RUN: SideEffectOutcome.NOT_PERFORMED,
+}
+
+
+class EmailNotifier:
+    """The ``email`` channel: instant alerts for high-signal kinds, a digest for the rest."""
+
+    def __init__(
+        self,
+        *,
+        configs: MemberConfigs,
+        mail_for: MailConnectorFactory,
+        policy: PolicyService,
+        queue: DigestQueue,
+        message_domain: str = "snoozehire.local",
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._configs = configs
+        self._mail_for = mail_for
+        self._policy = policy
+        self._queue = queue
+        self._domain = message_domain
+        self._clock = clock
+
+    @property
+    def name(self) -> str:
+        """Channel name."""
+        return "email"
+
+    async def notify(self, notification: Notification) -> NotifyResult:
+        """Mail offers, interviews and assessments now; queue the rest for the digest."""
+        config = await self._configs.load(notification.member_id)
+        address = _own_address(config)
+        if config is None or address is None:
+            return NotifyResult(channel=self.name, delivered=False, detail="mail_not_configured")
+        if notification.kind in INSTANT_EMAIL_KINDS or (
+            notification.priority is Priority.HIGH and not config.notify.email_digest
+        ):
+            subject = f"{_SUBJECT_PREFIX} {one_line(notification.title, 150)}"
+            body = _instant_body(notification)
+            key_part = notification.dedupe_key or _fingerprint(notification)
+            return await self._send(notification.member_id, address, subject, body, key_part)
+        if not config.notify.email_digest:
+            return NotifyResult(channel=self.name, delivered=False, detail="digest_off")
+        await self._queue.add(notification)
+        return NotifyResult(channel=self.name, delivered=False, detail="queued_for_digest")
+
+    async def send_digest(
+        self, member_id: MemberId, *, extra_lines: Sequence[str] = ()
+    ) -> NotifyResult:
+        """Send today's digest (once per local day). Queued items are put back when the
+        digest could not be sent."""
+        config = await self._configs.load(member_id)
+        address = _own_address(config)
+        if config is None or address is None:
+            return NotifyResult(channel=self.name, delivered=False, detail="mail_not_configured")
+        if not config.notify.email_digest:
+            return NotifyResult(channel=self.name, delivered=False, detail="digest_off")
+        items = await self._queue.drain(member_id)
+        day = local_date(config, self._clock())
+        subject, body = compose_digest(items, day=day, extra_lines=extra_lines)
+        result = await self._send(member_id, address, subject, body, f"digest:{day.isoformat()}")
+        if not result.delivered:
+            await self._queue.restore(items)
+        return result
+
+    async def _send(
+        self, member_id: MemberId, address: str, subject: str, body: str, key_part: str
+    ) -> NotifyResult:
+        key = IdempotencyKey(
+            kind=SideEffectKind.SEND_EMAIL, member_id=member_id, parts=("notify", key_part)
+        )
+        request = SideEffectRequest(
+            kind=SideEffectKind.SEND_EMAIL,
+            member_id=member_id,
+            module=ModuleName.MONITOR,
+            idempotency_key=key,
+            charges=[],
+            reason="notification email to the member's own address",
+        )
+        try:
+            authorization = await self._policy.authorize(request)
+        except SnoozeHireError as exc:
+            return NotifyResult(channel=self.name, delivered=False, detail=f"policy:{exc.code}")
+        message = OutgoingEmail(
+            member_id=member_id,
+            to=address,
+            subject=subject,
+            body_text=body,
+            message_id=deterministic_message_id(key, self._domain),
+            idempotency_key=key,
+        )
+        try:
+            connector = await self._mail_for(member_id)
+            sent = await connector.send(message)
+        except Exception as exc:
+            # The mail may or may not have left: keep the key consumed (BF2-style).
+            await self._policy.complete(authorization, SideEffectOutcome.UNCERTAIN)
+            return NotifyResult(
+                channel=self.name, delivered=False, detail=f"error:{type(exc).__name__}"
+            )
+        await self._policy.complete(authorization, _OUTCOMES[sent.status])
+        delivered = sent.status in {SendStatus.SENT, SendStatus.DUPLICATE}
+        return NotifyResult(channel=self.name, delivered=delivered, detail=sent.status.value)
+
+
+def _own_address(config: SnoozeHireConfig | None) -> str | None:
+    if config is None or not config.mail.enabled or config.mail.address is None:
+        return None
+    return str(config.mail.address)
+
+
+def _instant_body(notification: Notification) -> str:
+    lines = [one_line(notification.title, 200), ""]
+    if notification.body:
+        lines.extend([notification.body.strip()[:4000], ""])
+    if notification.link:
+        lines.extend([one_line(notification.link, 500), ""])
+    lines.append("Open the SnoozeHire console for details.")
+    return "\n".join(lines) + "\n"

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<form method="post" action="/setup/gmail" class="card" autocomplete="off">
+  {% include "_csrf.html" %}
+  <p>SnoozeHire reads job mail without marking it read, fetches one-time codes for applications and sends your own alerts. Create an app password in your Google account (2-Step Verification must be on).</p>
+  {% if status.gmail %}<p class="flash ok">Gmail is connected. Enter a new app password to replace it.</p>{% endif %}
+  <label>Gmail address <input type="email" name="address" value="{{ config.mail.address or '' }}" required></label>
+  <label>App password <input type="password" name="app_password" autocomplete="off" required></label>
+  <button type="submit">Connect Gmail</button>
+</form>
+{% endblock %}

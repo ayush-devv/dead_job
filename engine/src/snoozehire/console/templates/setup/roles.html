@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<form method="post" action="/setup/roles" class="card">
+  {% include "_csrf.html" %}
+  <label>Job titles or keywords (comma separated)
+    <input type="text" name="keywords" value="{{ keywords }}" placeholder="backend engineer, python developer" required>
+  </label>
+  <fieldset><legend>Role families</legend>
+    {% for f in role_families %}<label><input type="checkbox" name="role_families" value="{{ f.value }}"{% if f in config.screening.role_families %} checked{% endif %}> {{ f.value | replace("_", " ") }}</label>{% endfor %}
+  </fieldset>
+  <fieldset><legend>Levels (none ticked means any)</legend>
+    {% for l in levels %}<label><input type="checkbox" name="levels" value="{{ l.value }}"{% if l in config.screening.levels %} checked{% endif %}> {{ l.value | replace("_", " ") }}</label>{% endfor %}
+  </fieldset>
+  <label>Skip jobs asking for more than this many years (optional)
+    <input type="number" name="years_ceiling" min="0" step="0.5" value="{{ config.screening.years_ceiling if config.screening.years_ceiling is not none else '' }}">
+  </label>
+  <button type="submit">Save and continue</button>
+</form>
+{% endblock %}

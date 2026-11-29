@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<form method="post" action="/setup/alerts" class="card">
+  {% include "_csrf.html" %}
+  <fieldset><legend>WhatsApp (optional)</legend>
+    <p class="muted">Alerts use the official WhatsApp Business API. Reply <code>status</code>, <code>pause</code>, <code>resume</code> or <code>stop</code> to control your runs.</p>
+    <label>Your number with country code <input type="tel" name="whatsapp_number" value="{{ config.notify.whatsapp_number or '' }}" placeholder="+15550100000"></label>
+  </fieldset>
+  <fieldset><legend>Email</legend>
+    <label><input type="checkbox" name="email_digest"{% if config.notify.email_digest %} checked{% endif %}> Daily summary email (offers, interviews and assessments are mailed at once)</label>
+    <label>Summary hour (0-23) <input type="number" name="digest_hour" min="0" max="23" value="{{ config.notify.digest_hour }}"></label>
+  </fieldset>
+  <fieldset><legend>Google Sheets (optional, one-way)</legend>
+    <p class="muted">Share your sheet with the server's service account email (ask your admin), then paste the sheet ID from its URL.</p>
+    <label>Sheet ID <input type="text" name="google_sheet_id" value="{{ config.sheet.google_sheet_id or '' }}"></label>
+    <label><input type="checkbox" name="sync_enabled"{% if config.sheet.sync_enabled %} checked{% endif %}> Keep the sheet in sync</label>
+  </fieldset>
+  <button type="submit">Save</button>
+</form>
+{% endblock %}

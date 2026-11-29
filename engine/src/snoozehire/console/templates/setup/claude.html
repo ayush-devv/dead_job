@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<form method="post" action="/setup/claude" class="card" autocomplete="off">
+  {% include "_csrf.html" %}
+  <p>Run <code>claude setup-token</code> on your own computer and paste the token here. It is stored encrypted, used only for your runs and never shown again.</p>
+  {% if status.claude %}<p class="flash ok">A token is stored. Paste a new one to replace it.</p>{% endif %}
+  <label>Claude Code token <input type="password" name="token" autocomplete="off" required></label>
+  <button type="submit">Save token</button>
+</form>
+{% endblock %}

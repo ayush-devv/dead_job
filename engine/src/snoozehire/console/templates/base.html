@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{% block title %}SnoozeHire{% endblock %} · SnoozeHire</title>
+<link rel="stylesheet" href="/static/app.css">
+{% if htmx %}<script src="/static/htmx.min.js" defer></script>{% endif %}
+</head>
+<body hx-headers='{{ {"X-CSRF-Token": csrf_token} | tojson }}'>
+<header class="top">
+  <a class="brand" href="/sheet">SnoozeHire</a>
+  {% if principal %}
+  <nav aria-label="Main">
+    <a href="/sheet"{% if path.startswith("/sheet") %} aria-current="page"{% endif %}>Sheet</a>
+    <a href="/attention"{% if path.startswith("/attention") %} aria-current="page"{% endif %}>Needs attention</a>
+    <a href="/controls"{% if path.startswith("/controls") %} aria-current="page"{% endif %}>Run controls</a>
+    <a href="/setup"{% if path.startswith("/setup") %} aria-current="page"{% endif %}>Setup</a>
+    <a href="/settings"{% if path.startswith("/settings") %} aria-current="page"{% endif %}>Settings</a>
+    {% if principal.is_admin %}<a href="/admin"{% if path.startswith("/admin") %} aria-current="page"{% endif %}>Admin</a>{% endif %}
+  </nav>
+  <form method="post" action="/logout" class="who">
+    {% include "_csrf.html" %}
+    <span>{{ principal.member.display_name }}</span>
+    <button type="submit" class="link">Sign out</button>
+  </form>
+  {% endif %}
+</header>
+<main>
+{% for item in flashes %}
+  <p class="flash {{ item.level }}" role="status">{{ item.message }}</p>
+{% endfor %}
+{% block content %}{% endblock %}
+</main>
+<footer class="foot">SnoozeHire · {{ mode }} mode</footer>
+</body>
+</html>

@@ -1,0 +1,5 @@
+<ol class="steps">
+{% for s in steps %}
+  <li class="{{ 'done' if status[s.slug] else 'todo' }}{{ ' current' if step and step.slug == s.slug else '' }}"><a href="/setup/{{ s.slug }}">{{ s.title }}</a>{% if not s.required %} <span class="muted">(optional)</span>{% endif %}</li>
+{% endfor %}
+</ol>
