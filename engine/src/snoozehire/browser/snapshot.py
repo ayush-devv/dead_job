@@ -122,6 +122,13 @@ const factsOf = (raw) => {
   }
   const t2 = tagOf(el); const ty2 = typeOf(el);
   const labels = el.labels ? [...el.labels] : [];
+  // The attribute, not form.action: an input named "action" would clobber the property.
+  const owner = el.form || el.closest('form');
+  let formAction = '';
+  try {
+    const raw = owner ? owner.getAttribute('action') : null;
+    formAction = raw ? new URL(raw, document.baseURI).href : '';
+  } catch (e) { formAction = 'invalid:'; }
   return {
     tag: t2, type: t2 === 'button' ? (ty2 || (el.form ? 'submit' : 'button')) : ty2,
     role: roleOf(el), name: accName(el),
@@ -136,7 +143,7 @@ const factsOf = (raw) => {
     label_for_submit: labelForSubmit,
     visible: isVisible(el), label_visible: labels.some(isVisible),
     disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
-    frame_url: location.href, stable_selector: stableSelector(el),
+    frame_url: location.href, stable_selector: stableSelector(el), form_action: formAction,
   };
 };
 """
@@ -295,6 +302,7 @@ def facts_from_js(raw: object) -> ElementFacts:
         disabled=_bool(data, "disabled"),
         frame_url=_str(data, "frame_url"),
         stable_selector=_str(data, "stable_selector"),
+        form_action=_str(data, "form_action"),
     )
 
 

@@ -759,7 +759,10 @@ class GatedSession:
         )
 
     def _typing_pinned(self, facts: ElementFacts) -> None:
-        for url in (self._page.url, facts.frame_url or self._page.url):
+        urls = [self._page.url, facts.frame_url or self._page.url]
+        if facts.form_action:
+            urls.append(facts.form_action)  # an injected form posting elsewhere (S3)
+        for url in urls:
             try:
                 self._pin.check_typing(url)
             except DomainNotAllowed as exc:

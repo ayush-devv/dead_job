@@ -43,6 +43,9 @@ class ConsoleSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     mode: RunMode = RunMode.LAPTOP
+    data_dir: Path | None = Field(
+        default=None, description="The SnoozeHire data directory; None uses the default."
+    )
     session_secret: SecretStr
     laptop_token: SecretStr | None = None
     laptop_member_id: MemberId = "local"

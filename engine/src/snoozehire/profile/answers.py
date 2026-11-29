@@ -204,6 +204,9 @@ class ProfileAnswerProvider:
         standing = self.profile.standing_answers.get(key)
         if standing is not None:
             return AnswerSource.STANDING_ANSWER, standing
+        contact = self._contact_value(key)
+        if contact is not None:
+            return AnswerSource.PROFILE, contact
         if classify(text) is not None:
             auth = answer_authorization(self.profile, text, country)
             return None if auth is None else (AnswerSource.PROFILE, auth)
@@ -224,6 +227,27 @@ class ProfileAnswerProvider:
         if entry is None:
             return None
         return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
+
+    def _contact_value(self, key: str) -> str | None:
+        """Identity fields from the profile's contact details (ON3), by the canonical
+        question keys the tier-1 adapters emit (``QuestionKey``)."""
+        contact = self.profile.contact
+        names = contact.full_name.split()
+        links = {name.casefold(): url for name, url in contact.links.items()}
+        values: dict[str, str | None] = {
+            "full_name": contact.full_name,
+            "first_name": names[0] if names else None,
+            "preferred_name": names[0] if names else None,
+            "last_name": " ".join(names[1:]) or None,
+            "email": str(contact.email),
+            "phone": contact.phone,
+            "city": contact.city,
+            "linkedin_url": links.get("linkedin"),
+            "github_url": links.get("github"),
+            "portfolio_url": links.get("portfolio") or links.get("website"),
+        }
+        value = values.get(key)
+        return value.strip() or None if value else None
 
     def _eeo_standing(self, text: str) -> str | None:
         for name in ("gender", "race", "ethnicity", "veteran", "disability", "orientation"):

@@ -1,0 +1,336 @@
+"""The composition root: one place where every module's real implementation is wired
+into the spine (BUILD_BRIEF section 5, ADR-0001, ADR-0003, ADR-0005, ADR-0009).
+
+:func:`build_engine` builds, from a data directory and the members' configs:
+
+* core: the SQL store, audit log and policy service (every side effect goes through it);
+* resume: file-backed fact banks, profiles and Q&A banks; JD extraction, tailoring,
+  the fabrication check, the deterministic ATS scorer, the evaluator, rendering and the
+  parse check (the ATS loop parts);
+* browser: gated sessions per job in one browser per member, and the tier-1 adapters,
+  with the tier-2 model run as the fallback;
+* mail: each member's IMAP/SMTP connector for OTP codes and links;
+* spine: the job workflow, the MCP tool registry (every :class:`ToolName` has a
+  handler), job tokens and the tool access the Claude Code driver uses.
+
+Everything is constructed synchronously and nothing touches the network until a job
+runs, so the console and the CLI can build an engine cheaply. The database schema is
+created or migrated with :meth:`Engine.prepare` (``snoozehire store migrate`` in
+production).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from snoozehire.adapters import default_adapters
+from snoozehire.browser.settings import BrowserSettings
+from snoozehire.browser.tools import register_browser_tools
+from snoozehire.config.paths import DATABASE_FILE, member_dir
+from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
+from snoozehire.contracts.adapters import ApplyAdapter
+from snoozehire.contracts.config import ConfigProvider, RunMode
+from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
+from snoozehire.contracts.driver import BrainDriver
+from snoozehire.contracts.tools import ToolName
+from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
+from snoozehire.mail.connector import ImapSmtpConnector
+from snoozehire.mail.gates import PolicyOtpGate
+from snoozehire.mail.sent_log import JsonlSentLog
+from snoozehire.mail.settings import MailServerSettings
+from snoozehire.mcp.access import EngineToolAccess
+from snoozehire.mcp.handlers import register_spine_tools
+from snoozehire.mcp.registry import HandlerRegistry
+from snoozehire.mcp.runs import ActiveRuns
+from snoozehire.mcp.server import EngineToolServer
+from snoozehire.mcp.tokens import JobTokenService
+from snoozehire.policy import SqlPolicyService
+from snoozehire.profile import FileFactBankProvider, FileProfileStore, FileQaBankStore
+from snoozehire.profile import register_tools as register_profile_tools
+from snoozehire.render import ResumeParseChecker, ResumeRenderer
+from snoozehire.scoring import DeterministicAtsScorer
+from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
+from snoozehire.spine.ats_loop import AtsLoopParts
+from snoozehire.spine.provenance import FileProvenanceStore
+from snoozehire.spine.services import JobServices
+from snoozehire.spine.workflow import JobRunReport, JobWorkflow
+from snoozehire.store.audit import SqlAuditSink
+from snoozehire.store.db import Database
+from snoozehire.store.migrations import upgrade
+from snoozehire.store.opportunities import SqlOpportunityStore
+from snoozehire.tailoring import (
+    LlmEvaluator,
+    LlmJdExtractor,
+    LlmTailorer,
+    MachineFabricationChecker,
+)
+
+from .answers import AnswerProviders
+from .outreach import MemberSendEmail
+from .sessions import BrowserSessionFactory, RunSessionProvider, SessionServices
+
+__all__ = ["Engine", "EngineSettings", "MailFactory", "build_engine", "playbook_for"]
+
+type MailFactory = Callable[[MemberId], MailConnector | None]
+"""Returns one member's mail connector, or None when mail is not set up."""
+
+
+class EngineSettings(BaseModel):
+    """Process-level settings of one engine (laptop or team server, ADR-0011)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data_dir: Path
+    database_url: str | None = Field(
+        default=None, description="None: SQLite in the data directory (ADR-0009)."
+    )
+    mode: RunMode = RunMode.LAPTOP
+    browser: BrowserSettings = Field(default_factory=BrowserSettings)
+    tool_host: str = "127.0.0.1"
+    tool_port: int = Field(default=0, ge=0, le=65535)
+    skills_root: Path | None = Field(
+        default=None, description="Where tier-2 apply runs find the portal playbooks."
+    )
+
+    @property
+    def members_root(self) -> Path:
+        """``<data_dir>/members``: every member's files live in ``<members_root>/<id>``."""
+        return self.data_dir / "members"
+
+
+def playbook_for(portal: object) -> str | None:
+    """The deploy module's playbook skill for a portal (``skills/playbook-<portal>``)."""
+    value = str(getattr(portal, "value", portal) or "unknown")
+    return f"playbook-{value}"
+
+
+@dataclass(slots=True)
+class Engine:
+    """Every wired service of one engine process."""
+
+    settings: EngineSettings
+    db: Database
+    configs: ConfigProvider
+    store: SqlOpportunityStore
+    audit: SqlAuditSink
+    policy: SqlPolicyService
+    fact_banks: FileFactBankProvider
+    profiles: FileProfileStore
+    qa_banks: FileQaBankStore
+    provenance: FileProvenanceStore
+    answers: AnswerProviders
+    sessions: BrowserSessionFactory
+    runs: ActiveRuns
+    tokens: JobTokenService
+    registry: HandlerRegistry
+    access: EngineToolAccess
+    executor: AdapterApplyExecutor
+    driver: BrainDriver
+    services: JobServices
+    workflow: JobWorkflow
+    tool_server: EngineToolServer
+    mail: MailFactory
+    """Each member's mail connector (None when mail is not set up)."""
+
+    async def prepare(self, *, migrate: bool = True) -> None:
+        """Create the schema: Alembic migrations (IN4), or ``create_all`` for tests."""
+        if migrate:
+            await upgrade(self.db)
+        else:
+            await self.db.create_all()
+
+    async def run_job(
+        self, member_id: MemberId, opportunity_id: OpportunityId, *, run_id: str | None = None
+    ) -> JobRunReport:
+        """Run one job workflow inline (no DBOS); the report never raises for parks."""
+        return await self.workflow.run(member_id, opportunity_id, run_id=run_id)
+
+    def tool_names(self) -> frozenset[ToolName]:
+        """Every tool with a registered handler."""
+        return self.registry.names()
+
+    async def close(self) -> None:
+        """Stop the browsers and dispose of the database engine."""
+        try:
+            await self.sessions.close()
+        finally:
+            await self.db.dispose()
+
+
+def _default_mail(
+    configs: ConfigProvider,
+    secrets: SecretStore | None,
+    policy: SqlPolicyService,
+    members_root: Path,
+    data_dir: Path,
+) -> MailFactory:
+    """Per-member IMAP/SMTP connectors built from each member's ``mail`` config (M1)."""
+    cache: dict[MemberId, MailConnector | None] = {}
+
+    def factory(member_id: MemberId) -> MailConnector | None:
+        if member_id in cache:
+            return cache[member_id]
+        config = configs.get(member_id).mail
+        connector: MailConnector | None = None
+        if secrets is not None and config.enabled and config.address is not None:
+            folder = member_dir(data_dir, member_id) / "mail"
+            connector = ImapSmtpConnector(
+                member_id,
+                MailServerSettings.from_config(config),
+                secrets,
+                PolicyOtpGate(policy),
+                sent_log=JsonlSentLog(folder / "sent.jsonl"),
+                member_dir=members_root / member_id,
+            )
+        cache[member_id] = connector
+        return connector
+
+    return factory
+
+
+def build_engine(
+    settings: EngineSettings,
+    *,
+    configs: ConfigProvider,
+    driver: BrainDriver | None = None,
+    secrets: SecretStore | None = None,
+    mail: MailFactory | None = None,
+    notifier: Notifier | None = None,
+    adapters: Sequence[ApplyAdapter] | None = None,
+    db: Database | None = None,
+    clock: Callable[[], datetime] = utc_now,
+) -> Engine:
+    """Wire every module (see the module docstring).
+
+    ``driver`` defaults to the real :class:`ClaudeCodeDriver` (it needs ``secrets`` for
+    the member's Claude token); tests pass a ``FakeDriver``. ``mail`` defaults to
+    connectors built from each member's config and vault. ``db`` shares a database the
+    caller already opened (for example the one the vault uses).
+    """
+    data_dir = settings.data_dir
+    members_root = settings.members_root
+    if db is None:
+        db = (
+            Database.open(settings.database_url)
+            if settings.database_url
+            else Database.for_sqlite_file(data_dir / DATABASE_FILE)
+        )
+    audit = SqlAuditSink(db)
+    policy = SqlPolicyService(db, configs, audit=audit, notifier=notifier, clock=clock)
+    store = SqlOpportunityStore(db)
+    fact_banks = FileFactBankProvider(members_root)
+    profiles = FileProfileStore(members_root)
+    qa_banks = FileQaBankStore(members_root)
+    answers = AnswerProviders(profiles=profiles, qa_banks=qa_banks, fact_banks=fact_banks)
+    provenance = FileProvenanceStore(members_root)
+    mail_for = mail or _default_mail(configs, secrets, policy, members_root, data_dir)
+
+    sessions = BrowserSessionFactory(
+        SessionServices(
+            policy=policy,
+            store=store,
+            evidence_root=data_dir / "evidence",
+            settings=settings.browser,
+            mail=mail_for,
+            secrets=secrets,
+            clock=clock,
+        ),
+        data_dir=data_dir,
+    )
+
+    # MCP tools (ADR-0003): every handler reaches only its own run (TM9).
+    runs = ActiveRuns()
+    tokens = JobTokenService(clock=clock)
+    registry = HandlerRegistry(audit=audit)
+    register_spine_tools(registry, runs)
+    register_browser_tools(registry, RunSessionProvider(runs))
+    register_profile_tools(registry, answers.lookup)
+    registry.register(
+        ToolName.SEND_EMAIL,
+        MemberSendEmail(
+            policy=policy,
+            store=store,
+            configs=configs,
+            mail=mail_for,
+            fact_banks=fact_banks,
+            profiles=profiles,
+            data_dir=data_dir,
+            audit=audit,
+            clock=clock,
+        ),
+    )
+    tool_server = EngineToolServer(
+        registry, tokens, host=settings.tool_host, port=settings.tool_port
+    )
+    access = EngineToolAccess(tokens, runs, lambda: tool_server.url)
+
+    if driver is None:
+        if secrets is None:
+            msg = "the Claude Code driver needs the vault (secrets) for the member's token"
+            raise ValueError(msg)
+        driver = ClaudeCodeDriver(
+            ClaudeCodeSettings(runs_root=data_dir / "runs", skills_root=settings.skills_root),
+            secrets,
+            tool_access=access,
+        )
+
+    agent = AgentApplyExecutor(access, sessions, playbook_for=playbook_for)
+    executor = AdapterApplyExecutor(
+        list(adapters) if adapters is not None else default_adapters(),
+        sessions,
+        answers.for_member,
+        policy,
+        fallback=agent,
+    )
+    services = JobServices(
+        store=store,
+        policy=policy,
+        config=configs,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        jd_extractor=LlmJdExtractor(),
+        ats=AtsLoopParts(
+            tailorer=LlmTailorer(),
+            checker=MachineFabricationChecker(),
+            scorer=DeterministicAtsScorer(),
+            renderer=ResumeRenderer(),
+            evaluator=LlmEvaluator(),
+            parse_checker=ResumeParseChecker(),
+        ),
+        apply=executor,
+        provenance=provenance,
+        driver=driver,
+        data_root=members_root,
+        audit=audit,
+        notifier=notifier,
+        clock=clock,
+    )
+    return Engine(
+        settings=settings,
+        db=db,
+        configs=configs,
+        store=store,
+        audit=audit,
+        policy=policy,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        qa_banks=qa_banks,
+        provenance=provenance,
+        answers=answers,
+        sessions=sessions,
+        runs=runs,
+        tokens=tokens,
+        registry=registry,
+        access=access,
+        executor=executor,
+        driver=driver,
+        services=services,
+        workflow=JobWorkflow(services),
+        tool_server=tool_server,
+        mail=mail_for,
+    )

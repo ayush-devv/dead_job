@@ -1,0 +1,89 @@
+"""Screening answers for apply runs, from the resume module's stores (ON3, ON8, BF10, BF11).
+
+The tier-1 apply executor asks for a member's :class:`AnswerProvider` synchronously, so
+:class:`StoredAnswerProvider` loads the profile, Q&A bank and fact bank on the first
+question. ``lookup_answer`` (tier 2) gets the same provider through
+:meth:`AnswerProviders.lookup`. A question nobody can answer returns None: the caller
+parks the job, it never guesses (BF11).
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from snoozehire.contracts._base import MemberId
+from snoozehire.contracts.resume import (
+    Answer,
+    AnswerProvider,
+    FactBankProvider,
+    ProfileSource,
+    ScreeningQuestion,
+)
+from snoozehire.profile import FileQaBankStore, ProfileAnswerProvider
+
+__all__ = ["AnswerProviders", "StoredAnswerProvider"]
+
+
+class StoredAnswerProvider:
+    """One member's :class:`AnswerProvider`, read from the stores on first use."""
+
+    def __init__(
+        self,
+        member_id: MemberId,
+        *,
+        profiles: ProfileSource,
+        qa_banks: FileQaBankStore,
+        fact_banks: FactBankProvider,
+    ) -> None:
+        self.member_id = member_id
+        self._profiles = profiles
+        self._qa_banks = qa_banks
+        self._fact_banks = fact_banks
+        self._provider: ProfileAnswerProvider | None = None
+        self._loaded = False
+        self._lock = asyncio.Lock()
+
+    async def provider(self) -> ProfileAnswerProvider | None:
+        """The member's provider, or None before the setup wizard saved a profile."""
+        async with self._lock:
+            if not self._loaded:
+                profile = await self._profiles.latest(self.member_id)
+                if profile is not None:
+                    self._provider = ProfileAnswerProvider(
+                        profile,
+                        self._qa_banks.load(self.member_id),
+                        fact_bank=await self._fact_banks.latest(self.member_id),
+                    )
+                self._loaded = True
+        return self._provider
+
+    async def answer(
+        self, question: ScreeningQuestion, *, country: str | None = None
+    ) -> Answer | None:
+        """See :class:`AnswerProvider`; None parks the job as ``needs_answer``."""
+        provider = await self.provider()
+        return None if provider is None else await provider.answer(question, country=country)
+
+
+class AnswerProviders:
+    """Builds answer providers for the adapter executor and the ``lookup_answer`` tool."""
+
+    def __init__(
+        self, *, profiles: ProfileSource, qa_banks: FileQaBankStore, fact_banks: FactBankProvider
+    ) -> None:
+        self._profiles = profiles
+        self._qa_banks = qa_banks
+        self._fact_banks = fact_banks
+
+    def for_member(self, member_id: MemberId) -> StoredAnswerProvider:
+        """A fresh provider per job, so answers saved meanwhile are seen (ON8)."""
+        return StoredAnswerProvider(
+            member_id,
+            profiles=self._profiles,
+            qa_banks=self._qa_banks,
+            fact_banks=self._fact_banks,
+        )
+
+    async def lookup(self, member_id: MemberId) -> AnswerProvider | None:
+        """The ``lookup_answer`` provider factory (``snoozehire.profile.register_tools``)."""
+        return await self.for_member(member_id).provider()

@@ -317,6 +317,8 @@ class JobWorkflow:
                 )
             if refusal is PolicyRefusal.AUTONOMY_OFF:
                 hold = True  # prepare and fill, then wait for the member's approval (H6)
+            elif refusal is PolicyRefusal.DRY_RUN and config.dry_run:
+                pass  # H4: do everything except the submit (the plan carries dry_run)
             else:
                 return _stop(
                     JobRunStatus.DEFERRED, decision.detail or (refusal.value if refusal else "")

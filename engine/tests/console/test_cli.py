@@ -22,8 +22,10 @@ runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def _clear_factory() -> Iterator[None]:
+def _clear_factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     wiring.set_deps_factory(None)
+    # Hermetic: never fall back to the engine's real composition root here.
+    monkeypatch.setattr(wiring, "_default_factory", lambda: None)
     yield
     wiring.set_deps_factory(None)
 

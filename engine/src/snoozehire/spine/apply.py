@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
 
+from snoozehire.adapters.base import SubmittedDuringFill
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
     ApplyAdapter,
@@ -256,6 +257,17 @@ def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutco
     return _status_outcome(result)
 
 
+def _unplanned(record: RunRecord) -> ApplyOutcome:
+    """The BF2 outcome of a submit by a non-Submit control (tier 1)."""
+    if record.unplanned:
+        return outcome_from_run(record, None)
+    return ApplyOutcome(
+        status=ApplyStatus.SUBMITTED_UNPLANNED,
+        reason="a control that was not the gated Submit submitted the form (BF2)",
+        confirmation_text="confirmation detected during fill",
+    )
+
+
 def _status_outcome(result: StepResult | None) -> ApplyOutcome:
     if result is None:
         return parked_outcome(ParkReason.STUCK, "the apply run did not start")
@@ -391,13 +403,22 @@ class AdapterApplyExecutor:
             )
         try:
             async with self._sessions.open(job) as session:
+                recorder = RecordingSession(session)
                 ctx = ApplyContext(
                     job=job,
-                    session=session,
+                    session=recorder,
                     answers=self._answers(job.member_id),
                     policy=self._policy,
                 )
-                return await self._run(adapter, ctx)
+                try:
+                    outcome: ApplyOutcome | None = await self._run(adapter, ctx)
+                except SubmittedDuringFill:
+                    outcome = None
+                # BF2: an act that submitted the form decides the outcome, whatever the
+                # adapter reports afterwards (engine-observed, like tier 2).
+                if recorder.record.unplanned or outcome is None:
+                    return _unplanned(recorder.record)
+                return outcome
         except Parked as exc:
             return ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
         except AccountHealthWarning as exc:

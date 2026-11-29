@@ -46,15 +46,26 @@ def set_deps_factory(factory: DepsFactory | None) -> None:
     _factory = factory
 
 
+def _default_factory() -> DepsFactory | None:
+    """The engine's composition root (``snoozehire.app.console``), when installed."""
+    try:
+        from snoozehire.app.console import build_console_deps
+    except ImportError:  # pragma: no cover - the app package ships with the engine
+        return None
+    return build_console_deps
+
+
 def build_deps(settings: ConsoleSettings) -> ConsoleDeps:
-    """Build the console's dependencies with the registered factory."""
-    if _factory is None:
+    """Build the console's dependencies with the registered factory, or the engine's
+    composition root when none was registered."""
+    factory = _factory or _default_factory()
+    if factory is None:
         msg = (
             "the console is not wired to the engine yet: register a factory with "
             "snoozehire.console.wiring.set_deps_factory()"
         )
         raise ConsoleNotWired(msg)
-    return _factory(settings)
+    return factory(settings)
 
 
 def default_data_dir() -> Path:
@@ -85,6 +96,7 @@ def make_settings(
     token = load_or_create_secret(token_path(data_dir)) if mode is RunMode.LAPTOP else None
     return ConsoleSettings(
         mode=mode,
+        data_dir=data_dir,
         session_secret=session_secret,
         laptop_token=token,
         novnc_url_template=novnc_url_template,

@@ -1,0 +1,162 @@
+"""Gated browser sessions for apply jobs, and the run lookup browser tools use (ADR-0005,
+TM9, BF2, BF4).
+
+* :class:`BrowserSessionFactory` is the spine's :class:`SessionFactory`: one
+  :class:`BrowserRuntime` per member (never shared, TM9), one gated page per job, with
+  the submit gate, domain pinning, the BF2 backstop, evidence and OTP handling wired to
+  the core policy service, the opportunity store and the member's mailbox.
+* :class:`RunSessionProvider` is the browser tools' :class:`SessionProvider`: a tool
+  call reaches only the session of the run its job token belongs to.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from snoozehire.browser.evidence import EvidenceStore
+from snoozehire.browser.linkedin import LinkedInMeter
+from snoozehire.browser.runtime import BrowserRuntime
+from snoozehire.browser.services import (
+    AccountLookup,
+    AtsGate,
+    ProvenanceAtsGate,
+    StoreApplyEvents,
+)
+from snoozehire.browser.session import SessionDeps
+from snoozehire.browser.settings import BrowserSettings
+from snoozehire.contracts._base import MemberId, utc_now
+from snoozehire.contracts.adapters import ApplyJob, ApplySession
+from snoozehire.contracts.connectors import MailConnector, SecretStore
+from snoozehire.contracts.jobs import OpportunityStore, ParkInfo
+from snoozehire.contracts.policy import PolicyService
+from snoozehire.contracts.tools import JobTokenClaims, ParkJobInput, ToolContext
+from snoozehire.mail.otp import otp_sender_domains
+from snoozehire.mcp.runs import ActiveRuns
+
+__all__ = ["BrowserSessionFactory", "RunSessionProvider", "SessionServices"]
+
+
+def _no_mail(member_id: MemberId) -> MailConnector | None:
+    del member_id
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionServices:
+    """What every gated session of the engine uses."""
+
+    policy: PolicyService
+    store: OpportunityStore
+    evidence_root: Path
+    settings: BrowserSettings = field(default_factory=BrowserSettings)
+    mail: Callable[[MemberId], MailConnector | None] = _no_mail
+    """The member's mailbox for OTP codes and links (BF4); None disables ``fill_otp``."""
+    secrets: SecretStore | None = None
+    accounts: AccountLookup | None = None
+    ats_gate: AtsGate | None = None
+    """Defaults to :class:`ProvenanceAtsGate` on ``store`` (C10)."""
+    clock: Callable[[], datetime] = utc_now
+
+
+class BrowserSessionFactory:
+    """The spine's :class:`~snoozehire.contracts.adapters.SessionFactory`."""
+
+    def __init__(self, services: SessionServices, *, data_dir: Path) -> None:
+        self._s = services
+        self._data_dir = data_dir
+        self._gate = services.ats_gate or ProvenanceAtsGate(services.store)
+        self._events = StoreApplyEvents(services.store)
+        self._runtimes: dict[MemberId, BrowserRuntime] = {}
+        self._meters: dict[MemberId, LinkedInMeter] = {}
+        self._lock = asyncio.Lock()
+
+    async def runtime(self, member_id: MemberId) -> BrowserRuntime:
+        """The member's running browser (started on first use)."""
+        async with self._lock:
+            runtime = self._runtimes.get(member_id)
+            if runtime is None:
+                runtime = BrowserRuntime(
+                    self._s.settings, member_id=member_id, data_dir=self._data_dir
+                )
+                await runtime.start()
+                self._runtimes[member_id] = runtime
+            return runtime
+
+    def meter(self, member_id: MemberId) -> LinkedInMeter:
+        """One shared LinkedIn action meter per member (S1)."""
+        meter = self._meters.get(member_id)
+        if meter is None:
+            meter = LinkedInMeter(
+                self._s.policy,
+                member_id,
+                min_interval_seconds=self._s.settings.linkedin_min_interval_seconds,
+            )
+            self._meters[member_id] = meter
+        return meter
+
+    def deps(self, job: ApplyJob) -> SessionDeps:
+        """The gate's dependencies for one job."""
+        host = urlsplit(job.apply_url).hostname
+        return SessionDeps(
+            policy=self._s.policy,
+            evidence=EvidenceStore(
+                self._s.evidence_root, job.member_id, job.opportunity_id, clock=self._s.clock
+            ),
+            ats_gate=self._gate,
+            settings=self._s.settings,
+            events=self._events,
+            mail=self._s.mail(job.member_id),
+            secrets=self._s.secrets,
+            accounts=self._s.accounts,
+            linkedin=self.meter(job.member_id),
+            otp_sender_domains=tuple(otp_sender_domains(job.portal, host)),
+            clock=self._s.clock,
+        )
+
+    def open(self, job: ApplyJob) -> AbstractAsyncContextManager[ApplySession]:
+        """Open a gated session for ``job`` on its apply page; closing it frees the page.
+
+        Tier-1 adapters and tier-2 runs both start on that page (a model run has no
+        navigation tool). The first ``goto`` already runs the wall checks, so a bot wall,
+        CAPTCHA or sign-in page raises ``Parked`` / ``Blocked`` before any step (BF5)."""
+        return self._session(job)
+
+    @asynccontextmanager
+    async def _session(self, job: ApplyJob) -> AsyncGenerator[ApplySession]:
+        runtime = await self.runtime(job.member_id)
+        session = await runtime.open_session(job, self.deps(job))
+        try:
+            await session.goto(job.apply_url)
+            yield session
+        finally:
+            await session.close()
+
+    async def close(self) -> None:
+        """Stop every member browser this factory started."""
+        async with self._lock:
+            runtimes = list(self._runtimes.values())
+            self._runtimes.clear()
+        for runtime in runtimes:
+            await runtime.stop()
+
+
+class RunSessionProvider:
+    """The browser tools' session lookup, backed by the spine's :class:`ActiveRuns`."""
+
+    def __init__(self, runs: ActiveRuns) -> None:
+        self._runs = runs
+
+    async def session_for(self, claims: JobTokenClaims) -> ApplySession:
+        """The gated session of the run ``claims`` belongs to (TM9)."""
+        return self._runs.session(ToolContext(claims=claims))
+
+    async def park(self, claims: JobTokenClaims, info: ParkInfo) -> None:
+        """Record the park on the run; the spine parks the job when the run ends."""
+        run = self._runs.get(ToolContext(claims=claims))
+        run.record.parks.append(ParkJobInput(reason=info.reason, detail=info.detail[:2000]))

@@ -89,6 +89,9 @@ class ElementFacts:
     disabled: bool = False
     frame_url: str = ""
     stable_selector: str = ""
+    form_action: str = ""
+    """Where the field's form posts (resolved URL); typing into a form that posts off
+    the pinned hosts is refused like typing on an off-domain page (S3)."""
 
     @property
     def is_button_like(self) -> bool:
