@@ -1,0 +1,61 @@
+"""The ``lookup_answer`` engine tool (ON8, BF10, BF11, TM2, TM9, S3).
+
+The handler answers for the member named in the **verified job token**
+(``ctx.claims.member_id``), never for anything in the tool input, so a hostile page
+cannot make a run read another member's answers. No answer means
+``found=False``: the run parks the job as ``needs_answer``; it never guesses. An
+optional ``on_miss`` callback records the question so the member is asked once (ON8).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+
+from snoozehire.contracts.errors import ToolAuthError
+from snoozehire.contracts.resume import AnswerProvider, ScreeningQuestion
+from snoozehire.contracts.tools import (
+    LookupAnswerInput,
+    LookupAnswerOutput,
+    ToolContext,
+    ToolName,
+    ToolRegistry,
+)
+
+__all__ = ["LookupAnswerHandler", "MissRecorder", "ProviderFactory", "register_tools"]
+
+type ProviderFactory = Callable[[str], Awaitable[AnswerProvider | None]]
+"""Returns the answer provider of one member (or None before setup)."""
+
+type MissRecorder = Callable[[str, ScreeningQuestion, str | None], Awaitable[None]]
+"""Records an unanswered question for the member: ``(member_id, question, country)``."""
+
+
+class LookupAnswerHandler:
+    """Handler for :data:`~snoozehire.contracts.tools.ToolName.LOOKUP_ANSWER`."""
+
+    def __init__(self, providers: ProviderFactory, *, on_miss: MissRecorder | None = None) -> None:
+        self._providers = providers
+        self._on_miss = on_miss
+
+    async def __call__(self, ctx: ToolContext, args: LookupAnswerInput, /) -> LookupAnswerOutput:
+        """Answer ``args.question`` for the token's member only (TM2)."""
+        if not ctx.claims.allows(ToolName.LOOKUP_ANSWER):
+            msg = "the job token does not allow lookup_answer"
+            raise ToolAuthError(msg)
+        member_id = ctx.claims.member_id
+        provider = await self._providers(member_id)
+        answer = (
+            None if provider is None else await provider.answer(args.question, country=args.country)
+        )
+        if answer is None:
+            if self._on_miss is not None:
+                await self._on_miss(member_id, args.question, args.country)
+            return LookupAnswerOutput(found=False)
+        return LookupAnswerOutput(found=True, answer=answer)
+
+
+def register_tools(
+    registry: ToolRegistry, providers: ProviderFactory, *, on_miss: MissRecorder | None = None
+) -> None:
+    """Register the resume module's tool handlers (``lookup_answer``) with the spine."""
+    registry.register(ToolName.LOOKUP_ANSWER, LookupAnswerHandler(providers, on_miss=on_miss))

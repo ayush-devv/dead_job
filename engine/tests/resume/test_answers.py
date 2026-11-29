@@ -1,0 +1,502 @@
+"""Converters (BF12), work authorisation (BF13), country packs (ON4) and the answer
+provider (ON3, ON8, BF10, BF11), plus the lookup_answer tool handler (TM2)."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+
+from snoozehire.contracts.errors import MemberScopeViolation, ToolAuthError
+from snoozehire.contracts.jobs import Salary, SalaryInterval
+from snoozehire.contracts.resume import (
+    Answer,
+    AnswerProvider,
+    AnswerSource,
+    ContactInfo,
+    FieldType,
+    Profile,
+    ScreeningQuestion,
+    WorkAuthorization,
+)
+from snoozehire.contracts.tools import (
+    JobTokenClaims,
+    LookupAnswerInput,
+    ToolContext,
+    ToolHandler,
+    ToolName,
+)
+from snoozehire.profile import (
+    EEO_DEFAULT,
+    CurrencyConverter,
+    LookupAnswerHandler,
+    ProfileAnswerProvider,
+    QaBank,
+    answer_authorization,
+    eligible,
+    fit_answer,
+    pack_for,
+    parse_money,
+    register_tools,
+)
+from snoozehire.profile.converters import (
+    annual_to_interval,
+    days_to_months,
+    days_to_weeks,
+    format_lakhs,
+    from_lakhs,
+    interval_to_annual,
+    months_to_days,
+    to_lakhs,
+    weeks_to_days,
+)
+from snoozehire.profile.country_packs import FieldKey, currency_for, match_field
+from snoozehire.profile.work_auth import AuthQuestion, classify, country_in
+
+from .conftest import rich_bank
+
+# --------------------------------------------------------------------------- converters
+
+
+def test_lakhs_and_intervals() -> None:
+    assert to_lakhs(1_200_000) == 12
+    assert from_lakhs(12.5) == 1_250_000
+    assert format_lakhs(1_250_000) == "12.5"
+    assert format_lakhs(1_200_000) == "12"
+    assert interval_to_annual(100_000, SalaryInterval.MONTH) == 1_200_000
+    assert annual_to_interval(1_200_000, SalaryInterval.MONTH) == 100_000
+    assert interval_to_annual(50, SalaryInterval.HOUR) == 104_000
+
+
+def test_notice_conversions() -> None:
+    assert days_to_weeks(14) == 2
+    assert days_to_months(60) == 2
+    assert weeks_to_days(2.5) == 18
+    assert months_to_days(1.5) == 45
+
+
+@pytest.mark.parametrize(
+    ("text", "amount", "currency", "interval"),
+    [
+        ("12 LPA", 1_200_000, "INR", SalaryInterval.YEAR),
+        ("\u20b915,00,000", 1_500_000, "INR", SalaryInterval.YEAR),
+        ("12.5 lakhs per annum", 1_250_000, "INR", SalaryInterval.YEAR),
+        ("1.2 crore", 12_000_000, "INR", SalaryInterval.YEAR),
+        ("$120k", 120_000, "USD", SalaryInterval.YEAR),
+        ("\u20ac5,000 per month", 5_000, "EUR", SalaryInterval.MONTH),
+        ("45 USD/hour", 45, "USD", SalaryInterval.HOUR),
+    ],
+)
+def test_parse_money(text: str, amount: float, currency: str, interval: SalaryInterval) -> None:
+    money = parse_money(text)
+    assert money is not None
+    assert money.amount == pytest.approx(amount)
+    assert money.currency == currency
+    assert money.interval is interval
+
+
+def test_parse_money_defaults_and_none() -> None:
+    money = parse_money("90000", default_currency="GBP")
+    assert money is not None
+    assert money.currency == "GBP"
+    assert money.annual() == 90_000
+    assert parse_money("no numbers here") is None
+
+
+def test_currency_converter_needs_rates() -> None:
+    assert CurrencyConverter().convert(100, "USD", "INR") is None
+    assert CurrencyConverter().convert(100, "USD", "usd") == 100
+    rates = CurrencyConverter({"USD": 1.0, "INR": 0.0125})
+    assert rates.convert(100, "USD", "INR") == pytest.approx(8000)
+    salary = Salary(min_amount=10_000, currency="USD", interval=SalaryInterval.MONTH)
+    assert rates.salary_in(salary, "INR") == (pytest.approx(9_600_000), None)
+    assert CurrencyConverter().salary_in(salary, "INR") is None
+
+
+# --------------------------------------------------------------------------- work authorisation
+
+
+def profile(**extra: object) -> Profile:
+    base: dict[str, object] = {
+        "member_id": "asha",
+        "version": 1,
+        "contact": ContactInfo(
+            full_name="Asha Test", email="asha.test@example.com", city="Pune", country="IN"
+        ),
+        "work_authorization": [
+            WorkAuthorization(country="IN", needs_sponsorship=False, authorized=True, citizen=True),
+            WorkAuthorization(country="US", needs_sponsorship=True, authorized=False),
+        ],
+        "notice_period_days": 30,
+        "current_pay": Salary(min_amount=1_800_000, currency="INR"),
+        "expected_pay": Salary(min_amount=2_400_000, currency="INR"),
+        "willing_to_relocate": True,
+        "standing_answers": {
+            "eeo_gender": "Prefer not to say",
+            "how did you hear about us": "LinkedIn",
+        },
+    }
+    base.update(extra)
+    return Profile.model_validate(base)
+
+
+@pytest.mark.parametrize(
+    ("question", "kind"),
+    [
+        ("Will you now or in the future require visa sponsorship?", AuthQuestion.SPONSORSHIP),
+        (
+            "Are you legally authorized to work in the US without sponsorship?",
+            AuthQuestion.SPONSORSHIP,
+        ),
+        ("Are you legally authorized to work in the United States?", AuthQuestion.AUTHORIZED),
+        ("Do you have the right to work in the UK?", AuthQuestion.AUTHORIZED),
+        ("Are you a citizen of India?", AuthQuestion.CITIZENSHIP),
+        ("What is your notice period?", None),
+    ],
+)
+def test_classify_sponsorship_first(question: str, kind: AuthQuestion | None) -> None:
+    assert classify(question) is kind
+
+
+def test_country_detection() -> None:
+    assert country_in("Are you authorized to work in the US?") == "US"
+    assert country_in("Can you work in the United States?") == "US"
+    assert country_in("Tell us about yourself") is None
+    assert country_in("Right to work in the UK") == "GB"
+
+
+def test_answer_authorization_per_country() -> None:
+    p = profile()
+    assert answer_authorization(p, "Will you require sponsorship?", "IN") is False
+    assert answer_authorization(p, "Will you require sponsorship?", "US") is True
+    assert answer_authorization(p, "Are you authorized to work in the US?", "IN") is False
+    assert (
+        answer_authorization(p, "Are you authorized to work in the US without sponsorship?", None)
+        is False
+    )
+    assert answer_authorization(p, "Can you work in India without sponsorship?", None) is True
+    assert answer_authorization(p, "Are you a citizen?", "IN") is True
+    assert answer_authorization(p, "Are you authorized to work in Germany?", None) is None
+    assert answer_authorization(p, "Are you authorized to work here?", None) is None
+
+
+def test_eligible_is_a_hard_filter() -> None:
+    p = profile()
+    assert eligible(p, "IN") is True
+    assert eligible(p, "US") is False
+    assert eligible(p, "US", sponsorship_offered=True) is True
+    assert eligible(p, "DE") is None
+
+
+# --------------------------------------------------------------------------- country packs
+
+
+def test_packs() -> None:
+    india = pack_for("in")
+    assert india is not None
+    assert india.code == "IN"
+    us = pack_for("US")
+    assert us is not None
+    assert us.eeo_questions
+    eu = pack_for("DE")
+    assert eu is not None
+    assert eu.gdpr_consent
+    assert pack_for("BR") is None
+    assert pack_for(None) is None
+    assert currency_for("DE") == "EUR"
+    assert currency_for("GB") == "GBP"
+    assert currency_for("SE") is None
+
+
+@pytest.mark.parametrize(
+    ("question", "country", "key"),
+    [
+        ("What is your current CTC?", "IN", FieldKey.CURRENT_PAY),
+        ("Expected CTC (in LPA)", "IN", FieldKey.EXPECTED_PAY),
+        ("What are your salary expectations?", "GB", FieldKey.EXPECTED_PAY),
+        ("What is your notice period?", "IN", FieldKey.NOTICE_PERIOD),
+        ("Are you willing to relocate?", "US", FieldKey.RELOCATION),
+        ("What is your gender?", "US", FieldKey.EEO),
+        ("I consent to the processing of my personal data", "DE", FieldKey.GDPR_CONSENT),
+        ("How many years of experience do you have with Python?", "IN", FieldKey.SKILL_EXPERIENCE),
+        ("Total years of experience", "IN", FieldKey.TOTAL_EXPERIENCE),
+        ("Where are you currently based?", "IN", FieldKey.CURRENT_CITY),
+        ("Why do you want this job?", "IN", None),
+    ],
+)
+def test_match_field(question: str, country: str, key: FieldKey | None) -> None:
+    assert match_field(question, country) is key
+
+
+# --------------------------------------------------------------------------- answers
+
+
+def provider(p: Profile | None = None, **extra: object) -> ProfileAnswerProvider:
+    qa = QaBank("asha")
+    qa.add("Are you willing to work night shifts?", "No")
+    return ProfileAnswerProvider(
+        p or profile(),
+        qa,
+        fact_bank=rich_bank(),
+        reference_date=date(2026, 11, 29),
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def q(
+    text: str,
+    field_type: FieldType = FieldType.TEXT,
+    options: list[str] | None = None,
+    **extra: object,
+) -> ScreeningQuestion:
+    return ScreeningQuestion.model_validate(
+        {"text": text, "field_type": field_type, "options": options or [], **extra}
+    )
+
+
+async def ask(
+    text: str,
+    *args: object,
+    country: str | None = "IN",
+    p: ProfileAnswerProvider | None = None,
+    **kw: object,
+) -> Answer | None:
+    return await (p or provider()).answer(q(text, *args, **kw), country=country)  # type: ignore[arg-type]
+
+
+def test_provider_protocol_and_scope() -> None:
+    assert isinstance(provider(), AnswerProvider)
+    with pytest.raises(MemberScopeViolation):
+        ProfileAnswerProvider(profile(), QaBank("someone-else"))
+
+
+async def test_standing_answer_first() -> None:
+    answer = await ask("How did you hear about us?")
+    assert answer is not None
+    assert (answer.value, answer.source) == ("LinkedIn", AnswerSource.STANDING_ANSWER)
+
+
+async def test_work_authorization_answers_and_options() -> None:
+    answer = await ask(
+        "Will you require visa sponsorship?", FieldType.RADIO, ["Yes", "No"], country="US"
+    )
+    assert answer is not None
+    assert answer.value == "Yes"
+    india = await ask(
+        "Will you require visa sponsorship?", FieldType.RADIO, ["Yes", "No"], country="IN"
+    )
+    assert india is not None
+    assert india.value == "No"
+    assert await ask("Are you authorized to work in Germany?", country="DE") is None
+
+
+async def test_eeo_defaults_to_prefer_not_to_say() -> None:
+    options = ["Male", "Female", "Non-binary", "Decline to self-identify"]
+    answer = await ask("What is your gender?", FieldType.SELECT, options, country="US")
+    assert answer is not None
+    assert answer.value == "Decline to self-identify"
+    race = await ask(
+        "Please select your race",
+        FieldType.SELECT,
+        ["Asian", "White", "I don't wish to answer"],
+        country="US",
+    )
+    assert race is not None
+    assert (race.value, race.source) == ("I don't wish to answer", AnswerSource.DEFAULT)
+    free_text = await ask("Veteran status", country="US")
+    assert free_text is not None
+    assert free_text.value == EEO_DEFAULT
+
+
+async def test_notice_period_conversions() -> None:
+    weeks = await ask("Notice period in weeks", FieldType.NUMBER)
+    assert weeks is not None
+    assert (weeks.value, weeks.source) == (pytest.approx(4.3), AnswerSource.CONVERTED)
+    months = await ask("What is your notice period (months)?")
+    assert months is not None
+    assert months.value == "1"
+    days = await ask("Notice period", FieldType.NUMBER)
+    assert days is not None
+    assert days.value == 30.0
+    text = await ask("What is your notice period?")
+    assert text is not None
+    assert text.value == "30 days"
+
+
+async def test_pay_in_lakhs_and_monthly() -> None:
+    ctc = await ask("What is your current CTC (in lakhs)?", FieldType.NUMBER)
+    assert ctc is not None
+    assert (ctc.value, ctc.source) == (18.0, AnswerSource.CONVERTED)
+    expected = await ask("Expected CTC")
+    assert expected is not None
+    assert expected.value == "24"
+    monthly = await ask("Expected salary per month (INR)", FieldType.NUMBER)
+    assert monthly is not None
+    assert monthly.value == 200_000.0
+
+
+async def test_pay_in_another_currency_needs_rates() -> None:
+    assert (
+        await ask("What are your salary expectations in USD?", FieldType.NUMBER, country="US")
+        is None
+    )
+    with_rates = provider(converter=CurrencyConverter({"USD": 1.0, "INR": 0.0125}))
+    answer = await ask(
+        "What are your salary expectations in USD?", FieldType.NUMBER, country="US", p=with_rates
+    )
+    assert answer is not None
+    assert answer.value == 30_000.0
+
+
+async def test_relocation_city_and_experience() -> None:
+    relocate = await ask("Are you willing to relocate?", FieldType.RADIO, ["Yes", "No"])
+    assert relocate is not None
+    assert relocate.value == "Yes"
+    city = await ask("Where are you currently based?")
+    assert city is not None
+    assert city.value == "Pune"
+    python = await ask("How many years of experience do you have with Python?", FieldType.NUMBER)
+    assert python is not None
+    assert (python.value, python.source) == (4.0, AnswerSource.FACT_BANK)
+    total = await ask("Total years of experience", FieldType.NUMBER)
+    assert total is not None
+    assert total.value == 4.0
+    # Docker has no recorded years: never estimated, so the job parks.
+    assert (
+        await ask("How many years of experience do you have with Docker?", FieldType.NUMBER) is None
+    )
+
+
+async def test_gdpr_consent_only_from_standing_answer() -> None:
+    assert (
+        await ask(
+            "I consent to the processing of my personal data", FieldType.CHECKBOX, country="DE"
+        )
+        is None
+    )
+    p = profile(standing_answers={"gdpr_consent": "yes"})
+    answer = await ask(
+        "I consent to the processing of my personal data",
+        FieldType.CHECKBOX,
+        country="DE",
+        p=provider(p),
+    )
+    assert answer is not None
+    assert answer.value is True
+
+
+async def test_qa_bank_fallback_and_learning() -> None:
+    p = provider()
+    night = await ask("Are you willing to work night shifts?", FieldType.RADIO, ["Yes", "No"], p=p)
+    assert night is not None
+    assert (night.value, night.source) == ("No", AnswerSource.QA_BANK)
+    assert await ask("Do you own a car?", p=p) is None
+    p.learn(q("Do you own a car?"), "No")
+    learnt = await ask("Do you own a car?", p=p)
+    assert learnt is not None
+    assert learnt.value == "No"
+    from snoozehire.profile import QaConflict
+
+    with pytest.raises(QaConflict):
+        p.learn(q("Do you own a car?"), "Yes")
+
+
+async def test_unfittable_answers_park() -> None:
+    # Standing answer "LinkedIn" is not among the options: ask, never pick one.
+    assert await ask("How did you hear about us?", FieldType.SELECT, ["Indeed", "Referral"]) is None
+    assert await ask("How did you hear about us?", max_length=3) is None
+    assert await ask("Upload your CV", FieldType.FILE) is None
+
+
+def test_fit_answer_shapes() -> None:
+    assert fit_answer(True, q("x", FieldType.CHECKBOX)) is True
+    assert fit_answer("yes", q("x", FieldType.CHECKBOX)) is True
+    assert fit_answer("maybe", q("x", FieldType.CHECKBOX)) is None
+    assert fit_answer("12", q("x", FieldType.NUMBER)) == 12.0
+    assert fit_answer("twelve", q("x", FieldType.NUMBER)) is None
+    assert fit_answer(
+        ["Python", "Go"], q("x", FieldType.MULTISELECT, ["python", "go", "rust"])
+    ) == ["python", "go"]
+    assert fit_answer(["Java"], q("x", FieldType.MULTISELECT, ["python"])) is None
+    assert fit_answer(3.0, q("x")) == "3"
+    assert fit_answer(["a", "b"], q("x")) == "a, b"
+    assert fit_answer(False, q("x")) == "No"
+    assert fit_answer("Bengaluru", q("x", FieldType.SELECT)) == "Bengaluru"
+    assert fit_answer("Pune", q("x", FieldType.SELECT, ["Pune ", "Mumbai"])) == "Pune "
+
+
+# --------------------------------------------------------------------------- tool handler
+
+
+def ctx(
+    member_id: str = "asha", tools: frozenset[ToolName] = frozenset({ToolName.LOOKUP_ANSWER})
+) -> ToolContext:
+    now = datetime.now(UTC)
+    return ToolContext(
+        claims=JobTokenClaims(
+            token_id="tok-1",
+            member_id=member_id,
+            opportunity_id="opp-1",
+            tools=tools,
+            issued_at=now,
+            expires_at=now + timedelta(minutes=5),
+        )
+    )
+
+
+class _Registry:
+    def __init__(self) -> None:
+        self.handlers: dict[ToolName, object] = {}
+
+    def register(self, name: ToolName, handler: object) -> None:
+        if name in self.handlers:
+            raise ValueError(name)
+        self.handlers[name] = handler
+
+
+async def test_lookup_answer_is_scoped_to_the_token_member() -> None:
+    asked: list[str] = []
+    misses: list[tuple[str, str]] = []
+
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        asked.append(member_id)
+        return provider() if member_id == "asha" else None
+
+    async def on_miss(member_id: str, question: ScreeningQuestion, country: str | None) -> None:
+        del country
+        misses.append((member_id, question.text))
+
+    handler = LookupAnswerHandler(providers, on_miss=on_miss)
+    assert isinstance(handler, ToolHandler)
+    found = await handler(
+        ctx(), LookupAnswerInput(question=q("How did you hear about us?"), country="IN")
+    )
+    assert found.found
+    assert found.answer is not None
+    assert found.answer.value == "LinkedIn"
+    other = await handler(ctx("ravi"), LookupAnswerInput(question=q("How did you hear about us?")))
+    assert not other.found
+    assert asked == ["asha", "ravi"]
+    missing = await handler(ctx(), LookupAnswerInput(question=q("Do you own a boat?")))
+    assert not missing.found
+    assert misses == [("ravi", "How did you hear about us?"), ("asha", "Do you own a boat?")]
+
+
+async def test_lookup_answer_checks_the_token() -> None:
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return provider()
+
+    handler = LookupAnswerHandler(providers)
+    with pytest.raises(ToolAuthError):
+        await handler(ctx(tools=frozenset({ToolName.OBSERVE})), LookupAnswerInput(question=q("x")))
+
+
+def test_register_tools() -> None:
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return None
+
+    registry = _Registry()
+    register_tools(registry, providers)  # type: ignore[arg-type]
+    assert set(registry.handlers) == {ToolName.LOOKUP_ANSWER}
