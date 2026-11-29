@@ -1,0 +1,194 @@
+"""``submit_application`` and the BF2 backstop (R1, A6, A7, BF2, BF3, H4, H7, S1)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from snoozehire.browser.session import GatedSession
+from snoozehire.contracts.adapters import ApplyStatus
+from snoozehire.contracts.errors import GateRefusalCode
+from snoozehire.contracts.policy import BudgetKind, IdempotencyKey, PolicyRefusal, SideEffectOutcome
+from snoozehire.contracts.tools import (
+    ActAction,
+    ActInput,
+    EvidenceKind,
+    SubmitApplicationInput,
+    SubmitStatus,
+)
+from tests.browser.conftest import Harness
+from tests.browser.helpers import MEMBER
+
+pytestmark = pytest.mark.slow
+
+SUBMIT = SubmitApplicationInput(target="css=#submit")
+
+
+async def _open_filled(harness: Harness, **kw: Any) -> GatedSession:
+    session = await harness.open("pages/form.html", **kw)
+    for target, value in (("css=#first_name", "Asha"), ("css=#email", "asha.test@example.com")):
+        out = await session.act(ActInput(target=target, action=ActAction.TYPE, value=value))
+        assert out.ok
+    return session
+
+
+async def test_incomplete_form_is_refused_before_authorising(harness: Harness) -> None:
+    session = await harness.open("pages/form.html")
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.REFUSED
+    assert "First name" in out.detail
+    assert harness.policy.keys == {}
+    assert harness.site.state.posts("/submit") == []
+
+
+async def test_gated_submit_exactly_once(harness: Harness) -> None:
+    session = await _open_filled(harness)
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.SUBMITTED, out
+    assert out.confirmation_url
+    assert "thanks" in out.confirmation_url
+    kinds = {e.kind for e in out.evidence}
+    assert {EvidenceKind.SCREENSHOT, EvidenceKind.PAGE_HTML, EvidenceKind.CONFIRMATION} <= kinds
+    assert len(harness.site.state.posts("/submit")) == 1
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.DONE
+    assert ("submitted", out.detail) in [(c, d) for c, d in harness.events.calls] or any(
+        c == "submitted" for c, _ in harness.events.calls
+    )
+    assert session.submit_status is ApplyStatus.SUBMITTED
+    # A second press is refused by the session, and acts are refused too.
+    again = await session.submit_application(SUBMIT)
+    assert again.status is SubmitStatus.REFUSED
+    assert again.refusal == GateRefusalCode.ALREADY_SUBMITTED.value
+    act = await session.act(ActInput(target="css=h1", action=ActAction.CLICK))
+    assert act.refused is GateRefusalCode.ALREADY_SUBMITTED
+    assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_second_session_same_job_is_a_duplicate(harness: Harness) -> None:
+    first = await _open_filled(harness)
+    assert (await first.submit_application(SUBMIT)).status is SubmitStatus.SUBMITTED
+    second = await _open_filled(harness)
+    out = await second.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.REFUSED
+    assert out.refusal == PolicyRefusal.DUPLICATE.value
+    assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_kill_switch_stops_submit(harness: Harness) -> None:
+    session = await _open_filled(harness)
+    await harness.policy.kill_switch.engage(member_id=None, reason="test", actor="admin:test")
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.REFUSED
+    assert out.refusal == PolicyRefusal.KILL_SWITCH.value
+    assert harness.site.state.posts("/submit") == []
+
+
+async def test_cap_refuses_submit(harness: Harness) -> None:
+    harness.limit(BudgetKind.APPLICATIONS_PER_DAY, 0)
+    session = await _open_filled(harness)
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.REFUSED
+    assert out.refusal == PolicyRefusal.CAP_REACHED.value
+    assert harness.site.state.posts("/submit") == []
+    # Refused before pressing: the key was never reserved.
+    assert IdempotencyKey.for_submit(MEMBER, "opp-1").value not in harness.policy.keys
+
+
+async def test_autonomy_off_refuses_submit(harness: Harness) -> None:
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"submit": False})
+    session = await _open_filled(harness)
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == PolicyRefusal.AUTONOMY_OFF.value
+    assert harness.site.state.posts("/submit") == []
+
+
+async def test_ats_loop_must_be_done(harness: Harness) -> None:
+    harness.gate.ready_value = False
+    session = await _open_filled(harness)
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == GateRefusalCode.ATS_LOOP_INCOMPLETE.value
+    assert harness.site.state.posts("/submit") == []
+
+
+async def test_tracker_recheck_refuses(harness: Harness) -> None:
+    harness.events.already = True
+    session = await _open_filled(harness)
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == GateRefusalCode.ALREADY_SUBMITTED.value
+    assert harness.site.state.posts("/submit") == []
+
+
+async def test_evidence_is_required_when_auto_capture_is_off(harness: Harness) -> None:
+    from tests.browser.conftest import browser_settings
+
+    session = await _open_filled(
+        harness, settings=browser_settings(auto_capture_pre_submit_evidence=False)
+    )
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == GateRefusalCode.EVIDENCE_MISSING.value
+    await session.save_evidence(EvidenceKind.SCREENSHOT, "pre-submit")
+    await session.save_evidence(EvidenceKind.PAGE_HTML, "pre-submit")
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.SUBMITTED
+
+
+async def test_dry_run_never_presses(harness: Harness) -> None:
+    session = await _open_filled(harness, dry_run=True)
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.DRY_RUN
+    assert out.evidence, "dry runs keep the same evidence (BF3)"
+    assert harness.site.state.posts("/submit") == []
+    assert harness.policy.keys == {}
+
+
+async def test_no_confirmation_is_unknown_and_keeps_the_key(harness: Harness) -> None:
+    harness.site.state.post_routes["/submit"] = "/pages/form.html"
+    session = await _open_filled(harness)
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.UNKNOWN
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.UNCERTAIN
+    assert any(c == "unknown" for c, _ in harness.events.calls)
+    again = await session.submit_application(SUBMIT)
+    assert again.status is SubmitStatus.REFUSED
+    assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_hidden_submit_next_is_caught_by_the_backstop(harness: Harness) -> None:
+    session = await harness.open("pages/hidden_submit.html")
+    out = await session.act(ActInput(target="css=#sneaky-next", action=ActAction.CLICK))
+    assert out.ok
+    assert out.confirmation_detected
+    assert out.submitted_unplanned
+    assert session.submit_status is ApplyStatus.SUBMITTED_UNPLANNED
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.DONE
+    assert any(c == "submitted_unplanned" for c, _ in harness.events.calls)
+    # No duplicate is possible afterwards, in this session or another one.
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == GateRefusalCode.ALREADY_SUBMITTED.value
+    other = await _open_filled(harness)
+    out = await other.submit_application(SUBMIT)
+    assert out.refusal == PolicyRefusal.DUPLICATE.value
+    assert len(harness.site.state.posts("/submit")) == 1
+    assert any(e.kind is EvidenceKind.CONFIRMATION for e in session.evidence)
+
+
+async def test_backstop_consumes_key_even_at_cap(harness: Harness) -> None:
+    harness.limit(BudgetKind.APPLICATIONS_PER_DAY, 0)
+    session = await harness.open("pages/hidden_submit.html")
+    out = await session.act(ActInput(target="css=#sneaky-next", action=ActAction.CLICK))
+    assert out.submitted_unplanned
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.DONE
+
+
+async def test_confirmation_already_on_page_is_not_unplanned(harness: Harness) -> None:
+    session = await harness.open("pages/thanks.html")
+    out = await session.act(ActInput(target="css=h1", action=ActAction.CLICK))
+    assert out.ok
+    assert out.confirmation_detected
+    assert not out.submitted_unplanned
+    assert session.submit_status is None

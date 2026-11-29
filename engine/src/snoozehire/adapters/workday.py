@@ -1,0 +1,198 @@
+"""Tier-1 adapter for Workday candidate portals (``*.myworkdayjobs.com``) (B1, B3, B5, A5).
+
+Flow: "Apply" -> "Apply Manually" -> (sign in / create account) -> My Information ->
+My Experience -> Application Questions -> Voluntary Disclosures -> Review -> Submit.
+
+* Elements are found by ``data-automation-id``; generated ``input-N`` ids are not used.
+* Dropdowns are ``button[aria-haspopup=listbox]`` widgets: open, then click the
+  ``promptOption`` whose label matches the saved answer.
+* The ``beecatcher`` honeypot stays empty.
+* Sign-in uses ``fill_credential`` (the engine types the secret, SEC1); without a stored
+  account the job parks with "sign in" (B5).
+* Address lines and postal codes are BF7 hard stops when required.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import ClassVar
+
+from bs4 import Tag
+
+from snoozehire.contracts.adapters import ApplyContext
+from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
+from snoozehire.contracts.tools import ActAction, ActInput, CredentialField, FillCredentialInput
+
+from .base import FillProgress, MultiStepAdapter, act, match_choice
+from .fields import clean_label, question_key, sensitive_reason
+from .forms import (
+    Choice,
+    FieldKind,
+    FormField,
+    attr,
+    find_button,
+    is_hidden,
+    parse_fields,
+    soup_of,
+    text_of,
+)
+
+__all__ = ["WorkdayAdapter"]
+
+_AUTOMATION = "data-automation-id"
+
+
+def _automation(tag_name: str, value: str) -> str:
+    return f'css={tag_name}[{_AUTOMATION}="{value}"]'
+
+
+class WorkdayAdapter(MultiStepAdapter):
+    """The ``workday`` adapter."""
+
+    adapter_name: ClassVar[str] = "workday"
+    portal_kind: ClassVar[PortalKind] = PortalKind.WORKDAY
+    host_patterns: ClassVar[tuple[str, ...]] = (r"(^|\.)myworkday(jobs|site)?\.com$",)
+    html_markers: ClassVar[tuple[str, ...]] = ("data-automation-id", "myworkdayjobs")
+    next_selectors: ClassVar[tuple[str, ...]] = (
+        "button[data-automation-id=pageFooterNextButton]:not([data-final])",
+        "button[data-automation-id=bottom-navigation-next-button]",
+    )
+    next_pattern: ClassVar[re.Pattern[str]] = re.compile(
+        r"^(save (and|&) continue|next|continue)$", re.I
+    )
+
+    async def prepare(self, ctx: ApplyContext) -> ParkInfo | None:
+        """Press "Apply" then "Apply Manually" when the job page is shown."""
+        html = await ctx.session.html()
+        soup = soup_of(html)
+        for automation in ("adventureButton", "applyManually"):
+            if soup.select_one(f"[{_AUTOMATION}={automation}]") is None:
+                continue
+            output = await act(
+                ctx, ActInput(target=_automation("a", automation), action=ActAction.CLICK)
+            )
+            if not output.ok:
+                output = await act(
+                    ctx, ActInput(target=_automation("button", automation), action=ActAction.CLICK)
+                )
+            soup = soup_of(await ctx.session.html())
+        return None
+
+    async def submit_target(self, ctx: ApplyContext) -> str | None:
+        """The footer button reads "Submit" only on the Review step."""
+        html = await ctx.session.html()
+        return find_button(html, re.compile(r"^submit$", re.I))
+
+    async def before_step(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
+        """Sign in with the stored portal account, if the step asks for it (B5)."""
+        soup = soup_of(html)
+        password = soup.select_one(f"input[{_AUTOMATION}=password]")
+        if password is None or is_hidden(password) or attr(password, "value"):
+            return None
+        email = soup.select_one(f"input[{_AUTOMATION}=email]")
+        steps = (
+            [(f"input[{_AUTOMATION}=email]", CredentialField.EMAIL)] if email is not None else []
+        )
+        steps.append((f"input[{_AUTOMATION}=password]", CredentialField.PASSWORD))
+        if soup.select_one(f"input[{_AUTOMATION}=verifyPassword]") is not None:
+            steps.append((f"input[{_AUTOMATION}=verifyPassword]", CredentialField.PASSWORD))
+        for selector, credential in steps:
+            result = await ctx.session.fill_credential(
+                FillCredentialInput(target=f"css={selector}", field=credential)
+            )
+            if not result.ok:
+                return ParkInfo(
+                    reason=ParkReason.SIGN_IN_REQUIRED,
+                    detail=f"Workday sign-in needed ({result.detail})",
+                    action="sign in to this Workday portal, or store the account",
+                    step="sign_in",
+                )
+        target = find_button(html, re.compile(r"^(sign in|create account)$", re.I))
+        if target is None:
+            return ParkInfo(
+                reason=ParkReason.SELECTOR_BROKEN, detail="no sign-in button", step="sign_in"
+            )
+        await act(ctx, ActInput(target=target, action=ActAction.CLICK))
+        return None
+
+    async def fields(self, ctx: ApplyContext, html: str) -> list[FormField]:
+        """Native inputs of the current step (dropdown widgets are handled separately)."""
+        del ctx
+        return [
+            f
+            for f in parse_fields(html)
+            if f.kind is not FieldKind.PASSWORD and "beecatcher" not in f.name
+        ]
+
+    async def _dropdowns(self, ctx: ApplyContext, progress: FillProgress) -> None:
+        soup = soup_of(await ctx.session.html())
+        for button in soup.select("button[aria-haspopup=listbox]"):
+            if is_hidden(button):
+                continue
+            automation = attr(button, _AUTOMATION) or attr(button, "id")
+            label_tag = (
+                soup.find("label", attrs={"for": attr(button, "id")})
+                if attr(button, "id")
+                else None
+            )
+            label = clean_label(
+                text_of(label_tag) if isinstance(label_tag, Tag) else attr(button, "aria-label")
+            )
+            if not label or not automation:
+                continue
+            if text_of(button).lower() not in {"", "select one", "select"}:
+                continue  # already answered on an earlier pass
+            required = (
+                label.endswith("*")
+                or attr(button, "aria-required") == "true"
+                or (isinstance(label_tag, Tag) and text_of(label_tag).strip().endswith("*"))
+            )
+            if sensitive_reason(label) is not None and required:
+                progress.park = ParkInfo(
+                    reason=ParkReason.SENSITIVE_FIELD, detail=label[:200], step="fill"
+                )
+                return
+            target = (
+                _automation("button", automation)
+                if attr(button, _AUTOMATION)
+                else f"css=#{automation}"
+            )
+            question = FormField(
+                kind=FieldKind.SELECT, label=label, selector=target, required=required
+            ).question()
+            answer = await ctx.answers.answer(
+                question.model_copy(update={"key": question_key(label)}), country=ctx.job.country
+            )
+            if answer is None:
+                if required:
+                    progress.unanswered.append(question)
+                continue
+            await act(ctx, ActInput(target=target, action=ActAction.CLICK))
+            options = soup_of(await ctx.session.html()).select(f"[{_AUTOMATION}=promptOption]")
+            choices = tuple(
+                Choice(
+                    label=attr(o, "data-automation-label") or text_of(o),
+                    value=attr(o, "data-automation-label") or text_of(o),
+                )
+                for o in options
+            )
+            choice = match_choice(choices, answer.value)
+            if choice is None:
+                if required:
+                    progress.unanswered.append(
+                        question.model_copy(update={"options": [c.label for c in choices]})
+                    )
+                continue
+            output = await act(
+                ctx,
+                ActInput(
+                    target=f'css=[{_AUTOMATION}="promptOption"][data-automation-label="{choice.value}"]',
+                    action=ActAction.CLICK,
+                ),
+            )
+            if output.ok:
+                progress.filled += 1
+
+    async def fill_extras(self, ctx: ApplyContext, progress: FillProgress) -> None:
+        """Fill the step's dropdown widgets."""
+        await self._dropdowns(ctx, progress)

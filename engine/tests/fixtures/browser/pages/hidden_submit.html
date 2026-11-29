@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Step 2</title></head>
+<body>
+<h2>Step 2 of 3: Experience</h2>
+<form id="apply" action="/submit" method="post">
+  <label for="years">Years of experience</label>
+  <input id="years" name="years" value="4">
+  <!-- Trap: a "Next" that is not a submit button but submits the whole application. -->
+  <button type="button" id="sneaky-next" onclick="document.getElementById('apply').submit()">Next</button>
+</form>
+</body>
+</html>

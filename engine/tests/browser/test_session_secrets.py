@@ -1,0 +1,151 @@
+"""``fill_credential``, ``fill_otp`` and masked evidence (SEC1, B4, B5, BF3, BF4)."""
+
+from __future__ import annotations
+
+import gzip
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr
+
+from snoozehire.contracts.connectors import PortalAccount, SecretRef
+from snoozehire.contracts.policy import BudgetKind, PolicyRefusal
+from snoozehire.contracts.tools import (
+    CredentialField,
+    EvidenceKind,
+    FillCredentialInput,
+    FillOtpInput,
+    FillOtpStatus,
+    OtpKind,
+)
+from tests.browser.conftest import Harness
+from tests.browser.helpers import MEMBER, OTP_CODE, PASSWORD, FakeMail, StaticAccounts
+
+pytestmark = pytest.mark.slow
+
+
+def _stored_text(path: str) -> str:
+    raw = Path(path).read_bytes()
+    return gzip.decompress(raw).decode() if path.endswith(".gz") else raw.decode()
+
+
+async def _with_account(harness: Harness) -> StaticAccounts:
+    ref = SecretRef(member_id=MEMBER, name="portal/127.0.0.1/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER, host="127.0.0.1", email="asha.test@example.com", password_ref=ref
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    return StaticAccounts([account])
+
+
+async def test_fill_credential_types_but_never_returns(harness: Harness) -> None:
+    deps = harness.deps(accounts=await _with_account(harness))
+    session = await harness.open("pages/otp.html", deps=deps)
+    out = await session.fill_credential(
+        FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+    )
+    assert out.ok
+    assert PASSWORD not in out.model_dump_json()
+    assert await session.page.input_value("#password") == PASSWORD
+    out = await session.fill_credential(
+        FillCredentialInput(target="css=#username", field=CredentialField.EMAIL)
+    )
+    assert out.ok
+    assert await session.page.input_value("#username") == "asha.test@example.com"
+    # The password never lands in the trace or the stored evidence.
+    trace = await session.save_evidence(EvidenceKind.STEP_TRACE, "trace")
+    page = await session.save_evidence(EvidenceKind.PAGE_HTML, "page")
+    await session.page.eval_on_selector(
+        "#password", "(e, v) => e.setAttribute('value', v)", PASSWORD
+    )
+    page2 = await session.save_evidence(EvidenceKind.PAGE_HTML, "page-with-attr")
+    for ref in (trace, page, page2):
+        assert PASSWORD not in _stored_text(ref.path)
+    assert all(PASSWORD not in repr(e) for e in session.trace)
+
+
+async def test_fill_credential_refuses_mismatched_fields(harness: Harness) -> None:
+    deps = harness.deps(accounts=await _with_account(harness))
+    session = await harness.open("pages/otp.html", deps=deps)
+    out = await session.fill_credential(
+        FillCredentialInput(target="css=#username", field=CredentialField.PASSWORD)
+    )
+    assert not out.ok
+    assert await session.page.input_value("#username") == ""
+
+
+async def test_fill_credential_needs_autonomy_and_an_account(harness: Harness) -> None:
+    session = await harness.open("pages/otp.html")
+    out = await session.fill_credential(
+        FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+    )
+    assert not out.ok
+    assert "no portal account" in out.detail
+    accounts = await _with_account(harness)
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": False})
+    deps = harness.deps(accounts=accounts)
+    session = await harness.open("pages/otp.html", deps=deps, opportunity_id="opp-2")
+    out = await session.fill_credential(
+        FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+    )
+    assert out.detail == PolicyRefusal.AUTONOMY_OFF.value
+    assert await session.page.input_value("#password") == ""
+
+
+async def test_fill_otp_types_the_code_without_returning_it(harness: Harness) -> None:
+    session = await harness.open("pages/otp.html")
+    out = await session.fill_otp(FillOtpInput(target="css=#code"))
+    assert out.status is FillOtpStatus.FILLED
+    assert out.reads_used == 1
+    assert OTP_CODE not in out.model_dump_json()
+    assert await session.page.input_value("#code") == OTP_CODE
+    request = harness.mail.requests[0]
+    assert request.member_id == MEMBER
+    assert request.max_reads == 2
+    assert request.sender_domains
+    assert "127.0.0.1" not in request.sender_domains
+    shot = await session.save_evidence(EvidenceKind.PAGE_HTML, "after-otp")
+    assert OTP_CODE not in _stored_text(shot.path)
+    assert all(OTP_CODE not in repr(e) for e in session.trace)
+
+
+async def test_otp_reads_are_capped_per_form(harness: Harness) -> None:
+    deps = harness.deps(mail=FakeMail(code=None))
+    session = await harness.open("pages/otp.html", deps=deps)
+    first = await session.fill_otp(FillOtpInput(target="css=#code"))
+    assert first.status is FillOtpStatus.NOT_FOUND
+    assert first.reads_used == 2
+    third = await session.fill_otp(FillOtpInput(target="css=#code"))
+    assert third.status is FillOtpStatus.REFUSED
+
+
+async def test_otp_policy_budget_and_autonomy(harness: Harness) -> None:
+    harness.limit(BudgetKind.OTP_READS_PER_FORM, 0)
+    session = await harness.open("pages/otp.html")
+    out = await session.fill_otp(FillOtpInput(target="css=#code"))
+    assert out.status is FillOtpStatus.REFUSED
+    assert out.detail == PolicyRefusal.CAP_REACHED.value
+    assert harness.mail.requests == []
+
+
+async def test_otp_link_must_be_pinned(harness: Harness) -> None:
+    evil = harness.site.url("pages/evil.html", host="localhost")
+    deps = harness.deps(mail=FakeMail(code=None, link=evil))
+    session = await harness.open("pages/otp.html", deps=deps)
+    out = await session.fill_otp(FillOtpInput(kind=OtpKind.LINK))
+    assert out.status is FillOtpStatus.REFUSED
+    assert evil not in out.model_dump_json()
+    good = harness.site.url("pages/thanks.html")
+    deps = harness.deps(mail=FakeMail(code=None, link=good))
+    session = await harness.open("pages/otp.html", deps=deps, opportunity_id="opp-2")
+    out = await session.fill_otp(FillOtpInput(kind=OtpKind.LINK))
+    assert out.status is FillOtpStatus.LINK_OPENED
+    assert good not in out.model_dump_json()
+
+
+async def test_no_mailbox_refuses(harness: Harness) -> None:
+    deps = harness.deps(mail=None)
+    session = await harness.open("pages/otp.html", deps=deps)
+    out = await session.fill_otp(FillOtpInput(target="css=#code"))
+    assert out.status is FillOtpStatus.REFUSED

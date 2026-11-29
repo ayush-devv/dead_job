@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like a LinkedIn job page with an Easy Apply modal. -->
+<head><meta charset="utf-8"><title>Backend Engineer II | Acme Careers Testbed</title></head>
+<body>
+<main>
+  <h1 class="t-24">Backend Engineer II</h1>
+  <div class="job-details-jobs-unified-top-card__company-name">Acme Careers Testbed</div>
+  <div>Pune, Maharashtra, India</div>
+  <button class="jobs-apply-button artdeco-button" id="ember42" onclick="openModal()"><span>Easy Apply</span></button>
+</main>
+<div role="dialog" class="artdeco-modal jobs-easy-apply-modal" aria-labelledby="jobs-apply-header" hidden>
+  <h2 id="jobs-apply-header">Apply to Acme Careers Testbed</h2>
+  <form id="ea-form" onsubmit="return false">
+    <div class="step" data-step="1">
+      <h3>Contact info</h3>
+      <label for="email-select">Email address *</label>
+      <select id="email-select" required><option value="">Select an option</option><option>asha.test@example.com</option></select>
+      <label for="phone-country">Phone country code *</label>
+      <select id="phone-country" required><option value="">Select an option</option><option>India (+91)</option><option>United States (+1)</option></select>
+      <label for="phone">Mobile phone number *</label>
+      <input id="phone" required>
+    </div>
+    <div class="step" data-step="2" hidden>
+      <h3>Resume</h3>
+      <label for="resume-upload">Upload resume</label>
+      <input type="file" id="resume-upload">
+    </div>
+    <div class="step" data-step="3" hidden>
+      <h3>Additional questions</h3>
+      <label for="years-python">How many years of work experience do you have with Python? *</label>
+      <input id="years-python" required>
+      <fieldset>
+        <legend>Will you now or in the future require sponsorship for employment visa status? *</legend>
+        <input type="radio" id="sp-yes" name="sponsor" value="Yes" required><label for="sp-yes">Yes</label>
+        <input type="radio" id="sp-no" name="sponsor" value="No"><label for="sp-no">No</label>
+      </fieldset>
+    </div>
+    <div class="step" data-step="4" hidden>
+      <h3>Review your application</h3>
+      <p>The employer will also receive a copy of your profile.</p>
+      <input type="checkbox" id="follow-company-checkbox" checked>
+      <label for="follow-company-checkbox">Follow Acme Careers Testbed to stay up to date with their page.</label>
+    </div>
+    <footer>
+      <button type="button" id="next-btn" aria-label="Continue to next step" onclick="nextStep()">Next</button>
+      <button type="button" id="review-btn" aria-label="Review your application" onclick="nextStep()" hidden>Review</button>
+      <button type="button" id="submit-btn" aria-label="Submit application" onclick="submitApp()" hidden>Submit application</button>
+    </footer>
+  </form>
+</div>
+<script>
+  let step = 1;
+  function openModal() { document.querySelector('[role=dialog]').hidden = false; }
+  function render() {
+    for (const s of document.querySelectorAll('.step')) {
+      s.hidden = Number(s.dataset.step) !== step;
+      if (s.hidden) s.setAttribute('hidden', ''); else s.removeAttribute('hidden');
+    }
+    document.getElementById('next-btn').hidden = step >= 3;
+    document.getElementById('review-btn').hidden = step !== 3;
+    document.getElementById('submit-btn').hidden = step !== 4;
+  }
+  function nextStep() { step += 1; render(); }
+  function submitApp() {
+    document.querySelector('[role=dialog]').innerHTML =
+      '<h2>Application sent</h2><p>Your application was sent to Acme Careers Testbed!</p>';
+  }
+</script>
+</body>
+</html>

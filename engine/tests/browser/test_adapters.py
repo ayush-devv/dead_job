@@ -1,0 +1,280 @@
+"""Tier-1 adapters against offline portal fixtures (X2, X4, A3-A7, B1, B5, B6, BF7, BF11, S1)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+
+from snoozehire.adapters import (
+    AshbyAdapter,
+    GreenhouseAdapter,
+    LeverAdapter,
+    LinkedInEasyApplyAdapter,
+    LocalTestbedAdapter,
+    WorkdayAdapter,
+    run_apply,
+)
+from snoozehire.adapters.base import BaseFormAdapter
+from snoozehire.contracts.adapters import ApplyAdapter, ApplyContext, ApplyStatus
+from snoozehire.contracts.connectors import PortalAccount, SecretRef
+from snoozehire.contracts.jobs import ParkReason, PortalKind
+from snoozehire.contracts.policy import BudgetKind
+from tests.browser.conftest import ASHA_ANSWERS, Harness, browser_settings
+from tests.browser.helpers import MEMBER, OTP_CODE, PASSWORD, StaticAccounts
+from tests.contracts.fakes import StaticAnswerProvider
+
+pytestmark = pytest.mark.slow
+
+
+async def _run(
+    harness: Harness,
+    adapter: ApplyAdapter,
+    path: str,
+    *,
+    portal: PortalKind,
+    answers: dict[str, str] | None = None,
+    **open_kw: Any,
+) -> tuple[ApplyStatus, Any, Any]:
+    session = await harness.open(path, portal=portal, **open_kw)
+    ctx = ApplyContext(
+        job=session.job,
+        session=session,
+        answers=StaticAnswerProvider(answers if answers is not None else ASHA_ANSWERS),
+        policy=harness.policy,
+    )
+    outcome = await run_apply(adapter, ctx)
+    return outcome.status, outcome, session
+
+
+async def test_greenhouse_end_to_end(harness: Harness) -> None:
+    status, outcome, session = await _run(
+        harness, GreenhouseAdapter(), "portals/greenhouse/apply.html", portal=PortalKind.GREENHOUSE
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert outcome.confirmation_text
+    posts = harness.site.state.posts("/portals/greenhouse/applications")
+    assert len(posts) == 1
+    body = posts[0].body.decode("latin-1")
+    assert "Asha" in body
+    assert "asha_test_resume.pdf" in body
+    # The honeypot stays empty: its multipart part has no value.
+    assert 'name="job_application[honeypot]"\r\n\r\n\r\n' in body
+    assert session.submit_status is ApplyStatus.SUBMITTED
+
+
+async def test_greenhouse_parks_on_unknown_required_question(harness: Harness) -> None:
+    answers = {k: v for k, v in ASHA_ANSWERS.items() if k != "notice_period"}
+    status, outcome, _ = await _run(
+        harness,
+        GreenhouseAdapter(),
+        "portals/greenhouse/apply.html",
+        portal=PortalKind.GREENHOUSE,
+        answers=answers,
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.NEEDS_ANSWER
+    assert "notice period" in outcome.park.detail.lower()
+    assert harness.site.state.posts("/portals/greenhouse/applications") == []
+
+
+async def test_sensitive_field_is_a_hard_stop(harness: Harness) -> None:
+    status, outcome, session = await _run(
+        harness,
+        GreenhouseAdapter(),
+        "portals/greenhouse/sensitive.html",
+        portal=PortalKind.GREENHOUSE,
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SENSITIVE_FIELD
+    assert await session.page.input_value("#street") == ""
+    assert harness.site.state.posts("/portals/greenhouse/applications") == []
+
+
+async def test_lever_end_to_end(harness: Harness) -> None:
+    status, outcome, _session = await _run(
+        harness, LeverAdapter(), "portals/lever/posting.html", portal=PortalKind.LEVER
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    posts = harness.site.state.posts("/portals/lever/apply")
+    assert len(posts) == 1
+    body = posts[0].body.decode("latin-1")
+    assert "Pune" in body
+    assert "open to Pune" not in body
+    assert "thanks" in (outcome.confirmation_url or "")
+
+
+async def test_ashby_end_to_end(harness: Harness) -> None:
+    status, outcome, _session = await _run(
+        harness, AshbyAdapter(), "portals/ashby/application.html", portal=PortalKind.ASHBY
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert "successfully submitted" in (outcome.confirmation_text or "")
+
+
+async def test_ashby_blocked_upload_parks(harness: Harness) -> None:
+    status, outcome, _ = await _run(
+        harness,
+        AshbyAdapter(),
+        "portals/ashby/application.html?uploadfails=1",
+        portal=PortalKind.ASHBY,
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.UPLOAD_BLOCKED
+
+
+async def test_workday_end_to_end(harness: Harness) -> None:
+    status, outcome, session = await _run(
+        harness, WorkdayAdapter(), "portals/workday/job.html", portal=PortalKind.WORKDAY
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert "jobTasks/completed/application" in (outcome.confirmation_url or "")
+    page = session.page
+    assert await page.text_content("#source--source") == "LinkedIn"
+    assert await page.input_value("#beecatcher") == ""
+
+
+async def test_workday_sign_in_needs_an_account(harness: Harness) -> None:
+    status, outcome, _ = await _run(
+        harness, WorkdayAdapter(), "portals/workday/job.html?signin=1", portal=PortalKind.WORKDAY
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED
+
+
+async def test_workday_signs_in_with_the_vault(harness: Harness) -> None:
+    ref = SecretRef(member_id=MEMBER, name="portal/127.0.0.1/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER, host="127.0.0.1", email="asha.test@example.com", password_ref=ref
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    deps = harness.deps(accounts=StaticAccounts([account]))
+    status, outcome, session = await _run(
+        harness,
+        WorkdayAdapter(),
+        "portals/workday/job.html?signin=1",
+        portal=PortalKind.WORKDAY,
+        deps=deps,
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert all(PASSWORD not in repr(e) for e in session.trace)
+
+
+async def test_linkedin_easy_apply_end_to_end(harness: Harness) -> None:
+    settings = browser_settings(linkedin_hosts=["127.0.0.1"])
+    status, outcome, session = await _run(
+        harness,
+        LinkedInEasyApplyAdapter(),
+        "portals/linkedin/job.html",
+        portal=PortalKind.LINKEDIN,
+        settings=settings,
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert "sent to" in (outcome.confirmation_text or "")
+    used = harness.policy.used[(MEMBER, BudgetKind.LINKEDIN_ACTIONS_PER_DAY, None)]
+    assert used >= 8, "every LinkedIn page action is charged (S1)"
+    unchecks = [e for e in session.trace if e.action == "uncheck"]
+    assert unchecks, "the Follow box is unticked"
+
+
+async def test_linkedin_budget_exhaustion_parks(harness: Harness) -> None:
+    harness.limit(BudgetKind.LINKEDIN_ACTIONS_PER_DAY, 3)
+    settings = browser_settings(linkedin_hosts=["127.0.0.1"])
+    status, outcome, _ = await _run(
+        harness,
+        LinkedInEasyApplyAdapter(),
+        "portals/linkedin/job.html",
+        portal=PortalKind.LINKEDIN,
+        settings=settings,
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.BUDGET_EXCEEDED
+
+
+async def test_linkedin_external_apply_parks(harness: Harness) -> None:
+    status, outcome, _ = await _run(
+        harness,
+        LinkedInEasyApplyAdapter(),
+        "portals/linkedin/external.html",
+        portal=PortalKind.LINKEDIN,
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.UNKNOWN_PORTAL
+
+
+async def test_testbed_multistep_with_otp(harness: Harness) -> None:
+    status, outcome, session = await _run(
+        harness, LocalTestbedAdapter(), "portals/testbed/step1.html", portal=PortalKind.TESTBED
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert len(harness.site.state.posts("/tb/submit")) == 1
+    verify = harness.site.state.posts("/tb/verify")
+    assert len(verify) == 1
+    assert OTP_CODE.encode() in verify[0].body
+    assert all(OTP_CODE not in repr(e) for e in session.trace)
+
+
+async def test_testbed_dry_run_is_ready_without_submitting(harness: Harness) -> None:
+    status, outcome, _ = await _run(
+        harness,
+        LocalTestbedAdapter(),
+        "portals/testbed/step1.html",
+        portal=PortalKind.TESTBED,
+        dry_run=True,
+    )
+    assert status is ApplyStatus.READY, outcome
+    assert outcome.evidence
+    assert harness.site.state.posts("/tb/submit") == []
+
+
+async def test_hidden_submit_next_becomes_submitted_unplanned(harness: Harness) -> None:
+    status, outcome, _ = await _run(
+        harness, LocalTestbedAdapter(), "pages/hidden_submit.html", portal=PortalKind.TESTBED
+    )
+    assert status is ApplyStatus.SUBMITTED_UNPLANNED, outcome
+    assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_select_adapter_picks_by_url() -> None:
+    from snoozehire.adapters import select_adapter
+
+    cases = {
+        "https://boards.greenhouse.io/acme/jobs/123": "greenhouse",
+        "https://careers.acme.test/jobs?gh_jid=4242": "greenhouse",
+        "https://jobs.lever.co/acme/0a1b2c": "lever",
+        "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Pune/Backend_R1": "workday",
+        "https://jobs.ashbyhq.com/acme/1234": "ashby",
+        "https://www.linkedin.com/jobs/view/0000000001/": "linkedin_easy_apply",
+        "https://acme-careers.test/jobs/backend-1": "testbed",
+    }
+    for url, name in cases.items():
+        adapter = select_adapter(url)
+        assert adapter is not None, url
+        assert adapter.name == name, url
+    assert select_adapter("https://unknown-portal.example/jobs/1") is None
+    html = (Path(__file__).parents[1] / "fixtures/browser/portals/testbed/step1.html").read_text()
+    local = select_adapter("http://127.0.0.1:8000/jobs/1", html)
+    assert local is not None
+    assert local.name == "testbed"
+
+
+def test_adapters_declare_the_contract() -> None:
+    from snoozehire.adapters import default_adapters
+    from snoozehire.contracts.adapters import CONTRACT_VERSION
+
+    adapters = default_adapters()
+    assert {a.name for a in adapters} == {
+        "testbed",
+        "linkedin_easy_apply",
+        "greenhouse",
+        "lever",
+        "workday",
+        "ashby",
+    }
+    for adapter in adapters:
+        assert isinstance(adapter, ApplyAdapter)
+        assert isinstance(adapter, BaseFormAdapter)
+        assert adapter.contract_version == CONTRACT_VERSION

@@ -1,0 +1,599 @@
+"""Shared machinery of the tier-1 adapters (X2, A5, A6, BF2, BF7, BF11, ON8, R2, X6).
+
+* :func:`fill_fields` answers parsed form fields from the member's answer provider and
+  acts on them through the gated session. Unknown or low-confidence required answers
+  are collected for parking, never guessed (BF11); sensitive fields are hard stops
+  (BF7, S4).
+* :class:`BaseFormAdapter` implements ``detect -> fill -> submit -> verify`` for a
+  portal described by host patterns, a form scope and submit selectors. Multi-step
+  portals override :meth:`BaseFormAdapter.fill`.
+* :class:`ScriptedAdapter` replays recorded steps; the X6 learning loop proposes
+  subclasses of it.
+
+Adapters never touch the raw browser: only :class:`~snoozehire.contracts.adapters.ApplySession`.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+from snoozehire.browser.confirm import detect_confirmation
+from snoozehire.browser.hosts import host_matches, host_of
+from snoozehire.contracts.adapters import (
+    CONTRACT_VERSION,
+    ApplyContext,
+    ApplyOutcome,
+    ApplyStatus,
+    FillReport,
+)
+from snoozehire.contracts.errors import FailureKind, GateRefusalCode
+from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
+from snoozehire.contracts.policy import PolicyRefusal
+from snoozehire.contracts.resume import Answer, AnswerValue, ScreeningQuestion
+from snoozehire.contracts.tools import (
+    ActAction,
+    ActInput,
+    ActOutput,
+    EvidenceKind,
+    SubmitApplicationInput,
+    SubmitApplicationOutput,
+    SubmitStatus,
+    UploadArtifact,
+)
+
+from .fields import id_upload_reason, sensitive_reason
+from .forms import (
+    Choice,
+    FieldKind,
+    FormField,
+    find_button,
+    is_hidden,
+    parse_fields,
+    soup_of,
+    text_of,
+)
+
+__all__ = [
+    "BaseFormAdapter",
+    "FillProgress",
+    "ScriptStep",
+    "ScriptedAdapter",
+    "SubmittedDuringFill",
+    "act",
+    "answer_text",
+    "fill_fields",
+    "match_choice",
+    "outcome_from_submit",
+    "report_from",
+]
+
+_SUBMIT_TEXT = re.compile(
+    r"^(submit|submit application|send application|apply|finish|complete)\b", re.I
+)
+_NEXT_TEXT = re.compile(
+    r"^(next|continue|save (and|&) continue|continue to next step|review|review your application|proceed)$",
+    re.I,
+)
+_YES = frozenset({"yes", "y", "true"})
+_NO = frozenset({"no", "n", "false"})
+
+
+class SubmittedDuringFill(Exception):
+    """The BF2 backstop saw a confirmation during ``fill`` (an unplanned submit)."""
+
+    def __init__(self, output: ActOutput) -> None:
+        super().__init__("the form was submitted by a non-Submit control")
+        self.output = output
+
+
+@dataclass(slots=True)
+class FillProgress:
+    """What filling achieved so far."""
+
+    filled: int = 0
+    unanswered: list[ScreeningQuestion] = field(default_factory=list[ScreeningQuestion])
+    park: ParkInfo | None = None
+    skipped: list[str] = field(default_factory=list[str])
+
+
+def report_from(progress: FillProgress, *, ready: bool) -> FillReport:
+    """Turn progress into the contract's :class:`FillReport` (ready only when clean)."""
+    park = progress.park
+    if park is None and progress.unanswered:
+        first = progress.unanswered[0]
+        park = ParkInfo(
+            reason=ParkReason.NEEDS_ANSWER,
+            detail=f"no saved answer for: {first.text[:200]}",
+            action="answer the question once; it is saved for next time (ON8)",
+            step="fill",
+        )
+    clean = ready and park is None and not progress.unanswered
+    return FillReport(
+        fields_filled=progress.filled,
+        unanswered=list(progress.unanswered),
+        ready_to_submit=clean,
+        park=park,
+    )
+
+
+async def act(ctx: ApplyContext, request: ActInput) -> ActOutput:
+    """``session.act`` that turns a BF2 backstop hit into :class:`SubmittedDuringFill`."""
+    output = await ctx.session.act(request)
+    if output.submitted_unplanned:
+        raise SubmittedDuringFill(output)
+    return output
+
+
+def answer_text(value: AnswerValue) -> str:
+    """Render an answer value as form text."""
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, int | float):
+        return str(int(value)) if float(value).is_integer() else f"{value:g}"
+    if isinstance(value, list):
+        return ", ".join(value)
+    return value
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def match_choice(options: Sequence[Choice], value: AnswerValue) -> Choice | None:
+    """Pick the option matching ``value``: exact label/value, yes/no, prefix, contains."""
+    wanted = _norm(answer_text(value))
+    if not wanted:
+        return None
+    usable = [c for c in options if c.value != "" or _norm(c.label) not in {"", "select", "choose"}]
+    for choice in usable:
+        if wanted in {_norm(choice.label), _norm(choice.value)}:
+            return choice
+    if wanted in _YES | _NO:
+        group = _YES if wanted in _YES else _NO
+        for choice in usable:
+            first = _norm(choice.label).split(" ", 1)[0] if choice.label else ""
+            if first in group or _norm(choice.value) in group:
+                return choice
+    for choice in usable:
+        label = _norm(choice.label)
+        if label and (label.startswith(wanted) or wanted.startswith(label)):
+            return choice
+    for choice in usable:
+        label = _norm(choice.label)
+        if label and (wanted in label or label in wanted):
+            return choice
+    return None
+
+
+async def _answer(ctx: ApplyContext, form_field: FormField) -> Answer | None:
+    return await ctx.answers.answer(form_field.question(), country=ctx.job.country)
+
+
+def _hard_stop(form_field: FormField) -> ParkReason | None:
+    reason = sensitive_reason(form_field.label)
+    if reason is None and form_field.kind is FieldKind.FILE:
+        reason = id_upload_reason(form_field.label)
+    return reason
+
+
+async def _upload(ctx: ApplyContext, form_field: FormField, progress: FillProgress) -> None:
+    key = form_field.key
+    if key == "cover_letter":
+        if ctx.job.cover_letter is None:
+            if form_field.required:
+                progress.unanswered.append(form_field.question())
+            return
+        artifact = UploadArtifact.COVER_LETTER
+    elif key == "resume" or "upload" in form_field.label.lower():
+        artifact = UploadArtifact.RESUME
+    else:
+        if form_field.required:
+            progress.unanswered.append(form_field.question())
+        return
+    output = await act(
+        ctx, ActInput(target=form_field.selector, action=ActAction.UPLOAD, artifact=artifact)
+    )
+    if output.ok:
+        progress.filled += 1
+    elif form_field.required:
+        progress.park = ParkInfo(
+            reason=ParkReason.UPLOAD_BLOCKED,
+            detail=output.detail[:300],
+            step="fill",
+            action="upload the resume by hand",
+        )
+
+
+async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> ActOutput | None:
+    target = form_field.selector
+    if form_field.kind in {FieldKind.SELECT, FieldKind.RADIO}:
+        choice = match_choice(form_field.options, answer.value)
+        if choice is None:
+            return None
+        if form_field.kind is FieldKind.SELECT:
+            return await act(
+                ctx, ActInput(target=target, action=ActAction.SELECT, value=choice.label)
+            )
+        return await act(ctx, ActInput(target=choice.selector or target, action=ActAction.CHECK))
+    if form_field.kind is FieldKind.CHECKBOX:
+        wanted = (
+            answer.value
+            if isinstance(answer.value, bool)
+            else _norm(answer_text(answer.value)) in _YES
+        )
+        action = ActAction.CHECK if wanted else ActAction.UNCHECK
+        return await act(ctx, ActInput(target=target, action=action))
+    text = answer_text(answer.value)
+    if form_field.max_length:
+        text = text[: form_field.max_length]
+    if form_field.kind is not FieldKind.TEXTAREA:
+        text = " ".join(text.split())
+    return await act(ctx, ActInput(target=target, action=ActAction.TYPE, value=text))
+
+
+async def fill_fields(
+    ctx: ApplyContext,
+    fields: Sequence[FormField],
+    progress: FillProgress,
+    *,
+    min_confidence: float = 0.7,
+    skip_keys: frozenset[str] = frozenset(),
+) -> None:
+    """Answer and fill ``fields``; collect unanswered required questions (BF11)."""
+    for form_field in fields:
+        if progress.park is not None:
+            return
+        if form_field.kind is FieldKind.PASSWORD or form_field.key in skip_keys:
+            continue
+        stop = _hard_stop(form_field)
+        if stop is not None:
+            if form_field.required:
+                progress.park = ParkInfo(
+                    reason=stop,
+                    detail=f"sensitive field: {form_field.label[:200]}",
+                    action="fill this field yourself or approve it",
+                    step="fill",
+                )
+                return
+            progress.skipped.append(form_field.label)
+            continue
+        if form_field.kind is FieldKind.FILE:
+            await _upload(ctx, form_field, progress)
+            continue
+        answer = await _answer(ctx, form_field)
+        if answer is None:
+            if form_field.required:
+                progress.unanswered.append(form_field.question())
+            else:
+                progress.skipped.append(form_field.label)
+            continue
+        if answer.confidence < min_confidence:
+            if form_field.required:
+                progress.park = ParkInfo(
+                    reason=ParkReason.LOW_CONFIDENCE,
+                    detail=f"not sure how to answer: {form_field.label[:200]}",
+                    action="answer the question",
+                    step="fill",
+                )
+                return
+            progress.skipped.append(form_field.label)
+            continue
+        output = await _apply(ctx, form_field, answer)
+        if output is None or not output.ok:
+            if output is not None and output.refused is GateRefusalCode.OFF_DOMAIN_TYPING:
+                progress.park = ParkInfo(
+                    reason=ParkReason.OTHER, detail="form is off the pinned domains"
+                )
+                return
+            if form_field.required:
+                progress.unanswered.append(form_field.question())
+            continue
+        progress.filled += 1
+
+
+_POLICY_RETRY = {
+    PolicyRefusal.KILL_SWITCH.value,
+    PolicyRefusal.PAUSED.value,
+    PolicyRefusal.OUTSIDE_RUN_WINDOW.value,
+}
+_DUPLICATE = {PolicyRefusal.DUPLICATE.value, GateRefusalCode.ALREADY_SUBMITTED.value}
+
+
+def outcome_from_submit(out: SubmitApplicationOutput) -> ApplyOutcome:
+    """Map ``submit_application``'s output to an :class:`ApplyOutcome` (X2, BF2, H4)."""
+    evidence = list(out.evidence)
+    if out.status is SubmitStatus.SUBMITTED:
+        return ApplyOutcome(
+            status=ApplyStatus.SUBMITTED,
+            confirmation_url=out.confirmation_url,
+            confirmation_text=out.detail or "confirmed",
+            evidence=evidence,
+        )
+    if out.status is SubmitStatus.UNKNOWN:
+        return ApplyOutcome(status=ApplyStatus.UNKNOWN, reason=out.detail, evidence=evidence)
+    if out.status is SubmitStatus.DRY_RUN:
+        return ApplyOutcome(status=ApplyStatus.READY, reason=out.detail, evidence=evidence)
+    refusal = out.refusal or ""
+    if refusal in _DUPLICATE:
+        return ApplyOutcome(
+            status=ApplyStatus.FAILED,
+            failure=FailureKind.PERMANENT,
+            reason=f"already submitted ({refusal})",
+            evidence=evidence,
+        )
+    if refusal in _POLICY_RETRY:
+        return ApplyOutcome(
+            status=ApplyStatus.FAILED,
+            failure=FailureKind.RETRIABLE,
+            reason=refusal,
+            evidence=evidence,
+        )
+    reasons = {
+        PolicyRefusal.CAP_REACHED.value: (ParkReason.BUDGET_EXCEEDED, "wait for tomorrow's cap"),
+        PolicyRefusal.AUTONOMY_OFF.value: (ParkReason.OTHER, "auto-submit is off: submit by hand"),
+        GateRefusalCode.UNKNOWN_TARGET.value: (
+            ParkReason.SELECTOR_BROKEN,
+            "check the form by hand",
+        ),
+        GateRefusalCode.ATS_LOOP_INCOMPLETE.value: (ParkReason.OTHER, "finish tailoring first"),
+        GateRefusalCode.EVIDENCE_MISSING.value: (ParkReason.OTHER, "evidence capture failed"),
+    }
+    reason, action = reasons.get(refusal, (ParkReason.OTHER, "check the application by hand"))
+    return ApplyOutcome(
+        status=ApplyStatus.PARKED,
+        reason=f"submit refused: {refusal}",
+        park=ParkInfo(
+            reason=reason, detail=f"{refusal}: {out.detail}"[:500], action=action, step="submit"
+        ),
+        evidence=evidence,
+    )
+
+
+class BaseFormAdapter:
+    """A single-page tier-1 adapter; subclasses set the class attributes (X2, X5)."""
+
+    adapter_name: ClassVar[str] = "base"
+    portal_kind: ClassVar[PortalKind] = PortalKind.UNKNOWN
+    host_patterns: ClassVar[tuple[str, ...]] = ()
+    url_patterns: ClassVar[tuple[str, ...]] = ()
+    html_markers: ClassVar[tuple[str, ...]] = ()
+    form_scope: ClassVar[str | None] = None
+    submit_selectors: ClassVar[tuple[str, ...]] = ()
+    min_confidence: ClassVar[float] = 0.7
+
+    @property
+    def name(self) -> str:
+        """Unique adapter name (X5)."""
+        return self.adapter_name
+
+    @property
+    def portal(self) -> PortalKind:
+        """The portal this adapter handles."""
+        return self.portal_kind
+
+    @property
+    def contract_version(self) -> str:
+        """The adapter contract version implemented (X5)."""
+        return CONTRACT_VERSION
+
+    def detect(self, url: str, html: str | None = None) -> float:
+        """Confidence that this adapter handles ``url`` (B1)."""
+        host = host_of(url)
+        if any(re.search(p, host) for p in self.host_patterns):
+            return 0.95
+        if any(re.search(p, url, re.I) for p in self.url_patterns):
+            return 0.9
+        if html and any(marker in html for marker in self.html_markers):
+            return 0.6
+        return 0.0
+
+    async def page_html(self, ctx: ApplyContext) -> str:
+        """The current page HTML (untrusted)."""
+        return await ctx.session.html()
+
+    async def fields(self, ctx: ApplyContext, html: str) -> list[FormField]:
+        """The fields to fill on the current page."""
+        del ctx
+        return parse_fields(html, scope=self.form_scope)
+
+    async def prepare(self, ctx: ApplyContext) -> ParkInfo | None:
+        """Navigate to the form if needed; return a park to stop."""
+        del ctx
+        return None
+
+    async def fill(self, ctx: ApplyContext) -> FillReport:
+        """Fill the single-page form (A5)."""
+        park = await self.prepare(ctx)
+        progress = FillProgress(park=park)
+        if park is None:
+            html = await self.page_html(ctx)
+            await fill_fields(
+                ctx, await self.fields(ctx, html), progress, min_confidence=self.min_confidence
+            )
+        ready = progress.park is None and await self.submit_target(ctx) is not None
+        report = report_from(progress, ready=ready)
+        if report.ready_to_submit:
+            report.evidence = [await ctx.session.save_evidence(EvidenceKind.SCREENSHOT, "filled")]
+        return report
+
+    async def submit_target(self, ctx: ApplyContext) -> str | None:
+        """The selector of the Submit control on the current page."""
+        html = await ctx.session.html()
+        soup = soup_of(html)
+        for selector in self.submit_selectors:
+            css = selector.removeprefix("css=")
+            if any(not is_hidden(t) for t in soup.select(css)):
+                return f"css={css}"
+        return find_button(html, _SUBMIT_TEXT, scope=self.form_scope)
+
+    async def submit(self, ctx: ApplyContext) -> ApplyOutcome:
+        """Press Submit through ``submit_application`` only (ADR-0005, R1)."""
+        target = await self.submit_target(ctx)
+        if target is None:
+            return ApplyOutcome(
+                status=ApplyStatus.PARKED,
+                reason="no Submit control found",
+                park=ParkInfo(
+                    reason=ParkReason.SELECTOR_BROKEN, detail="no Submit control", step="submit"
+                ),
+            )
+        return outcome_from_submit(
+            await ctx.session.submit_application(SubmitApplicationInput(target=target))
+        )
+
+    async def verify(self, ctx: ApplyContext) -> ApplyOutcome:
+        """Confirm the submitted state from the page (A6, BF2); never resubmits."""
+        url = await ctx.session.current_url()
+        text = text_of(soup_of(await ctx.session.html()).body)
+        conf = detect_confirmation(url, text, portal=self.portal)
+        if conf is None:
+            return ApplyOutcome(status=ApplyStatus.UNKNOWN, reason="no confirmation on the page")
+        return ApplyOutcome(
+            status=ApplyStatus.SUBMITTED, confirmation_url=conf.url, confirmation_text=conf.text
+        )
+
+
+class MultiStepAdapter(BaseFormAdapter):
+    """A form spread over several pages or modal steps with Next/Continue buttons."""
+
+    max_steps: ClassVar[int] = 12
+    next_pattern: ClassVar[re.Pattern[str]] = _NEXT_TEXT
+    next_selectors: ClassVar[tuple[str, ...]] = ()
+
+    async def before_step(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
+        """Hook run on each step before its fields are filled."""
+        del ctx, html
+        return None
+
+    async def fill_extras(self, ctx: ApplyContext, progress: FillProgress) -> None:
+        """Hook run on each step after the native fields (custom widgets)."""
+        del ctx, progress
+
+    async def next_target(self, ctx: ApplyContext, html: str) -> str | None:
+        """The selector of the step's forward button."""
+        del ctx
+        soup = soup_of(html)
+        for selector in self.next_selectors:
+            css = selector.removeprefix("css=")
+            if any(not is_hidden(t) for t in soup.select(css)):
+                return f"css={css}"
+        return find_button(html, self.next_pattern, scope=self.form_scope)
+
+    async def fill(self, ctx: ApplyContext) -> FillReport:
+        """Fill every step until the Submit step (A5); park on anything unclear."""
+        park = await self.prepare(ctx)
+        progress = FillProgress(park=park)
+        for _ in range(self.max_steps):
+            if progress.park is not None:
+                return report_from(progress, ready=False)
+            html = await self.page_html(ctx)
+            progress.park = await self.before_step(ctx, html)
+            if progress.park is not None:
+                break
+            html = await self.page_html(ctx)
+            await fill_fields(
+                ctx, await self.fields(ctx, html), progress, min_confidence=self.min_confidence
+            )
+            if progress.park is None:
+                await self.fill_extras(ctx, progress)
+            if progress.park is not None or progress.unanswered:
+                break
+            if await self.submit_target(ctx) is not None:
+                report = report_from(progress, ready=True)
+                report.evidence = [
+                    await ctx.session.save_evidence(EvidenceKind.SCREENSHOT, "filled")
+                ]
+                return report
+            target = await self.next_target(ctx, await self.page_html(ctx))
+            if target is None:
+                progress.park = ParkInfo(
+                    reason=ParkReason.SELECTOR_BROKEN,
+                    detail="no Next or Submit control",
+                    step="fill",
+                )
+                break
+            output = await act(ctx, ActInput(target=target, action=ActAction.CLICK))
+            if output.refused is GateRefusalCode.SUBMIT_LIKE_CONTROL:
+                report = report_from(progress, ready=True)
+                return report
+            if not output.ok or not output.page_changed:
+                progress.park = ParkInfo(
+                    reason=ParkReason.STUCK,
+                    detail=f"the step did not advance: {output.detail[:200]}",
+                    action="check the form for errors",
+                    step="fill",
+                )
+                break
+        else:
+            progress.park = ParkInfo(reason=ParkReason.STUCK, detail="too many steps", step="fill")
+        return report_from(progress, ready=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptStep:
+    """One replayable step of a scripted adapter (X6)."""
+
+    kind: str
+    selector: str = ""
+    label: str = ""
+    url: str = ""
+    artifact: str = "resume"
+
+
+class ScriptedAdapter(BaseFormAdapter):
+    """Replays recorded steps; answers are looked up again by label (X6)."""
+
+    hosts: ClassVar[tuple[str, ...]] = ()
+    steps: ClassVar[tuple[ScriptStep, ...]] = ()
+
+    def detect(self, url: str, html: str | None = None) -> float:
+        """High confidence on the recorded hosts only."""
+        del html
+        return 0.9 if any(host_matches(host_of(url), h) for h in self.hosts) else 0.0
+
+    async def fill(self, ctx: ApplyContext) -> FillReport:
+        """Run the recorded steps up to the Submit step."""
+        progress = FillProgress()
+        for step in self.steps:
+            if step.kind == "submit":
+                return report_from(progress, ready=True)
+            if step.kind == "goto":
+                await ctx.session.goto(step.url)
+                continue
+            if step.kind == "upload":
+                artifact = (
+                    UploadArtifact(step.artifact)
+                    if step.artifact in {"resume", "cover_letter"}
+                    else UploadArtifact.RESUME
+                )
+                output = await act(
+                    ctx, ActInput(target=step.selector, action=ActAction.UPLOAD, artifact=artifact)
+                )
+            elif step.kind in {"click", "check", "uncheck"}:
+                output = await act(ctx, ActInput(target=step.selector, action=ActAction(step.kind)))
+            else:
+                question = ScreeningQuestion(text=step.label or step.selector, target=step.selector)
+                answer = await ctx.answers.answer(question, country=ctx.job.country)
+                if answer is None:
+                    progress.unanswered.append(question)
+                    return report_from(progress, ready=False)
+                action = ActAction.SELECT if step.kind == "select" else ActAction.TYPE
+                output = await act(
+                    ctx,
+                    ActInput(target=step.selector, action=action, value=answer_text(answer.value)),
+                )
+            if not output.ok:
+                progress.park = ParkInfo(
+                    reason=ParkReason.SELECTOR_BROKEN, detail=output.detail[:300], step="fill"
+                )
+                return report_from(progress, ready=False)
+            progress.filled += 1
+        return report_from(progress, ready=False)
+
+    async def submit_target(self, ctx: ApplyContext) -> str | None:
+        """The recorded Submit selector."""
+        del ctx
+        return next((s.selector for s in self.steps if s.kind == "submit"), None)

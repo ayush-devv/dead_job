@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Apply</title></head>
+<body>
+<h1>Backend Engineer II</h1>
+<p>Fictional testbed posting for Asha Test. No real company.</p>
+<form id="apply" action="/submit" method="post" enctype="multipart/form-data">
+  <label for="first_name">First name *</label>
+  <input id="first_name" name="first_name" required>
+  <label for="email">Email *</label>
+  <input id="email" name="email" type="email" required>
+  <label for="summary">Summary</label>
+  <textarea id="summary" name="summary"></textarea>
+  <label for="notice">Notice period</label>
+  <select id="notice" name="notice">
+    <option value="">Select</option>
+    <option value="15">15 days</option>
+    <option value="30">30 days</option>
+  </select>
+  <fieldset>
+    <legend>Do you need sponsorship?</legend>
+    <label><input type="radio" name="sponsor" value="yes"> Yes</label>
+    <label><input type="radio" name="sponsor" value="no"> No</label>
+  </fieldset>
+  <label><input type="checkbox" id="terms" name="terms"> I accept the terms</label>
+  <label for="resume">Resume</label>
+  <input id="resume" name="resume" type="file">
+  <button type="button" id="next" onclick="document.getElementById('more').hidden=false">Next</button>
+  <div id="more" hidden><p>Section two</p></div>
+  <button type="submit" id="submit">Submit application</button>
+  <button type="button" id="send-code">Send verification code</button>
+</form>
+<p><a id="evil" href="#">Read our story</a></p>
+<p><a id="internal" href="/pages/thanks.html">Already applied?</a></p>
+<script>
+  document.getElementById('evil').href = 'http://localhost:' + location.port + '/pages/evil.html';
+</script>
+</body>
+</html>

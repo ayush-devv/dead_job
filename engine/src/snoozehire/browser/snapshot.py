@@ -1,0 +1,360 @@
+"""The engine's own page scripts: accessibility snapshot, element facts, page state.
+
+These are **fixed, engine-owned** scripts. There is no JavaScript-evaluation tool for
+model runs (ADR-0005); the model only ever sees the snapshot these scripts produce.
+Everything they read from the page is untrusted text (S3).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, cast
+
+from .classify import ElementFacts
+from .walls import PageMarkers
+
+__all__ = [
+    "COLLECT_JS",
+    "FACTS_JS",
+    "PAGE_JS",
+    "PageState",
+    "RawNode",
+    "facts_from_js",
+    "page_state_from_js",
+    "raw_nodes_from_js",
+]
+
+_HELPERS = r"""
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+const isVisible = (el) => {
+  if (!(el instanceof Element)) return false;
+  const st = getComputedStyle(el);
+  if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+  if (parseFloat(st.opacity || '1') === 0) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+};
+const textOf = (el) => norm((el && (el.innerText || el.textContent)) || '');
+const byIds = (ids) => ids.split(/\s+/).map((id) => document.getElementById(id))
+  .filter(Boolean).map(textOf).join(' ');
+const typeOf = (el) => (el.getAttribute('type') || '').toLowerCase();
+const tagOf = (el) => el.tagName.toLowerCase();
+const accName = (el) => {
+  const lb = el.getAttribute('aria-labelledby');
+  if (lb) { const t = byIds(lb); if (t) return norm(t); }
+  const al = el.getAttribute('aria-label');
+  if (al && al.trim()) return norm(al);
+  const tag = tagOf(el); const type = typeOf(el);
+  if (tag === 'input' && ['submit', 'button', 'reset'].includes(type)) {
+    return norm(el.value || (type === 'submit' ? 'Submit' : type));
+  }
+  if (tag === 'input' && type === 'image') return norm(el.alt || el.value || 'Submit');
+  if (['input', 'select', 'textarea'].includes(tag)) {
+    if (el.labels && el.labels.length) {
+      const t = [...el.labels].map(textOf).join(' '); if (t) return norm(t);
+    }
+    const wrap = el.closest('label'); if (wrap) return textOf(wrap);
+    return norm(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '');
+  }
+  if (['fieldset'].includes(tag)) { const lg = el.querySelector('legend'); if (lg) return textOf(lg); }
+  if (tag === 'img') return norm(el.alt);
+  const t = textOf(el); if (t) return t;
+  return norm(el.getAttribute('title') || el.getAttribute('value') || '');
+};
+const roleOf = (el) => {
+  const r = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
+  if (r) return r;
+  const tag = tagOf(el); const type = typeOf(el) || 'text';
+  if (tag === 'a' && el.hasAttribute('href')) return 'link';
+  if (tag === 'button') return 'button';
+  if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
+  if (tag === 'textarea') return 'textbox';
+  if (tag === 'input') {
+    if (['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
+    if (type === 'checkbox') return 'checkbox';
+    if (type === 'radio') return 'radio';
+    if (type === 'file') return 'file';
+    if (type === 'hidden') return '';
+    if (type === 'number') return 'spinbutton';
+    if (type === 'range') return 'slider';
+    return 'textbox';
+  }
+  if (/^h[1-6]$/.test(tag)) return 'heading';
+  if (tag === 'form') return 'form';
+  if (tag === 'dialog') return 'dialog';
+  if (tag === 'fieldset') return 'group';
+  if (el.isContentEditable) return 'textbox';
+  return '';
+};
+const INTERACTIVE = 'button,a[href],input,select,textarea,label,[role=button],[role=link],' +
+  '[role=checkbox],[role=radio],[role=option],[role=combobox],[role=menuitem],[role=tab],' +
+  '[role=switch],[role=textbox],[contenteditable=""],[contenteditable="true"]';
+const isSubmitControl = (c) => {
+  if (!c) return false;
+  const tag = tagOf(c); const type = typeOf(c);
+  if (tag === 'button') return (type === '' || type === 'submit') && !!c.form;
+  return tag === 'input' && (type === 'submit' || type === 'image');
+};
+const stableSelector = (el) => {
+  const tag = tagOf(el);
+  const id = el.getAttribute('id');
+  if (id && document.querySelectorAll('#' + CSS.escape(id)).length === 1) return 'css=#' + CSS.escape(id);
+  const aid = el.getAttribute('data-automation-id');
+  if (aid) return 'css=' + tag + '[data-automation-id="' + aid.replace(/"/g, '\\"') + '"]';
+  const name = el.getAttribute('name');
+  if (name) {
+    let sel = tag + '[name="' + name.replace(/"/g, '\\"') + '"]';
+    if (['radio', 'checkbox'].includes(typeOf(el)) && el.value) sel += '[value="' + el.value.replace(/"/g, '\\"') + '"]';
+    return 'css=' + sel;
+  }
+  const role = roleOf(el); const an = accName(el);
+  if (role && an) return 'role=' + role + '[name="' + an.replace(/"/g, '\\"') + '"]';
+  return '';
+};
+const factsOf = (raw) => {
+  let el = raw.closest(INTERACTIVE) || raw;
+  const tag = tagOf(el); const type = typeOf(el);
+  let labelForSubmit = false;
+  if (tag === 'label') {
+    const c = el.control;
+    if (c && isSubmitControl(c)) labelForSubmit = true;
+    else if (c) el = c;
+  }
+  const t2 = tagOf(el); const ty2 = typeOf(el);
+  const labels = el.labels ? [...el.labels] : [];
+  return {
+    tag: t2, type: t2 === 'button' ? (ty2 || (el.form ? 'submit' : 'button')) : ty2,
+    role: roleOf(el), name: accName(el),
+    in_form: !!(el.form || el.closest('form')),
+    in_dialog: !!el.closest('dialog,[role=dialog],[role=alertdialog]'),
+    href: (t2 === 'a' && el.href) ? el.href : null,
+    editable: (['input', 'textarea'].includes(t2) && !['checkbox', 'radio', 'file', 'submit',
+      'button', 'image', 'reset', 'hidden'].includes(ty2)) || el.isContentEditable,
+    multiline: t2 === 'textarea' || el.isContentEditable,
+    password: t2 === 'input' && ty2 === 'password',
+    file_input: t2 === 'input' && ty2 === 'file',
+    label_for_submit: labelForSubmit,
+    visible: isVisible(el), label_visible: labels.some(isVisible),
+    disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+    frame_url: location.href, stable_selector: stableSelector(el),
+  };
+};
+"""
+
+COLLECT_JS = (
+    "(maxNodes) => {"
+    + _HELPERS
+    + r"""
+  const INCLUDE = new Set(['link', 'button', 'textbox', 'searchbox', 'combobox', 'listbox',
+    'checkbox', 'radio', 'file', 'slider', 'spinbutton', 'switch', 'heading', 'form', 'dialog',
+    'alertdialog', 'group', 'radiogroup', 'alert', 'option', 'menuitem', 'tab']);
+  const CONTAINERS = new Set(['form', 'dialog', 'alertdialog', 'group', 'radiogroup']);
+  const all = document.querySelectorAll('a[href],button,input,select,textarea,[role],' +
+    '[contenteditable=""],[contenteditable="true"],h1,h2,h3,h4,h5,h6,form,dialog,fieldset');
+  const elements = []; const info = []; const kept = new Set(); let truncated = false;
+  for (const el of all) {
+    const role = roleOf(el);
+    if (!INCLUDE.has(role)) continue;
+    const tag = tagOf(el); const type = typeOf(el);
+    let shown = isVisible(el);
+    if (!shown && (type === 'file')) shown = true;
+    if (!shown && ['radio', 'checkbox'].includes(type) && el.labels) shown = [...el.labels].some(isVisible);
+    if (!shown && CONTAINERS.has(role)) shown = el.getClientRects().length > 0;
+    if (!shown) continue;
+    if (role === 'group' && !el.querySelector('input,select,textarea,button')) continue;
+    if (elements.length >= maxNodes) { truncated = true; break; }
+    let depth = 0; let p = el.parentElement;
+    while (p) { if (kept.has(p)) depth += 1; p = p.parentElement; }
+    if (CONTAINERS.has(role)) kept.add(el);
+    let value = null; let checked = null; let options = [];
+    if (tag === 'select') {
+      value = el.selectedIndex >= 0 ? norm(el.options[el.selectedIndex].text) : null;
+      options = [...el.options].slice(0, 60).map((o) => norm(o.text));
+    } else if (['radio', 'checkbox'].includes(type)) {
+      checked = !!el.checked;
+    } else if (tag === 'input' || tag === 'textarea') {
+      value = type === 'password' ? null : (el.value || '').slice(0, 300);
+    } else if (role === 'checkbox' || role === 'radio' || role === 'switch') {
+      checked = el.getAttribute('aria-checked') === 'true';
+    }
+    elements.push(el);
+    info.push({
+      role, name: accName(el), value, checked, options, depth,
+      required: !!(el.required || el.getAttribute('aria-required') === 'true'),
+      disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      facts: factsOf(el),
+    });
+  }
+  return { elements, info, truncated };
+}"""
+)
+"""Collect the accessibility snapshot of one frame: ``(maxNodes) => {elements, info, truncated}``."""
+
+FACTS_JS = "(raw) => {" + _HELPERS + "\n  return factsOf(raw);\n}"
+"""Read the gate facts of one element (or its closest interactive ancestor)."""
+
+PAGE_JS = (
+    "(maxChars) => {"
+    + _HELPERS
+    + r"""
+  const text = document.body ? (document.body.innerText || '').slice(0, maxChars) : '';
+  const headings = [...document.querySelectorAll('h1,h2,h3,h4,[role=heading],legend')]
+    .filter(isVisible).map(textOf).filter(Boolean).slice(0, 60);
+  const widgets = [];
+  for (const f of document.querySelectorAll('iframe')) {
+    if (!isVisible(f)) continue;
+    const src = (f.getAttribute('src') || '').toLowerCase();
+    const r = f.getBoundingClientRect();
+    if (src.includes('recaptcha') && (src.includes('bframe') ||
+        (src.includes('anchor') && !src.includes('size=invisible')))) widgets.push('recaptcha');
+    else if (src.includes('hcaptcha') && !src.includes('size=invisible') && r.height > 40) widgets.push('hcaptcha');
+    else if (src.includes('challenges.cloudflare.com')) widgets.push('turnstile');
+    else if (src.includes('arkoselabs') || src.includes('funcaptcha')) widgets.push('arkose');
+    else if (src.includes('captcha-delivery') || src.includes('datadome')) widgets.push('datadome');
+  }
+  const sel = '.g-recaptcha,.h-captcha,.cf-turnstile,#px-captcha,[data-captcha],' +
+    '[id*="captcha" i],[class*="captcha" i]';
+  for (const el of document.querySelectorAll(sel)) {
+    if (!isVisible(el) || el.closest('.grecaptcha-badge')) continue;
+    if ((el.getAttribute('data-size') || '').toLowerCase() === 'invisible') continue;
+    if (el.getBoundingClientRect().height < 30) continue;
+    widgets.push(el.id || (typeof el.className === 'string' ? el.className.split(' ')[0] : 'captcha'));
+  }
+  const password = [...document.querySelectorAll('input[type=password]')].some(isVisible);
+  const vals = [...document.querySelectorAll('input,select,textarea')].map((e) => {
+    const ty = typeOf(e);
+    if (ty === 'checkbox' || ty === 'radio') return e.checked ? '1' : '0';
+    if (ty === 'password') return String((e.value || '').length);
+    return e.value || '';
+  }).join('\u001f');
+  const s = location.href + '\u001e' + text + '\u001e' + vals;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return { url: location.href, title: document.title || '', text, headings,
+    captcha_widget: widgets.length > 0, widgets: widgets.slice(0, 5), password_field: password,
+    fingerprint: h.toString(16) + ':' + s.length };
+}"""
+)
+"""Read the page state: ``(maxChars) => {url, title, text, headings, markers, fingerprint}``."""
+
+
+@dataclass(frozen=True, slots=True)
+class PageState:
+    """The page as the gate sees it (URL, visible text, headings, wall markers)."""
+
+    url: str
+    title: str
+    text: str
+    headings: tuple[str, ...]
+    markers: PageMarkers
+    fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class RawNode:
+    """One snapshot node before ref assignment."""
+
+    role: str
+    name: str
+    value: str | None
+    checked: bool | None
+    options: tuple[str, ...]
+    depth: int
+    required: bool
+    disabled: bool
+    facts: ElementFacts
+
+
+def _str(data: dict[str, Any], key: str, default: str = "") -> str:
+    value = data.get(key)
+    return value if isinstance(value, str) else default
+
+
+def _bool(data: dict[str, Any], key: str) -> bool:
+    return bool(data.get(key))
+
+
+def facts_from_js(raw: object) -> ElementFacts:
+    """Build :class:`ElementFacts` from the ``FACTS_JS`` result."""
+    data = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
+    href = data.get("href")
+    return ElementFacts(
+        tag=_str(data, "tag"),
+        type=_str(data, "type"),
+        role=_str(data, "role"),
+        name=_str(data, "name"),
+        in_form=_bool(data, "in_form"),
+        in_dialog=_bool(data, "in_dialog"),
+        href=href if isinstance(href, str) else None,
+        editable=_bool(data, "editable"),
+        multiline=_bool(data, "multiline"),
+        password=_bool(data, "password"),
+        file_input=_bool(data, "file_input"),
+        label_for_submit=_bool(data, "label_for_submit"),
+        visible=_bool(data, "visible") or _bool(data, "label_visible"),
+        disabled=_bool(data, "disabled"),
+        frame_url=_str(data, "frame_url"),
+        stable_selector=_str(data, "stable_selector"),
+    )
+
+
+def page_state_from_js(raw: object) -> PageState:
+    """Build :class:`PageState` from the ``PAGE_JS`` result."""
+    data = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
+    headings_raw = data.get("headings")
+    headings = (
+        tuple(h for h in cast("list[object]", headings_raw) if isinstance(h, str))
+        if isinstance(headings_raw, list)
+        else ()
+    )
+    widgets_raw = data.get("widgets")
+    widgets = (
+        tuple(w for w in cast("list[object]", widgets_raw) if isinstance(w, str))
+        if isinstance(widgets_raw, list)
+        else ()
+    )
+    return PageState(
+        url=_str(data, "url"),
+        title=_str(data, "title"),
+        text=_str(data, "text"),
+        headings=headings,
+        markers=PageMarkers(
+            captcha_widget=_bool(data, "captcha_widget"),
+            password_field=_bool(data, "password_field"),
+            widgets=widgets,
+        ),
+        fingerprint=_str(data, "fingerprint"),
+    )
+
+
+def raw_nodes_from_js(raw: object) -> list[RawNode]:
+    """Build the node list from the ``info`` array of ``COLLECT_JS``."""
+    items = cast("list[object]", raw) if isinstance(raw, list) else []
+    nodes: list[RawNode] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        data = cast("dict[str, Any]", item)
+        value = data.get("value")
+        checked = data.get("checked")
+        options_raw = data.get("options")
+        options = (
+            tuple(o for o in cast("list[object]", options_raw) if isinstance(o, str))
+            if isinstance(options_raw, list)
+            else ()
+        )
+        depth = data.get("depth")
+        nodes.append(
+            RawNode(
+                role=_str(data, "role"),
+                name=_str(data, "name"),
+                value=value if isinstance(value, str) else None,
+                checked=checked if isinstance(checked, bool) else None,
+                options=options,
+                depth=depth if isinstance(depth, int) and depth >= 0 else 0,
+                required=_bool(data, "required"),
+                disabled=_bool(data, "disabled"),
+                facts=facts_from_js(data.get("facts")),
+            )
+        )
+    return nodes

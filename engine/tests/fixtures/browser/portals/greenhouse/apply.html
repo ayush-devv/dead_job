@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like a classic Greenhouse hosted board (boards.greenhouse.io). -->
+<head><meta charset="utf-8"><title>Job Application for Backend Engineer II at Acme Careers Testbed</title></head>
+<body>
+<div id="app_body">
+  <h1 class="app-title">Backend Engineer II</h1>
+  <div class="company-name">at Acme Careers Testbed</div>
+  <form id="application_form" action="/portals/greenhouse/applications" method="post" enctype="multipart/form-data">
+    <div class="field"><label for="first_name">First Name *</label>
+      <input id="first_name" name="job_application[first_name]" type="text" required></div>
+    <div class="field"><label for="last_name">Last Name *</label>
+      <input id="last_name" name="job_application[last_name]" type="text" required></div>
+    <div class="field"><label for="email">Email *</label>
+      <input id="email" name="job_application[email]" type="email" required></div>
+    <div class="field"><label for="phone">Phone</label>
+      <input id="phone" name="job_application[phone]" type="text"></div>
+    <div class="field"><label for="resume">Resume/CV *</label>
+      <input id="resume" name="job_application[resume]" type="file" required></div>
+    <div class="field"><label for="job_application_answers_attributes_0_text_value">LinkedIn Profile</label>
+      <input id="job_application_answers_attributes_0_text_value" name="job_application[answers_attributes][0][text_value]" type="text"></div>
+    <div class="field"><label for="job_application_answers_attributes_1_boolean_value">Will you now or in the future require visa sponsorship? *</label>
+      <select id="job_application_answers_attributes_1_boolean_value" name="job_application[answers_attributes][1][boolean_value]" required>
+        <option value="">--</option><option value="1">Yes</option><option value="0">No</option>
+      </select></div>
+    <div class="field"><label for="job_application_answers_attributes_2_text_value">What is your notice period? *</label>
+      <input id="job_application_answers_attributes_2_text_value" name="job_application[answers_attributes][2][text_value]" type="text" required></div>
+    <div class="field"><label for="job_application_gender">Gender</label>
+      <select id="job_application_gender" name="job_application[gender]">
+        <option value="">Please select</option><option value="1">Male</option><option value="2">Female</option><option value="3">Decline To Self Identify</option>
+      </select></div>
+    <input type="text" name="job_application[honeypot]" id="hp_field" style="display:none" tabindex="-1">
+    <input type="submit" id="submit_app" value="Submit Application">
+  </form>
+</div>
+<div class="grecaptcha-badge" style="width:256px;height:60px">
+  <iframe title="reCAPTCHA" src="/pages/thanks.html?recaptcha/api2/anchor&amp;size=invisible" style="width:256px;height:60px;border:0"></iframe>
+</div>
+</body>
+</html>

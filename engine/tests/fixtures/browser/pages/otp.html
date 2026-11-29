@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Verify</title></head>
+<body>
+<h2>Verify your email</h2>
+<p>We sent a code to your email.</p>
+<form id="verify" action="/verify" method="post">
+  <label for="code">Verification code</label>
+  <input id="code" name="code" autocomplete="one-time-code">
+  <button type="button" id="resend">Resend code</button>
+  <button type="submit" id="verify-btn">Verify code</button>
+</form>
+<h3>Sign in</h3>
+<form id="signin" action="/signin" method="post">
+  <label for="username">Email</label>
+  <input id="username" name="username" type="email">
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password">
+</form>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like an Ashby application tab (jobs.ashbyhq.com/<org>/<id>/application). -->
+<head><meta charset="utf-8"><title>Backend Engineer II @ Acme Careers Testbed</title></head>
+<body>
+<div class="ashby-application-form-container">
+  <form id="ashby-form" onsubmit="return false">
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_name">
+      <label for="_systemfield_name">Name *</label><input id="_systemfield_name" name="_systemfield_name" required></div>
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_email">
+      <label for="_systemfield_email">Email *</label><input id="_systemfield_email" name="_systemfield_email" type="email" required></div>
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_resume">
+      <label for="_systemfield_resume">Resume *</label><input id="_systemfield_resume" name="_systemfield_resume" type="file" required></div>
+    <div class="ashby-application-form-field-entry" data-field-path="q_sponsorship">
+      <label>Will you require visa sponsorship? *</label>
+      <div class="yesno"><button type="button" onclick="pick(this)">Yes</button><button type="button" onclick="pick(this)">No</button></div>
+    </div>
+    <div id="toast" role="alert"></div>
+    <button type="button" class="ashby-application-form-submit-button" onclick="submitApp()">Submit Application</button>
+  </form>
+</div>
+<script>
+  function pick(button) {
+    for (const b of button.parentElement.querySelectorAll('button')) b.setAttribute('aria-pressed', 'false');
+    button.setAttribute('aria-pressed', 'true');
+    button.parentElement.dataset.answer = button.textContent;
+  }
+  function submitApp() {
+    document.querySelector('.ashby-application-form-container').innerHTML =
+      '<h2>Thanks for applying!</h2><p>Your application was successfully submitted.</p>';
+  }
+  if (location.search.includes('uploadfails')) {
+    document.getElementById('_systemfield_resume').addEventListener('change', () => {
+      document.getElementById('toast').textContent = 'asha_test_resume.pdf failed to upload';
+    });
+  }
+</script>
+</body>
+</html>
