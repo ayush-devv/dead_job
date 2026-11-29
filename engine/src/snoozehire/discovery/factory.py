@@ -8,6 +8,9 @@ nothing touches the network.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+
 import httpx
 
 from snoozehire.contracts.config import SnoozeHireConfig
@@ -34,12 +37,17 @@ def build_registry(
     http_client: httpx.AsyncClient | None = None,
     jobspy_scraper: JobSpyScraper | None = None,
     jobspy_sites: list[str] | None = None,
+    linkedin_base_url: str = "https://www.linkedin.com",
+    linkedin_hosts: Sequence[str] = ("linkedin.com",),
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> SourceRegistry:
     """Register the sources the member's enabled searches need.
 
     The LinkedIn source is registered whenever a LinkedIn fetcher is given, because it
     also opens jobs found in job-alert emails (A3, BF21). JobSpy boards follow the
     member's target countries (ON4 country packs) unless ``jobspy_sites`` is given.
+    ``linkedin_base_url`` and ``linkedin_hosts`` pin the LinkedIn source (the testbed's
+    LinkedIn-like site in tests); ``sleep`` paces the sources between requests.
     """
     resolver = LocationResolver.from_config(config.locations)
     kinds = {search.source for search in config.searches if search.enabled}
@@ -48,7 +56,15 @@ def build_registry(
         SourceKind.LINKEDIN_SEARCH,
         SourceKind.JOB_ALERT_EMAIL,
     }:
-        registry.register(LinkedInSearchSource(linkedin_fetcher, resolver=resolver))
+        registry.register(
+            LinkedInSearchSource(
+                linkedin_fetcher,
+                base_url=linkedin_base_url,
+                allowed_hosts=linkedin_hosts,
+                resolver=resolver,
+                sleep=sleep,
+            )
+        )
     if SourceKind.JOBSPY in kinds:
         countries = {
             code
@@ -67,10 +83,12 @@ def build_registry(
         )
         for site in jobspy_sites or chosen or default_sites(sorted(countries)):
             registry.register(
-                JobSpyBoardSource(site, scraper=jobspy_scraper or run_jobspy, resolver=resolver)
+                JobSpyBoardSource(
+                    site, scraper=jobspy_scraper or run_jobspy, resolver=resolver, sleep=sleep
+                )
             )
     if SourceKind.JOB_ALERT_EMAIL in kinds and mail is not None:
         registry.register(JobAlertEmailSource(mail, resolver=resolver))
     if SourceKind.ATS_BOARD_API in kinds and http_client is not None:
-        registry.register(AtsBoardSource(http_client, resolver=resolver))
+        registry.register(AtsBoardSource(http_client, resolver=resolver, sleep=sleep))
     return registry

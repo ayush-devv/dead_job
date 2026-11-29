@@ -12,7 +12,8 @@ mailbox, all on the durable :class:`~snoozehire.outreach.sql_store.SqlOutreachSt
   one gated send (O4);
 * **follow-ups** (same tick): :class:`~snoozehire.outreach.followups.FollowUpRunner`
   sends the single follow-up of every first email that got no reply in N days (O5);
-* **replies** (the ``mail_monitor`` schedule):
+* **replies** (the ``mail_monitor`` schedule, first step of
+  :meth:`~snoozehire.app.modules.EngineModules.run_mail`):
   :class:`~snoozehire.outreach.replies.ReplyProcessor` reads replies read-only (M4),
   classifies them, suppresses opt-outs and bounces for good (O6), applies the bounce
   auto-pause (S6) and writes the result back: inbox events, lifecycle moves (BF23).
@@ -54,7 +55,6 @@ from snoozehire.outreach.sender import OutreachSender, Sleeper
 from snoozehire.outreach.settings import OutreachSettings
 from snoozehire.outreach.store import OutreachStore
 from snoozehire.outreach.tool import SendEmailTool
-from snoozehire.spine.runtime import ModuleRunner, ScheduledModule
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import InboxRepository
 
@@ -330,19 +330,6 @@ class EngineOutreach:
             len(report.first_emails),
             len(report.follow_ups),
         )
-
-    async def mail_tick(self, member_id: MemberId, scheduled_at: datetime) -> None:
-        """The mail monitor's scheduled run: replies to outreach email (O6, BF23)."""
-        outcomes = await self.process_replies(member_id)
-        _log.info("outreach replies %s at %s: %d", member_id, scheduled_at, len(outcomes))
-
-    def runners(self) -> dict[ScheduledModule, ModuleRunner]:
-        """The scheduled runs the spine's ticker calls (H1); the ticker checks the kill
-        switch, the module pause and the run window first (H7, H10)."""
-        return {
-            ScheduledModule.FOLLOW_UPS: self.outreach_tick,
-            ScheduledModule.MAIL_MONITOR: self.mail_tick,
-        }
 
 
 class MemberSendEmail:

@@ -15,6 +15,8 @@ Pages:
   Careers portal (B1), or "No longer accepting applications" (BF1).
 * ``/feed/`` - hiring posts for the collector: apply link, "email me", "DM me",
   "comment", a scam, and non-hiring posts (:data:`FEED_POSTS` holds the expected labels).
+* ``/search/results/content/?keywords=`` - the post search the collector runs for a
+  ``linkedin_post`` saved search (D1): the same posts, newest first.
 * ``/checkpoint/challenge/`` - an account warning page (S7 auto-pause).
 * ``/authwall`` - a sign-in wall.
 
@@ -427,6 +429,7 @@ def create_linkedin_app(settings: TestbedSettings, state: PortalState) -> FastAP
     app.add_api_route("/jobs/search/", search, methods=["GET"])
     app.add_api_route("/jobs/view/{job_id}/", job_view, methods=["GET"], response_class=html)
     app.add_api_route("/feed/", feed, methods=["GET"], response_class=html)
+    app.add_api_route("/search/results/content/", feed, methods=["GET"], response_class=html)
     app.add_api_route(
         signals.LINKEDIN_WARNING_PATH, checkpoint, methods=["GET"], response_class=html
     )

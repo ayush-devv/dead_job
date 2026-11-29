@@ -67,7 +67,7 @@ from snoozehire.tailoring.tailor import TailorOutput
 from tests.mail.fakes import FakeGmail, fake_settings
 from tests.resume.conftest import rich_bank, truthful_resume
 
-__all__ = ["MEMBER", "TESTBED_HOST", "World", "asha_config"]
+__all__ = ["MEMBER", "TESTBED_HOST", "World", "asha_config", "no_sleep"]
 
 MEMBER = "asha"
 TESTBED_HOST = "acme-careers.localhost"
@@ -75,6 +75,11 @@ CHROMIUM_ARGS = [
     f"--host-resolver-rules=MAP {TESTBED_HOST} 127.0.0.1 , MAP * ~NOTFOUND , "
     "EXCLUDE localhost , EXCLUDE 127.0.0.1"
 ]
+
+
+async def no_sleep(seconds: float) -> None:
+    """Pacing and spacing return at once in tests (no real waits)."""
+    del seconds
 
 
 def browser_settings() -> BrowserSettings:
@@ -308,11 +313,17 @@ async def world(
     driver = FakeDriver()
     holder: dict[str, MailConnector] = {}
     engine = build_engine(
-        EngineSettings(data_dir=tmp_path / "data", browser=browser_settings()),
+        EngineSettings(
+            data_dir=tmp_path / "data",
+            browser=browser_settings(),
+            # Discovery, the collector and the inbox read the testbed's LinkedIn-like site.
+            linkedin_base_url=testbed.url("/linkedin"),
+        ),
         configs=configs,
         driver=driver,
         secrets=gmail.secrets(MEMBER),
         mail=lambda member_id: holder.get(member_id),
+        sleeper=no_sleep,
     )
     connector = ImapSmtpConnector(
         MEMBER,

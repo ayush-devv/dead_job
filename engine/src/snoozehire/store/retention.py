@@ -1,7 +1,8 @@
 """The retention limit for other people's personal data (PV3, TM2, ADR-0009).
 
-Recruiter contacts, outreach messages, inbox events (emails and LinkedIn messages) and
-their action items are deleted once they are older than the member's
+Recruiter contacts, outreach messages, inbox events (emails and LinkedIn messages),
+their action items, logged LinkedIn posts (authors, text, addresses) and notification
+records (they can name a recruiter) are deleted once they are older than the member's
 ``privacy.third_party_retention_days``. One member is pruned at a time, inside the
 member's write lock.
 
@@ -29,8 +30,10 @@ from .db import Database, lock_member, rowcount
 from .models import (
     ActionItemRow,
     AuthorizationRow,
+    CollectorPostRow,
     ContactRow,
     InboxEventRow,
+    NotificationRow,
     OutreachMessageRow,
 )
 
@@ -48,6 +51,8 @@ class PruneReport:
     outreach_messages: int = 0
     contacts: int = 0
     scrubbed_authorizations: int = 0
+    collector_posts: int = 0
+    notifications: int = 0
 
     @property
     def total(self) -> int:
@@ -58,6 +63,8 @@ class PruneReport:
             + self.outreach_messages
             + self.contacts
             + self.scrubbed_authorizations
+            + self.collector_posts
+            + self.notifications
         )
 
 
@@ -130,6 +137,16 @@ async def prune_third_party_data(
             .scalars()
             .all()
         )
+        posts = await session.execute(
+            delete(CollectorPostRow)
+            .where(CollectorPostRow.member_id == member_id, CollectorPostRow.last_seen_at < cutoff)
+            .execution_options(synchronize_session=False)
+        )
+        notifications = await session.execute(
+            delete(NotificationRow)
+            .where(NotificationRow.member_id == member_id, NotificationRow.at < cutoff)
+            .execution_options(synchronize_session=False)
+        )
         scrubbed = 0
         for grant in grants:
             if grant.request.get("recipient"):
@@ -143,6 +160,8 @@ async def prune_third_party_data(
         outreach_messages=rowcount(messages),
         contacts=rowcount(contacts),
         scrubbed_authorizations=scrubbed,
+        collector_posts=rowcount(posts),
+        notifications=rowcount(notifications),
     )
     if audit is not None and report.total:
         counts = {k: v for k, v in asdict(report).items() if isinstance(v, int)}

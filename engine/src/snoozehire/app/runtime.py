@@ -18,9 +18,10 @@ H1, H3, H7, H10, PV3, TM7).
    unfinished job workflows. Every MCP tool call also re-reads the switch.
 
 ``snoozehire console serve`` runs it for the lifetime of the console process (laptop
-and team server, ADR-0011). The apply tick is built into the spine; other modules plug
-in as :class:`ModuleRunner` objects: the engine's outreach ticks by default
-(:meth:`~snoozehire.app.outreach.EngineOutreach.runners`), plus any ``runners`` given.
+and team server, ADR-0011). The apply tick is built into the spine; every other
+schedule runs the engine's own :class:`ModuleRunner` by default
+(:meth:`~snoozehire.app.modules.EngineModules.runners`: discovery, collector, mail
+monitor, LinkedIn inbox, follow-ups); ``runners`` replaces any of them.
 """
 
 from __future__ import annotations
@@ -78,9 +79,9 @@ class EngineRuntime:
             engine.services,
             database_url=dbos_database_url or sync_url(engine.db.url),
             limits=limits,
-            # Outreach plugs in by default: first emails and follow-ups on the
-            # ``follow_ups`` schedule, replies on ``mail_monitor`` (O1-O7, BF23).
-            runners={**engine.outreach.runners(), **(runners or {})},
+            # H1: every schedule has its module's runner (discovery, collector, mail
+            # monitor, LinkedIn inbox, follow-ups); ``runners`` overrides any of them.
+            runners={**engine.modules.runners(), **(runners or {})},
             tokens=engine.tokens,
             polling_interval_s=polling_interval_s,
             extra_config=dict(extra_config or {}),

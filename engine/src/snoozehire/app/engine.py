@@ -12,7 +12,10 @@ into the spine (BUILD_BRIEF section 5, ADR-0001, ADR-0003, ADR-0005, ADR-0009).
   with the tier-2 model run as the fallback;
 * mail: each member's IMAP/SMTP connector for OTP codes and links;
 * spine: the job workflow, the MCP tool registry (every :class:`ToolName` has a
-  handler), job tokens and the tool access the Claude Code driver uses.
+  handler), job tokens and the tool access the Claude Code driver uses;
+* the scheduled modules (:class:`~snoozehire.app.modules.EngineModules`): discovery,
+  the post collector, the mail monitor, the LinkedIn inbox and outreach, one runner per
+  schedule for the runtime (H1).
 
 Everything is constructed synchronously and nothing touches the network until a job
 runs, so the console and the CLI can build an engine cheaply. The database schema is
@@ -37,6 +40,7 @@ from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.settings import BrowserSettings
 from snoozehire.browser.tools import register_browser_tools
+from snoozehire.collector.sql_store import SqlPostStore
 from snoozehire.config.paths import DATABASE_FILE, member_dir, sent_log_path
 from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.adapters import ApplyAdapter
@@ -46,7 +50,9 @@ from snoozehire.contracts.driver import BrainDriver, ProcessRunner
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.policy import KillSwitchState
 from snoozehire.contracts.tools import ToolName
+from snoozehire.discovery.sources.jobspy_boards import JobSpyScraper
 from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
+from snoozehire.inbox.sql_store import SqlInboxStore
 from snoozehire.mail.connector import ImapSmtpConnector
 from snoozehire.mail.gates import PolicyOtpGate
 from snoozehire.mail.sent_log import JsonlSentLog
@@ -83,6 +89,8 @@ from snoozehire.tailoring import (
 )
 
 from .answers import AnswerProviders
+from .linkedin import linkedin_hosts
+from .modules import EngineModules, LinkedInPagesFactory
 from .outreach import EngineOutreach, MemberSendEmail
 from .sessions import BrowserSessionFactory, RunSessionProvider, SessionServices
 from .workers import WorkerBrowsers, WorkerDriver
@@ -134,6 +142,11 @@ class EngineSettings(BaseModel):
         default=None,
         description="Where tier-2 apply runs find the portal playbooks; None: the "
         "bundled or checked-out skills folder (snoozehire.server.skills.skills_root).",
+    )
+    linkedin_base_url: str = Field(
+        default="https://www.linkedin.com",
+        description="Where discovery, the collector and the inbox read LinkedIn pages "
+        "(the testbed's LinkedIn-like site in tests). Real hosts need browser.live.",
     )
 
     @classmethod
@@ -208,8 +221,10 @@ class Engine:
     send_email: MemberSendEmail
     """The ``send_email`` tool handler, on the same senders as :attr:`outreach`."""
     outreach: EngineOutreach
-    """First emails, follow-ups and reply handling; its ticks are the runtime's
-    ``follow_ups`` and ``mail_monitor`` runners (O1-O7, BF23)."""
+    """First emails, follow-ups and reply handling (O1-O7, BF23)."""
+    modules: EngineModules
+    """Every scheduled module's runner except apply: discovery, collector, mail monitor
+    (outreach replies, job mail, ghosted), LinkedIn inbox and follow-ups (H1)."""
 
     async def start(self) -> str:
         """Start the MCP tool server tier-2 runs connect to; returns its URL."""
@@ -304,6 +319,8 @@ def build_engine(
     clock: Callable[[], datetime] = utc_now,
     process_runner: ProcessRunner | None = None,
     sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    linkedin_pages: LinkedInPagesFactory | None = None,
+    jobspy_scraper: JobSpyScraper | None = None,
 ) -> Engine:
     """Wire every module (see the module docstring).
 
@@ -312,8 +329,10 @@ def build_engine(
     pass a fake ``process_runner`` in place of the local ``claude`` subprocess. ``mail``
     defaults to connectors built from each member's config and vault. ``db`` shares a
     database the caller already opened (for example the one the vault uses).
-    ``sleeper`` waits between outreach sends and verifier checks (O4 spacing); tests
-    pass one that returns at once.
+    ``sleeper`` waits between outreach sends and verifier checks (O4 spacing) and
+    paces LinkedIn and board reads; tests pass one that returns at once.
+    ``linkedin_pages`` replaces the member's own browser as the LinkedIn page reader and
+    ``jobspy_scraper`` the JobSpy library (tests: fixtures, no network).
     """
     data_dir = settings.data_dir
     members_root = settings.members_root
@@ -403,6 +422,27 @@ def build_engine(
     )
     send_email = MemberSendEmail(outreach, fact_banks=fact_banks, profiles=profiles)
     registry.register(ToolName.SEND_EMAIL, send_email)
+    modules = EngineModules(
+        db=db,
+        policy=policy,
+        store=store,
+        configs=configs,
+        mail=mail_for,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        driver=driver,
+        outreach=outreach,
+        sessions=sessions,
+        posts=SqlPostStore(db),
+        inbox=SqlInboxStore(db),
+        linkedin_base_url=settings.linkedin_base_url,
+        linkedin_hosts=linkedin_hosts(settings.linkedin_base_url, settings.browser.linkedin_hosts),
+        notifier=notifier,
+        clock=clock,
+        sleeper=sleeper,
+        linkedin_pages=linkedin_pages,
+        jobspy_scraper=jobspy_scraper,
+    )
 
     agent = AgentApplyExecutor(
         access,
@@ -470,6 +510,7 @@ def build_engine(
         mail=mail_for,
         send_email=send_email,
         outreach=outreach,
+        modules=modules,
     )
 
     async def on_kill(state: KillSwitchState) -> None:

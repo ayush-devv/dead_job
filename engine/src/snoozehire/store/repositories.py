@@ -638,6 +638,19 @@ class InboxRepository(_Scoped):
                 InboxEvent.model_validate(r.data) for r in (await session.execute(stmt)).scalars()
             ]
 
+    async def has(self, external_id: str) -> bool:
+        """True when an event with ``external_id`` is stored, on any channel (E3 dedup)."""
+        stmt = (
+            select(InboxEventRow.id)
+            .where(
+                InboxEventRow.member_id == self.member_id,
+                InboxEventRow.external_id == external_id,
+            )
+            .limit(1)
+        )
+        async with self._db.session() as session:
+            return (await session.execute(stmt)).first() is not None
+
     async def open_action_items(self) -> list[tuple[int, ActionItem]]:
         """Open action items with their IDs, earliest deadline first (E5)."""
         stmt = (

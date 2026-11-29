@@ -198,6 +198,11 @@ class Ticker:
             raise ValueError(msg)
         self._runners[module] = runner
 
+    def modules(self) -> frozenset[ScheduledModule]:
+        """Every module a tick can run: ``apply`` (the spine's own) plus each module with
+        a registered runner; any other tick is reported as ``skipped``."""
+        return frozenset({ScheduledModule.APPLY, *self._runners})
+
     async def check(self, member_id: MemberId, module: ScheduledModule) -> ModuleTickReport | None:
         """The report of a tick that must not run (kill switch, pause, run window), or
         None when it may run (H7, H10)."""

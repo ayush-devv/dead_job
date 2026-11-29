@@ -51,18 +51,21 @@ __all__ = [
     "Base",
     "BudgetCounterRow",
     "BudgetLedgerRow",
+    "CollectorPostRow",
     "ContactRow",
     "EvidenceRow",
     "FactBankItemRow",
     "FactBankVersionRow",
     "IdempotencyKeyRow",
     "InboxEventRow",
+    "InboxThreadRow",
     "KillSwitchRow",
     "LifecycleEventRow",
     "MemberKeyRow",
     "MemberLockRow",
     "MemberRow",
     "MemberSettingsRow",
+    "NotificationRow",
     "OpportunityRow",
     "OpportunitySourceRow",
     "OutreachMessageRow",
@@ -476,6 +479,57 @@ class ActionItemRow(Base):
     done: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     data: Mapped[dict[str, Any]] = _json()
     created_at: Mapped[datetime] = _now()
+
+
+class InboxThreadRow(Base):
+    """What the LinkedIn inbox reader last saw in one thread (dedup by thread, E4)."""
+
+    __tablename__ = "inbox_threads"
+    __table_args__ = (UniqueConstraint("member_id", "thread_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    member_id: Mapped[str] = _member()
+    thread_id: Mapped[str] = mapped_column(String(_NAME), nullable=False)
+    digest: Mapped[str] = mapped_column(String(_KEY), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    data: Mapped[dict[str, Any]] = _json()
+
+
+# --------------------------------------------------------------------------- collector (D4)
+
+
+class CollectorPostRow(Base):
+    """One LinkedIn post the collector saw, with its routing decision (D4); the whole
+    post record (author, text, assessment, decision) is in ``data``."""
+
+    __tablename__ = "collector_posts"
+    __table_args__ = (UniqueConstraint("member_id", "post_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    member_id: Mapped[str] = _member()
+    post_id: Mapped[str] = mapped_column(String(_KEY), nullable=False)
+    opportunity_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    data: Mapped[dict[str, Any]] = _json()
+
+
+# --------------------------------------------------------------------------- notifications (E6)
+
+
+class NotificationRow(Base):
+    """One notification on one channel with its delivery outcome (E6, ADR-0008); the
+    console's Needs attention alerts and the per-channel dedupe read these rows."""
+
+    __tablename__ = "notification_log"  # "notifications" is DBOS's own table
+
+    id: Mapped[str] = mapped_column(String(_ID), primary_key=True)
+    member_id: Mapped[str] = _member()
+    channel: Mapped[str] = mapped_column(String(64), nullable=False)
+    delivered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    dismissed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    dedupe_key: Mapped[str | None] = mapped_column(String(_KEY), nullable=True)
+    at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    data: Mapped[dict[str, Any]] = _json()
 
 
 # --------------------------------------------------------------------------- policy (S1, S6, T7, H7)
