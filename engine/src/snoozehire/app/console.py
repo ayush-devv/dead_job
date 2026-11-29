@@ -10,7 +10,11 @@ console's ports on the real engine: the SQL store, policy, audit log and vault, 
   the console's process (laptop mode), with the kill switch, pauses, caps and run
   windows checked again by the workflow and the policy layer;
 * :class:`EngineResumeImporter`: resume upload -> fact bank (ON1, ON2);
-* :class:`EngineHealthProbe`: store, mailbox and Claude token checks (ON7).
+* :class:`EngineHealthProbe`: store, mailbox and Claude token checks (ON7);
+* the notification dispatcher (E6, H7): the console log plus the ``email`` channel to
+  the member's own address (:func:`email_channel`). The engine's own alerts (pauses,
+  the kill switch, parked jobs) reach it through :class:`DispatchRelay`, so a member
+  with only email learns about an auto-pause.
 
 The schema must exist (``snoozehire store migrate``); nothing here migrates.
 """
@@ -45,12 +49,21 @@ from snoozehire.contracts.config import (
     ServerConfig,
     SnoozeHireConfig,
 )
-from snoozehire.contracts.connectors import ConnectorHealth, SecretStore, is_reserved_member_id
+from snoozehire.contracts.connectors import (
+    ConnectorHealth,
+    MailConnector,
+    Notification,
+    NotifyResult,
+    SecretStore,
+    is_reserved_member_id,
+)
+from snoozehire.contracts.errors import ConfigError
 from snoozehire.contracts.jobs import LifecycleState
 from snoozehire.contracts.policy import ModuleName
 from snoozehire.contracts.resume import ImportFormat, Profile
 from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
+from snoozehire.notify.email_digest import EmailNotifier, InMemoryDigestQueue
 from snoozehire.notify.log import InMemoryNotificationLog
 from snoozehire.profile import import_resume
 from snoozehire.server.keepawake import KeepAwakeController
@@ -63,6 +76,7 @@ from .runtime import EngineRuntime
 
 __all__ = [
     "ConsoleEngine",
+    "DispatchRelay",
     "EngineHealthProbe",
     "EngineResumeImporter",
     "EngineRunController",
@@ -70,6 +84,7 @@ __all__ = [
     "FileMemberDirectory",
     "build_console",
     "build_console_deps",
+    "email_channel",
     "install",
     "open_database",
     "server_members",
@@ -151,6 +166,45 @@ class FileMemberDirectory:
             members[member.id] = member
             self._write(members)
         return member
+
+
+class DispatchRelay:
+    """The engine's :class:`Notifier` (policy pauses, the kill switch, parked jobs),
+    forwarding to the console's dispatcher once it exists: the dispatcher needs the
+    engine's kill switch, so it is built after the engine (E6, H7)."""
+
+    def __init__(self) -> None:
+        self.target: NotificationDispatcher | None = None
+
+    @property
+    def name(self) -> str:
+        """Channel name."""
+        return "dispatcher"
+
+    async def notify(self, notification: Notification) -> NotifyResult:
+        """Fan ``notification`` out to the console and every channel; returns the console
+        result (the other results are audited by the dispatcher)."""
+        if self.target is None:
+            return NotifyResult(channel=self.name, delivered=False, detail="not_wired")
+        results = await self.target.notify(notification)
+        return results[0]
+
+
+def email_channel(engine: Engine, configs: FileConfigStore) -> EmailNotifier:
+    """The ``email`` channel on the engine's policy service and each member's own mail
+    connector (ADR-0006, ADR-0008): safety alerts, offers, interviews and assessments to
+    the member's own address."""
+
+    async def mail_for(member_id: MemberId) -> MailConnector:
+        connector = engine.mail(member_id)
+        if connector is None:
+            msg = "mail is not set up for this member"
+            raise ConfigError(msg)
+        return connector
+
+    return EmailNotifier(
+        configs=configs, mail_for=mail_for, policy=engine.policy, queue=InMemoryDigestQueue()
+    )
 
 
 class FileConfigStore:
@@ -349,7 +403,9 @@ def build_console(
     engine_settings = EngineSettings.from_env(data_dir, mode=mode)
     db = open_database(engine_settings)
     vault = secrets or open_secret_store(mode, db=db, kek_file=kek_path(data_dir))
-    engine = build_engine(engine_settings, configs=provider, secrets=vault, db=db)
+    relay = DispatchRelay()
+    engine = build_engine(engine_settings, configs=provider, secrets=vault, db=db, notifier=relay)
+    configs = FileConfigStore(provider)
     seed = (
         MemberInfo(
             id=settings.laptop_member_id,
@@ -381,20 +437,28 @@ def build_console(
         finally:
             await runtime.stop()
 
+    # E6, H7: the console log first, then email to the member's own address; the
+    # engine's pauses and kill switch reach the same dispatcher through the relay.
+    dispatcher = NotificationDispatcher(
+        log=log,
+        kill_switch=engine.policy.kill_switch,
+        audit=engine.audit,
+        channels=[email_channel(engine, configs)],
+    )
+    relay.target = dispatcher
     deps = ConsoleDeps(
         store=engine.store,
         policy=engine.policy,
         audit=engine.audit,
         secrets=vault,
         members=members,
-        configs=FileConfigStore(provider),
+        configs=configs,
         runner=EngineRunController(engine, runtime),
         resumes=EngineResumeImporter(engine),
         health=EngineHealthProbe(engine),
         notifications=log,
-        dispatcher=NotificationDispatcher(
-            log=log, kill_switch=engine.policy.kill_switch, audit=engine.audit
-        ),
+        dispatcher=dispatcher,
+        policy_notifies=True,
         lifespan=lifespan,
     )
     return ConsoleEngine(deps=deps, engine=engine, runtime=runtime)

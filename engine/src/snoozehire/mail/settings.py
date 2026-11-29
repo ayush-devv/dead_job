@@ -17,6 +17,8 @@ from pydantic import EmailStr, Field, model_validator
 from snoozehire.contracts._base import ContractModel
 from snoozehire.contracts.config import MailConfig
 
+from .authn import DEFAULT_AUTHSERV_IDS
+
 __all__ = [
     "DEFAULT_SENT_FOLDER",
     "MailServerSettings",
@@ -87,6 +89,14 @@ class MailServerSettings(ContractModel):
     )
     sent_folder: str = Field(default=DEFAULT_SENT_FOLDER, min_length=1)
     timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    otp_authserv_ids: tuple[str, ...] = Field(
+        default=DEFAULT_AUTHSERV_IDS,
+        min_length=1,
+        description=(
+            "Authserv-ids whose topmost Authentication-Results header is trusted for OTP "
+            "mail (B4): the receiving server's own (Gmail: mx.google.com)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _plain_only_on_loopback(self) -> Self:

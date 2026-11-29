@@ -45,6 +45,7 @@ __all__ = [
     "PolicyDecision",
     "PolicyRefusal",
     "PolicyService",
+    "SelfNotice",
     "SideEffectKind",
     "SideEffectOutcome",
     "SideEffectRequest",
@@ -261,6 +262,16 @@ class BudgetCharge(ContractModel):
     )
 
 
+class SelfNotice(StrEnum):
+    """A ``send_email`` that only notifies the member at their own address (E6, H7)."""
+
+    ROUTINE = "routine"
+    """An ordinary notification (offer, digest...): the kill switch and pauses apply."""
+    SAFETY = "safety"
+    """A safety alert (kill switch, pause, invalid token). It must reach the member while
+    everything else is stopped, so the kill switch and pauses do not hold it (H7)."""
+
+
 class SideEffectRequest(ContractModel):
     """A request to perform one side effect (R1, H2, H6, S1, S6)."""
 
@@ -281,6 +292,16 @@ class SideEffectRequest(ContractModel):
             "allowlist checks (O6, ADR-0006) need not parse the idempotency key."
         ),
     )
+    self_notice: SelfNotice | None = Field(
+        default=None,
+        description=(
+            "Set for a notification mailed to the member's own address (E6, H7). The "
+            "policy grants it only when ``recipient`` is the member's configured "
+            "``mail.address``. It is not an outreach email: no ``emails_per_day`` charge "
+            "(S6) and no ``outreach_send`` switch. The key is still reserved and the "
+            "request audited. ``safety`` alerts also pass the kill switch and pauses."
+        ),
+    )
 
     @model_validator(mode="after")
     def _keyed(self) -> Self:
@@ -294,6 +315,14 @@ class SideEffectRequest(ContractModel):
             if self.idempotency_key.member_id != self.member_id:
                 msg = "idempotency_key.member_id must match the request member (TM2)"
                 raise ValueError(msg)
+        if self.self_notice is not None and (
+            self.kind is not SideEffectKind.SEND_EMAIL
+            or not self.recipient
+            or self.charges
+            or self.autonomy is not None
+        ):
+            msg = "a self_notice is a send_email with a recipient, no charges and no autonomy"
+            raise ValueError(msg)
         return self
 
 

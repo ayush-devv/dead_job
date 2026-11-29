@@ -50,6 +50,7 @@ from snoozehire.contracts.policy import (
     PauseReason,
     PolicyDecision,
     PolicyRefusal,
+    SelfNotice,
     SideEffectOutcome,
     SideEffectRequest,
 )
@@ -315,7 +316,10 @@ class InMemoryPolicy:
             self.used[key] = self.used.get(key, 0.0) + sign * charge.amount
 
     async def _evaluate(self, request: SideEffectRequest) -> None:
-        await self._guard(request.member_id, request.module)
+        # Like SqlPolicyService: a safety self-notice passes the kill switch and pauses
+        # (H7); the own-address check needs the config, so only the real service has it.
+        if request.self_notice is not SelfNotice.SAFETY:
+            await self._guard(request.member_id, request.module)
         if request.dry_run:
             raise PolicyRefused(PolicyRefusal.DRY_RUN, "dry run: side effects are simulated")
         if request.autonomy is not None and not self.autonomy.allows(request.autonomy):

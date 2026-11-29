@@ -21,8 +21,10 @@ from snoozehire.config.paths import DATABASE_FILE, member_dir
 from snoozehire.console.app import create_app
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts.config import RunMode
+from snoozehire.contracts.connectors import NotificationKind
 from snoozehire.contracts.driver import FakeDriver
 from snoozehire.contracts.jobs import LifecycleState
+from snoozehire.contracts.policy import PauseReason
 from snoozehire.contracts.tools import ToolName
 from snoozehire.spine.apply import AgentApplyExecutor
 from snoozehire.store.db import Database
@@ -142,6 +144,26 @@ async def test_console_runs_on_the_real_store_and_policy(tmp_path: Path) -> None
 
         # The console's kill switch is the policy layer's (H7), persisted in SQL.
         assert await deps.policy.kill_switch.is_engaged(MEMBER)
+        # E6/H7: the policy's own alert reaches the console log once (no second one from
+        # the controls) and is offered to the email channel.
+        assert deps.dispatcher is not None
+        assert deps.dispatcher.channel_names == ("email",)
+        kills = [
+            r
+            for r in await deps.notifications.recent(MEMBER)
+            if r.notification.kind is NotificationKind.KILL_SWITCH
+        ]
+        assert sorted(r.channel for r in kills) == ["console", "email"]
+        email = next(r for r in kills if r.channel == "email")
+        assert email.detail == "mail_not_configured"  # no Gmail set up in this test
+        # An engine auto-pause (S7 LinkedIn warning) is notified through the same relay.
+        await console.engine.policy.pause(MEMBER, None, PauseReason.LINKEDIN_WARNING, "e2e")
+        pauses = [
+            r.channel
+            for r in await deps.notifications.recent(MEMBER)
+            if r.notification.kind is NotificationKind.PAUSED
+        ]
+        assert sorted(pauses) == ["console", "email"]
         members = await deps.members.list_members()
         assert [m.id for m in members] == [MEMBER]
         health = await deps.health.check(MEMBER)

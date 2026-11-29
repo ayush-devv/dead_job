@@ -42,3 +42,10 @@ The requirements involved: Gmail only (Q7), B4/BF4 (OTP), E3 (email monitor), O4
   - **Merged posts:** a post that merges into an opportunity found through another source never parks or skips that opportunity.
   - **Classification:** posts use rules plus a tool-less cheap step, replies are rules first, and LinkedIn DMs use rules only.
 - **Outreach send failures.** A connector FAILED status is retried once with the same Message-ID, then completed NOT_PERFORMED and never resent automatically. An exception is completed UNCERTAIN and never retried blindly.
+- **Uncertain sends (fixer round 1, R1).**
+  - The connector returns `duplicate` only for a Message-ID its sent log has as `sent`. A `pending` entry (an earlier attempt lost its answer after DATA) returns `failed` with the `uncertain:` prefix and no SMTP traffic.
+  - Outreach classifies every result with `send_outcome()`. Only a provable failure is retried, and an uncertain result is never recorded as sent, never gets a follow-up and never moves the lifecycle.
+- **OTP sender authentication (fixer round 1, B4).**
+  - The apply-host scope is the registrable domain from the Public Suffix List (`publicsuffixlist`, bundled). For example, `careers.acme.co.in` scopes to `acme.co.in`, never `co.in`.
+  - Shared platforms (`SHARED_HOST_DOMAINS`, for example `docs.google.com`) keep the exact host.
+  - A message supplies an OTP only when the topmost `Authentication-Results` header shows a DMARC pass for the From domain, or an aligned DKIM pass. That header must come from a trusted authserv-id (`MailServerSettings.otp_authserv_ids`, default `mx.google.com`).

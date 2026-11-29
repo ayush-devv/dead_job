@@ -4,14 +4,19 @@
 The app password grants the whole mailbox, so the connector enforces the scoping itself:
 
 * **OTP** (:meth:`fetch_otp`): only the request's sender domains (exact or subdomain),
-  only mail received in the window after the request, at most ``max_reads`` reads, each
+  only senders whose From domain the receiving server authenticated (DMARC or aligned
+  DKIM in the topmost trusted ``Authentication-Results``, :mod:`.authn`), only mail
+  received in the window after the request, at most ``max_reads`` reads, each
   authorised by the :class:`~snoozehire.mail.gates.OtpReadGate` first. The code is
   returned as a :class:`SecretStr` for the engine to type; it is never logged.
 * **Monitor** (:meth:`fetch_job_mail`): ``EXAMINE`` plus ``BODY.PEEK``, so nothing is
   ever marked read (M4).
 * **Send** (:meth:`send`): deterministic Message-ID required, sent-log check before the
-  SMTP transaction, ``pending`` written first (R1). Caps, allowlist and suppression are
-  the caller's policy check (outreach ``send_email``), as the contract says.
+  SMTP transaction, ``pending`` written first (R1). A Message-ID already ``sent`` is a
+  ``duplicate``; one still ``pending`` (an earlier attempt may or may not have gone out)
+  is an *uncertain* ``failed`` result and is never resent. Caps, allowlist and
+  suppression are the caller's policy check (outreach ``send_email``), as the contract
+  says.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ from snoozehire.contracts.errors import MemberScopeViolation, SnoozeHireError
 from snoozehire.contracts.policy import SideEffectOutcome
 from snoozehire.contracts.tools import OtpKind, SendStatus
 
+from .authn import from_domain_authenticated
 from .gates import OtpReadGate
 from .imap import FetchedMessage, ImapSession, MailTransportError, any_of, imap_date, quote
 from .otp import DEFAULT_READ_SCHEDULE, OtpReadSchedule, extract_code, extract_link
@@ -200,8 +206,14 @@ class ImapSmtpConnector:
             sender = address_domain(message.from_address)
             if not any(domain_matches(sender, d) for d in domains):
                 continue  # IMAP FROM is a substring match: re-check exactly
-            if earliest <= received <= deadline:
-                candidates.append((received, message))
+            if not (earliest <= received <= deadline):
+                continue
+            if not from_domain_authenticated(item.raw, sender, self._settings.otp_authserv_ids):
+                # The From header is the sender's claim; without the server's DMARC or
+                # aligned-DKIM pass it may be spoofed, so it never supplies an OTP (B4).
+                logger.info("otp candidate skipped: the sender domain is not authenticated")
+                continue
+            candidates.append((received, message))
         for _, message in sorted(candidates, key=lambda c: c[0], reverse=True):
             value = (
                 extract_code(message)
@@ -243,8 +255,10 @@ class ImapSmtpConnector:
     # ------------------------------------------------------------------ send (O4, R1)
 
     async def send(self, message: OutgoingEmail) -> SendResult:
-        """Send once. A Message-ID already ``sent`` or ``pending`` in the sent log returns
-        ``duplicate`` without any SMTP traffic (R1)."""
+        """Send once, never twice (R1). Without any SMTP traffic, a Message-ID already
+        ``sent`` in the sent log returns ``duplicate``, and one still ``pending`` (an
+        earlier attempt lost its answer, so the mail may or may not have gone out)
+        returns an uncertain ``failed`` result (:data:`UNCERTAIN_PREFIX`)."""
         self._check_member(message.member_id)
         expected = deterministic_message_id(
             message.idempotency_key, self._settings.message_id_domain
@@ -256,14 +270,17 @@ class ImapSmtpConnector:
                 detail="message_id must be deterministic_message_id(idempotency_key, domain)",
             )
         existing = await self._sent_log.get(self._member_id, message.message_id)
-        if existing is not None and existing.state is not SentState.FAILED:
-            detail = (
-                "already sent"
-                if existing.state is SentState.SENT
-                else "a previous attempt may have sent it; not resending"
-            )
+        if existing is not None and existing.state is SentState.SENT:
             return SendResult(
-                status=SendStatus.DUPLICATE, message_id=message.message_id, detail=detail
+                status=SendStatus.DUPLICATE, message_id=message.message_id, detail="already sent"
+            )
+        if existing is not None and existing.state is SentState.PENDING:
+            # Not a duplicate: nobody knows whether it went out, so the caller must keep
+            # the key consumed and have it checked, never record it as delivered.
+            return SendResult(
+                status=SendStatus.FAILED,
+                message_id=message.message_id,
+                detail=f"{UNCERTAIN_PREFIX} a previous attempt may have sent it; not resending",
             )
         try:
             email = build_email(

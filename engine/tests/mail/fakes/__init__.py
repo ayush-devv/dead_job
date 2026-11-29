@@ -8,7 +8,11 @@ end-to-end tests and the testbed portal:
   SMTP to the member's address lands in the IMAP ``INBOX`` (no login needed, like an
   MX, so the testbed portal can send its OTP mail to ``smtp.host:smtp.port``); mail the
   member sends (logged in) is copied to ``[Gmail]/Sent Mail``. Relaying to anyone else
-  needs the login.
+  needs the login. Like Gmail, every message arriving in the ``INBOX`` gets an
+  ``Authentication-Results: mx.google.com; ...`` header prepended at the top; it reports
+  a DKIM and DMARC pass for the From domain unless that domain is in
+  :attr:`FakeGmail.spoofed_domains` (the fake has no keys to verify, so tests say which
+  senders are forged).
 * :func:`make_email`: build a synthetic RFC 5322 message.
 * :class:`MemorySecretStore`: a :class:`~snoozehire.contracts.connectors.SecretStore` in
   a dict.
@@ -18,8 +22,9 @@ end-to-end tests and the testbed portal:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from email import message_from_bytes, policy
 from email.message import EmailMessage
-from email.utils import format_datetime, make_msgid
+from email.utils import format_datetime, make_msgid, parseaddr
 from types import TracebackType
 from typing import Self
 
@@ -41,6 +46,7 @@ __all__ = [
     "MemorySecretStore",
     "ReceivedMail",
     "StoredMessage",
+    "authentication_stamp",
     "fake_settings",
     "make_email",
 ]
@@ -104,12 +110,32 @@ class MemorySecretStore:
         return ref.uri in self.values
 
 
+def _from_domain(raw: bytes) -> str:
+    sender = message_from_bytes(raw, policy=policy.compat32).get("From")
+    _, address = parseaddr(str(sender or ""))
+    return address.rpartition("@")[2].strip().lower()
+
+
+def authentication_stamp(domain: str, *, passed: bool = True, linesep: str = "\r\n") -> bytes:
+    """A folded, Gmail-style ``Authentication-Results`` header for mail from ``domain``."""
+    verdict = "pass" if passed else "fail"
+    lines = [
+        "Authentication-Results: mx.google.com;",
+        f"       dkim={verdict} header.i=@{domain} header.s=fake header.b=AbCdEf01;",
+        f"       spf={verdict} (google.com: domain of bounce@{domain}) smtp.mailfrom={domain};",
+        f"       dmarc={verdict} (p=REJECT sp=REJECT dis=NONE) header.from={domain}",
+    ]
+    return (linesep.join(lines) + linesep).encode()
+
+
 class FakeGmail:
     """A fake Gmail account: IMAP + SMTP sharing one mailbox."""
 
     def __init__(self, *, address: str = ASHA_EMAIL, password: str = FAKE_APP_PASSWORD) -> None:
         self.address = address.lower()
         self.password = password
+        self.spoofed_domains: set[str] = set()
+        """From domains whose inbound mail is stamped as failing DKIM and DMARC."""
         self.imap = FakeImapServer(username=address, password=password)
         self.smtp = FakeSmtpServer(
             username=address,
@@ -118,17 +144,32 @@ class FakeGmail:
             on_message=self._route,
         )
 
+    def stamp(self, raw: bytes) -> bytes:
+        """``raw`` with this server's ``Authentication-Results`` header on top (Gmail
+        prepends its own, so anything a sender wrote below it is not trusted)."""
+        domain = _from_domain(raw)
+        passed = bool(domain) and domain not in self.spoofed_domains
+        linesep = "\r\n" if b"\r\n" in raw else "\n"
+        stamp = authentication_stamp(domain or "unknown.invalid", passed=passed, linesep=linesep)
+        return stamp + raw
+
     def _route(self, mail: ReceivedMail) -> None:
         if mail.authenticated_as is not None and mail.authenticated_as.lower() == self.address:
             self.imap.add(mail.data, folder="[Gmail]/Sent Mail")
         if self.address in mail.rcpt_to:
-            self.imap.add(mail.data, folder="INBOX")
+            self.imap.add(self.stamp(mail.data), folder="INBOX")
 
     def deliver(
-        self, message: EmailMessage, *, received_at: datetime | None = None
+        self,
+        message: EmailMessage | bytes,
+        *,
+        received_at: datetime | None = None,
+        stamp: bool = True,
     ) -> StoredMessage:
-        """Put a message straight into the INBOX (as if it arrived from outside)."""
-        return self.imap.add(message, internal_date=received_at)
+        """Put a message straight into the INBOX (as if it arrived from outside), stamped
+        like Gmail does unless ``stamp`` is False."""
+        raw = message.as_bytes() if isinstance(message, EmailMessage) else message
+        return self.imap.add(self.stamp(raw) if stamp else raw, internal_date=received_at)
 
     def secrets(
         self, member_id: str = "asha", name: str = "mail/app_password"

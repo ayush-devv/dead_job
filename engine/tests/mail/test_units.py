@@ -241,6 +241,10 @@ def test_otp_sender_domains() -> None:
     assert otp_sender_domains(PortalKind.TESTBED, "127.0.0.1:8000") == ["acme-careers.test"]
     assert otp_sender_domains(PortalKind.UNKNOWN, "127.0.0.1:8000") == []
     assert "myworkday.com" in otp_sender_domains(PortalKind.WORKDAY, "acme.wd5.myworkday.com")
+    # Public-suffix aware: never a bare co.in / co.uk scope (B4).
+    assert otp_sender_domains(PortalKind.UNKNOWN, "careers.acme.co.in") == ["acme.co.in"]
+    assert otp_sender_domains(PortalKind.UNKNOWN, "jobs.acme.co.uk:443") == ["acme.co.uk"]
+    assert otp_sender_domains(PortalKind.UNKNOWN, "co.in") == []
 
 
 def test_read_schedule_validation() -> None:

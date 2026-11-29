@@ -16,7 +16,10 @@ tool handler, so every send passes the same checks, in this order:
 6. **Policy** (rule 3): kill switch, pauses (incl. the bounce auto-pause, S6),
    autonomy, dry run, the daily email cap and the contacts-per-company cap, and the
    idempotency key reservation, all inside :meth:`PolicyService.authorize`.
-7. **Delivery**: one retry with the same Message-ID on a failure, then
+7. **Delivery**: every connector result is classified with
+   :func:`~snoozehire.mail.connector.send_outcome`. Only a provable failure (``failed``,
+   not ``uncertain:``) is retried, once, with the same Message-ID. An uncertain result
+   or a connector exception is never retried and never recorded as sent (R1). Then
    :meth:`PolicyService.complete` with ``done`` / ``not_performed`` / ``uncertain``.
 """
 
@@ -71,6 +74,7 @@ from snoozehire.contracts.policy import (
     SideEffectRequest,
 )
 from snoozehire.contracts.tools import SendEmailOutput, SendStatus
+from snoozehire.mail.connector import send_outcome
 
 from .models import Contact, MessageStatus, OutreachMessage
 from .settings import OutreachSettings
@@ -382,8 +386,8 @@ class OutreachSender:
                 in_reply_to=message.in_reply_to,
                 attachments=list(message.attachments),
             )
-            result, uncertain, error = await self._attempt(outgoing)
-            status, outcome, message = self._settle(message, result, uncertain, error)
+            result, error = await self._attempt(outgoing)
+            status, outcome, message = self._settle(message, result, error)
             await self._store.save_message(message)
         finally:
             await self._policy.complete(auth, outcome)
@@ -391,34 +395,44 @@ class OutreachSender:
             await self._record_lifecycle(request, message)
         return await self._finish(request, message.message_id, status, status.value, message.detail)
 
-    async def _attempt(self, outgoing: OutgoingEmail) -> tuple[SendResult | None, bool, str]:
-        """Send, retrying once with the same Message-ID (architecture failure table)."""
+    async def _attempt(self, outgoing: OutgoingEmail) -> tuple[SendResult | None, str]:
+        """Send; retry once with the same Message-ID only after a *provable* failure
+        (ADR-0006). An uncertain result or an exception is never retried blindly: the
+        mail may have gone out. Returns the last result, or None and the error type."""
         result: SendResult | None = None
-        uncertain = False
-        error = ""
         for _ in range(2):
             try:
                 result = await self._mail.send(outgoing)
             except Exception as exc:
-                uncertain = True
-                error = type(exc).__name__  # never the message: it may echo server data
-                result = None
-                continue
-            if result.status in {SendStatus.SENT, SendStatus.DUPLICATE}:
-                return result, False, ""
-            if result.status is not SendStatus.FAILED:
+                return None, type(exc).__name__  # never the message: it may echo server data
+            provably_not_sent = (
+                result.status is SendStatus.FAILED
+                and send_outcome(result) is SideEffectOutcome.NOT_PERFORMED
+            )
+            if not provably_not_sent:
                 break
-        return result, uncertain, error
+        return result, ""
 
     def _settle(
-        self,
-        message: OutreachMessage,
-        result: SendResult | None,
-        uncertain: bool,
-        error: str,
+        self, message: OutreachMessage, result: SendResult | None, error: str
     ) -> tuple[SendStatus, SideEffectOutcome, OutreachMessage]:
         now = self._clock()
-        if result is not None and result.status in {SendStatus.SENT, SendStatus.DUPLICATE}:
+        if result is None:
+            detail = f"uncertain after a connector error ({error}); not retried automatically"
+            updated = message.model_copy(
+                update={"status": MessageStatus.UNCERTAIN, "detail": detail}
+            )
+            return SendStatus.FAILED, SideEffectOutcome.UNCERTAIN, updated
+        outcome = send_outcome(result)
+        if outcome is SideEffectOutcome.UNCERTAIN:
+            # The connector cannot tell whether it went out (lost answer after DATA, or a
+            # pending sent-log entry): never "sent", no follow-up, no lifecycle move (R1).
+            detail = "uncertain: the send could not be confirmed; not retried automatically"
+            updated = message.model_copy(
+                update={"status": MessageStatus.UNCERTAIN, "detail": detail}
+            )
+            return SendStatus.FAILED, SideEffectOutcome.UNCERTAIN, updated
+        if outcome is SideEffectOutcome.DONE:
             sent_at = result.sent_at or now
             due = (
                 sent_at + timedelta(days=self._settings.follow_up_days)
@@ -435,18 +449,12 @@ class OutreachSender:
                 }
             )
             return SendStatus.SENT, SideEffectOutcome.DONE, updated
-        if uncertain:
-            detail = f"uncertain after a connector error ({error}); not retried automatically"
-            updated = message.model_copy(
-                update={"status": MessageStatus.UNCERTAIN, "detail": detail}
-            )
-            return SendStatus.FAILED, SideEffectOutcome.UNCERTAIN, updated
-        if result is not None and result.status is SendStatus.DRY_RUN:
+        if result.status is SendStatus.DRY_RUN:
             updated = message.model_copy(
                 update={"status": MessageStatus.DRY_RUN, "detail": "connector dry run"}
             )
             return SendStatus.DRY_RUN, SideEffectOutcome.NOT_PERFORMED, updated
-        reason = result.detail if result is not None and result.detail else "send failed"
+        reason = result.detail or "send failed"
         updated = message.model_copy(
             update={"status": MessageStatus.FAILED, "detail": f"failed after a retry: {reason}"}
         )

@@ -17,6 +17,13 @@ Any failure rolls everything back. :meth:`check` runs the same code and always r
 back, so the dry check and the real authorisation can never disagree. Refunds in
 :meth:`complete` use the persisted ledger rows of the authorisation, never the
 caller's copy.
+
+A **self-notice** (``SideEffectRequest.self_notice``, E6, H7) is a notification mailed to
+the member's own address. It is granted only when ``recipient`` is the member's
+configured ``mail.address``; it is not outreach, so the implied ``emails_per_day`` charge
+(S6) and the ``outreach_send`` switch do not apply. A ``safety`` notice (kill switch,
+pause, invalid token) also skips checks 1 and 2: the member must learn that everything
+stopped. Its key is still reserved (7) and the grant audited.
 """
 
 from __future__ import annotations
@@ -57,6 +64,7 @@ from snoozehire.contracts.policy import (
     PauseReason,
     PolicyDecision,
     PolicyRefusal,
+    SelfNotice,
     SideEffectKind,
     SideEffectOutcome,
     SideEffectRequest,
@@ -175,6 +183,8 @@ class SqlPolicyService:
         self, request: SideEffectRequest, action: str, outcome: str, reason: str = ""
     ) -> AuditEvent:
         details: dict[str, Any] = {"kind": request.kind.value, "module": request.module.value}
+        if request.self_notice is not None:
+            details["self_notice"] = request.self_notice.value
         if request.idempotency_key is not None:
             details["idempotency_key"] = request.idempotency_key.value
         if request.opportunity_id is not None:
@@ -255,6 +265,16 @@ class SqlPolicyService:
         if self._strict_recipients and (contact is None or not contact.allowlisted):
             raise PolicyRefused(PolicyRefusal.NOT_ALLOWLISTED, "contact is not allowlisted")
 
+    @staticmethod
+    def _check_own_address(request: SideEffectRequest, config: SnoozeHireConfig) -> None:
+        """A self-notice may only go to the member's own configured address (E6, H7)."""
+        own = str(config.mail.address or "").strip().lower()
+        if not own or (request.recipient or "").strip().lower() != own:
+            raise PolicyRefused(
+                PolicyRefusal.NOT_ALLOWLISTED,
+                "a self-notification goes only to the member's own mail address",
+            )
+
     async def _evaluate(
         self,
         session: AsyncSession,
@@ -262,7 +282,11 @@ class SqlPolicyService:
         config: SnoozeHireConfig,
         now: datetime,
     ) -> None:
-        await self._guard(session, request.member_id, request.module, now)
+        notice = request.self_notice
+        if notice is not None:
+            self._check_own_address(request, config)
+        if notice is not SelfNotice.SAFETY:
+            await self._guard(session, request.member_id, request.module, now)
         if request.dry_run:
             raise PolicyRefused(PolicyRefusal.DRY_RUN, "dry run: side effects are simulated")
         if config.dry_run and request.kind in _DRY_RUN_KINDS:
@@ -277,7 +301,9 @@ class SqlPolicyService:
                 PolicyRefusal.OUTSIDE_RUN_WINDOW,
                 f"outside the run window {window.start:%H:%M}-{window.end:%H:%M} {window.timezone}",
             )
-        action = request.autonomy or AUTONOMY_FOR.get(request.kind)
+        # A self-notice is not outreach: the outreach_send switch does not hold it.
+        implied = request.autonomy or AUTONOMY_FOR.get(request.kind)
+        action = None if notice is not None else implied
         if action is not None and not config.autonomy.allows(action):
             raise AutonomyDisabled(action)
         await self._recipient(session, request)
@@ -445,7 +471,8 @@ class SqlPolicyService:
         await self._evaluate(session, request, config, now)
         charges = self._resolve(
             request.charges,
-            side_effect=request.kind,
+            # A self-notice is not charged against the outreach email cap (S6).
+            side_effect=None if request.self_notice is not None else request.kind,
             opportunity_id=request.opportunity_id,
             config=config,
             now=now,

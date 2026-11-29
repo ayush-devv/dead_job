@@ -47,6 +47,10 @@ class ConsoleDeps:
     health: HealthProbe
     notifications: NotificationLog
     dispatcher: NotificationDispatcher | None = None
+    policy_notifies: bool = False
+    """True when the policy service itself sends the pause and kill-switch alerts through
+    :attr:`dispatcher` (the composition root wires it), so the run controls do not send
+    a second one (E6, H7)."""
     sign_in: SignInLauncher | None = None
     sheet_sync: SheetSync | None = None
     whatsapp_webhook: WhatsAppWebhook | None = None

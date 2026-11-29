@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
 from filelock import FileLock
+from pydantic import SecretStr
 
 from snoozehire.contracts.config import AutonomyConfig, SnoozeHireConfig
 from snoozehire.contracts.connectors import (
     MailConnector,
     OutgoingEmail,
+    SecretRef,
     SendResult,
     deterministic_message_id,
 )
@@ -27,6 +30,11 @@ from snoozehire.contracts.policy import (
     SideEffectOutcome,
 )
 from snoozehire.contracts.tools import SendStatus
+from snoozehire.mail.connector import UNCERTAIN_PREFIX, ImapSmtpConnector
+from snoozehire.mail.gates import PolicyOtpGate
+from snoozehire.mail.sent_log import InMemorySentLog
+from snoozehire.mail.settings import MailServerSettings
+from snoozehire.mail.smtp import SmtpOutcome, SmtpResult
 from snoozehire.outreach.models import (
     Contact,
     MessageClass,
@@ -40,6 +48,7 @@ from snoozehire.outreach.sender import OutreachSender, SendRequest
 from snoozehire.outreach.settings import OutreachSettings
 from snoozehire.outreach.store import InMemoryOutreachStore, OutreachStore
 from tests.contracts.fakes import InMemoryAuditSink, InMemoryOpportunityStore, InMemoryPolicy
+from tests.mail.fakes import ASHA_EMAIL, MemorySecretStore
 from tests.outreach.conftest import (
     MEMBER,
     SenderFactory,
@@ -519,6 +528,7 @@ async def test_connector_errors_are_uncertain_and_never_retried_blindly(
     policy: InMemoryPolicy,
     outreach_store: InMemoryOutreachStore,
 ) -> None:
+    """ADR-0006: an exception is completed UNCERTAIN and never retried blindly."""
     opp, contact = await setup_contact()
     mail = FakeMailConnector(script=[ConnectionError, ConnectionError], clock=clock)
 
@@ -527,6 +537,7 @@ async def test_connector_errors_are_uncertain_and_never_retried_blindly(
     assert out.status is SendStatus.FAILED
     assert "uncertain" in out.detail
     assert "scripted connector failure" not in out.detail  # no raw server text (SEC1)
+    assert len(mail.attempts) == 1  # no second attempt after an exception
     key = IdempotencyKey.for_email(MEMBER, contact.id, "default", 0)
     assert policy.keys[key.value] is SideEffectOutcome.UNCERTAIN
     stored = await outreach_store.get_message(MEMBER, key.value)
@@ -536,14 +547,19 @@ async def test_connector_errors_are_uncertain_and_never_retried_blindly(
     again = await make_sender(mail=mail).send(request_for(opp.id, contact))
     assert again.status is SendStatus.REFUSED
     assert again.detail.startswith("uncertain")
-    assert len(mail.attempts) == 2
+    assert len(mail.attempts) == 1
 
 
-async def test_lost_acknowledgement_retry_does_not_double_send(
-    make_sender: SenderFactory, setup_contact: Setup, clock: FakeClock
+async def test_lost_acknowledgement_is_uncertain_not_sent(
+    make_sender: SenderFactory,
+    setup_contact: Setup,
+    clock: FakeClock,
+    policy: InMemoryPolicy,
+    outreach_store: InMemoryOutreachStore,
+    opportunities: InMemoryOpportunityStore,
 ) -> None:
-    """The server accepted the mail but the connection dropped before the reply: the
-    retry carries the same Message-ID, so the connector reports a duplicate."""
+    """The server accepted the mail but the connection dropped before the reply. Nobody
+    knows it went out, so it is neither retried nor recorded as sent (R1)."""
     opp, contact = await setup_contact()
     holder: list[FakeMailConnector] = []
 
@@ -556,9 +572,124 @@ async def test_lost_acknowledgement_retry_does_not_double_send(
 
     out = await make_sender(mail=mail).send(request_for(opp.id, contact))
 
-    assert out.status is SendStatus.SENT
-    assert len(mail.attempts) == 2
+    assert out.status is SendStatus.FAILED
+    assert out.detail.startswith("uncertain")
+    assert len(mail.attempts) == 1
     assert len(mail.delivered) == 1
+    key = IdempotencyKey.for_email(MEMBER, contact.id, "default", 0)
+    assert policy.keys[key.value] is SideEffectOutcome.UNCERTAIN
+    stored = await outreach_store.get_message(MEMBER, key.value)
+    assert stored is not None
+    assert stored.status is MessageStatus.UNCERTAIN
+    assert stored.follow_up_due_at is None
+    current = await opportunities.get(MEMBER, opp.id)
+    assert current is not None
+    assert current.state is LifecycleState.SCREENED_ELIGIBLE
+
+
+async def test_uncertain_connector_result_is_never_retried_or_counted_as_sent(
+    make_sender: SenderFactory,
+    setup_contact: Setup,
+    clock: FakeClock,
+    policy: InMemoryPolicy,
+    outreach_store: InMemoryOutreachStore,
+) -> None:
+    opp, contact = await setup_contact()
+
+    def uncertain(message: OutgoingEmail) -> SendResult:
+        return SendResult(
+            status=SendStatus.FAILED,
+            message_id=message.message_id,
+            detail=f"{UNCERTAIN_PREFIX} connection lost after DATA",
+        )
+
+    mail = FakeMailConnector(script=[uncertain, SendStatus.SENT], clock=clock)
+
+    out = await make_sender(mail=mail).send(request_for(opp.id, contact))
+
+    assert out.status is SendStatus.FAILED
+    assert len(mail.attempts) == 1
+    assert not mail.delivered
+    key = IdempotencyKey.for_email(MEMBER, contact.id, "default", 0)
+    assert policy.keys[key.value] is SideEffectOutcome.UNCERTAIN
+    assert policy.used[(MEMBER, BudgetKind.EMAILS_PER_DAY, None)] == 1  # not refunded
+    stored = await outreach_store.get_message(MEMBER, key.value)
+    assert stored is not None
+    assert stored.status is MessageStatus.UNCERTAIN
+
+
+async def test_real_connector_uncertain_smtp_is_recorded_uncertain(
+    setup_contact: Setup,
+    clock: FakeClock,
+    sleeper: RecordingSleeper,
+    policy: InMemoryPolicy,
+    outreach_store: InMemoryOutreachStore,
+    opportunities: InMemoryOpportunityStore,
+) -> None:
+    """The reported chain with the real ImapSmtpConnector: SMTP loses the answer after
+    DATA, the old retry saw the pending sent-log entry as a duplicate and recorded SENT.
+    Now: one SMTP attempt, the key stays uncertain, no follow-up, no lifecycle move."""
+    opp, contact = await setup_contact()
+    transport = _UncertainTransport()
+    settings = MailServerSettings(address=ASHA_EMAIL)
+    connector = ImapSmtpConnector(
+        MEMBER,
+        settings,
+        MemorySecretStore(
+            {SecretRef(member_id=MEMBER, name=settings.app_password_secret).uri: "app-password"}
+        ),
+        PolicyOtpGate(policy),
+        sent_log=InMemorySentLog(),
+        smtp=transport,
+        clock=clock,
+    )
+    sender = OutreachSender(
+        policy=policy,
+        store=outreach_store,
+        mail=connector,
+        settings=OutreachSettings(campaign="default", sender_domain=settings.message_id_domain),
+        opportunities=opportunities,
+        clock=clock,
+        sleeper=sleeper,
+    )
+
+    out = await sender.send(request_for(opp.id, contact))
+
+    assert out.status is SendStatus.FAILED
+    assert out.detail.startswith("uncertain")
+    assert transport.calls == 1
+    key = IdempotencyKey.for_email(MEMBER, contact.id, "default", 0)
+    assert policy.keys[key.value] is SideEffectOutcome.UNCERTAIN
+    stored = await outreach_store.get_message(MEMBER, key.value)
+    assert stored is not None
+    assert stored.status is MessageStatus.UNCERTAIN
+    assert stored.sent_at is None
+    assert stored.follow_up_due_at is None
+    current = await opportunities.get(MEMBER, opp.id)
+    assert current is not None
+    assert current.state is not LifecycleState.SUBMITTED
+
+    again = await sender.send(request_for(opp.id, contact))
+    assert again.status is SendStatus.REFUSED
+    assert transport.calls == 1
+
+
+class _UncertainTransport:
+    """An SMTP transport whose connection drops after DATA (the server may have it)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def send(
+        self, settings: MailServerSettings, password: SecretStr, message: EmailMessage
+    ) -> SmtpResult:
+        del settings, password, message
+        self.calls += 1
+        return SmtpResult(SmtpOutcome.UNCERTAIN, "connection lost after DATA")
+
+    def check(self, settings: MailServerSettings, password: SecretStr) -> SmtpResult:
+        del settings, password
+        return SmtpResult(SmtpOutcome.SENT)
 
 
 # --------------------------------------------------------------------------- spacing and lock (O4)

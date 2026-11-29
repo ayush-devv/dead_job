@@ -38,9 +38,11 @@ def _module(raw: str) -> ModuleName | None:
 async def notify_member(
     request: Request, member_id: str, kind: NotificationKind, title: str, body: str = ""
 ) -> None:
-    """Send a safety alert through the dispatcher, if notifications are wired (E6, H7)."""
-    dispatcher = get_console(request).deps.dispatcher
-    if dispatcher is None:
+    """Send a safety alert through the dispatcher, if notifications are wired and the
+    policy service does not already send it (E6, H7)."""
+    deps = get_console(request).deps
+    dispatcher = deps.dispatcher
+    if dispatcher is None or deps.policy_notifies:
         return
     await dispatcher.notify(
         Notification(member_id=member_id, kind=kind, priority=Priority.HIGH, title=title, body=body)

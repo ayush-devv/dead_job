@@ -14,8 +14,9 @@ from fastapi.testclient import TestClient
 from snoozehire.console.routes.setup import CLAUDE_TOKEN_SECRET, CONSOLE_SEARCH, STEPS
 from snoozehire.contracts.config import RemoteMode, RoleFamily, SnoozeHireConfig
 from snoozehire.contracts.connectors import ConnectorHealth
-from snoozehire.contracts.jobs import SalaryInterval
+from snoozehire.contracts.jobs import LifecycleState, Opportunity, SalaryInterval, SourceKind
 from snoozehire.contracts.resume import ImportFormat, Level
+from snoozehire.screening.history import PRIOR_APPLIED_AT
 from tests.console.conftest import ASHA, Env, csrf_of, server_client
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "console"
@@ -359,3 +360,101 @@ def test_oversized_request_is_refused_before_parsing(laptop: TestClient, env: En
     assert response.status_code == 413
     assert "content-security-policy" in response.headers
     assert env.resumes.imports == []
+
+
+# ---------------------------------------------------------------- past applications (ON10)
+
+HISTORY_CSV = (
+    "Company,Job Title,Date Applied,Status\n"
+    "Acme Careers Testbed,Backend Engineer II,2026-10-01,Applied\n"
+    "Globex Labs,Python Developer,15/09/2026,Rejected\n"
+    "Initech Software,Software Engineer,,Interview\n"
+    "Hooli Cloud,Platform Engineer,yesterday-ish,Applied\n"
+)
+
+
+def _imported(env: Env, member_id: str = "asha") -> list[Opportunity]:
+    opps = asyncio.run(env.store.list_for_member(member_id, limit=500))
+    return [
+        o for o in opps if any(r.source is SourceKind.PRIOR_HISTORY for r in o.posting.source_refs)
+    ]
+
+
+def _upload_history(
+    laptop: TestClient, content: bytes, name: str = "history.csv"
+) -> tuple[int, str, str | None]:
+    """POST a history file; returns (status, page text, redirect location)."""
+    token = csrf_of(laptop, "/setup/history")
+    response = laptop.post(
+        "/setup/history",
+        data={"csrf_token": token},
+        files={"history": (name, content, "text/csv")},
+    )
+    return response.status_code, response.text, response.headers.get("location")
+
+
+def test_history_step_imports_a_csv_into_the_store(laptop: TestClient, env: Env) -> None:
+    assert 'class="todo"><a href="/setup/history"' in laptop.get("/setup").text
+    status, _, location = _upload_history(laptop, HISTORY_CSV.encode())
+    assert status == 303
+    assert location == "/setup/claude"
+    imported = {o.posting.company: o for o in _imported(env)}
+    assert set(imported) == {"Acme Careers Testbed", "Globex Labs", "Initech Software"}
+    assert imported["Acme Careers Testbed"].state is LifecycleState.SUBMITTED
+    assert imported["Acme Careers Testbed"].posting.extras[PRIOR_APPLIED_AT] == "2026-10-01"
+    assert imported["Globex Labs"].state is LifecycleState.REJECTED
+    assert _imported(env, "bo") == []
+    event = next(e for e in env.audit.events if e.action == "console.history.import")
+    counts = {k: event.details[k] for k in ("created", "merged", "unchanged", "skipped")}
+    assert counts == {"created": 3, "merged": 0, "unchanged": 0, "skipped": 1}
+    assert "Acme" not in str(event.model_dump())  # counts only, never the list itself
+    assert 'class="done"><a href="/setup/history"' in laptop.get("/setup").text
+
+
+def test_history_reimport_changes_nothing(laptop: TestClient, env: Env) -> None:
+    _upload_history(laptop, HISTORY_CSV.encode())
+    before = {o.id: o.state for o in _imported(env)}
+    status, _, _ = _upload_history(laptop, HISTORY_CSV.encode())
+    assert status == 303
+    assert {o.id: o.state for o in _imported(env)} == before
+    events = [e for e in env.audit.events if e.action == "console.history.import"]
+    assert events[-1].details["unchanged"] == 3
+    assert events[-1].details["created"] == 0
+
+
+def test_history_step_accepts_a_pasted_list(laptop: TestClient, env: Env) -> None:
+    token = csrf_of(laptop, "/setup/history")
+    pasted = "Acme Careers Testbed - Backend Engineer II (2026-10-01)\nSRE at Initech Software\n"
+    response = laptop.post("/setup/history", data={"csrf_token": token, "pasted": pasted})
+    assert response.status_code == 303
+    assert {o.posting.company for o in _imported(env)} == {
+        "Acme Careers Testbed",
+        "Initech Software",
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("history.exe", b"MZ", "CSV export or a text file"),
+        ("history.csv", b"\xff\xfe\x00bad", "not UTF-8"),
+        ("history.csv", b"Name,Colour\nAsha,blue\n", "needs a company column"),
+    ],
+)
+def test_history_step_rejects_bad_input(
+    laptop: TestClient, env: Env, name: str, content: bytes, message: str
+) -> None:
+    status, text, _ = _upload_history(laptop, content, name)
+    assert status == 422
+    assert message in text
+    assert _imported(env) == []
+
+
+def test_history_step_needs_input_and_csrf(laptop: TestClient, env: Env) -> None:
+    token = csrf_of(laptop, "/setup/history")
+    empty = laptop.post("/setup/history", data={"csrf_token": token})
+    assert empty.status_code == 422
+    assert "paste your past applications" in empty.text
+    forged = laptop.post("/setup/history", data={"pasted": "Acme - Backend Engineer"})
+    assert forged.status_code == 403
+    assert _imported(env) == []

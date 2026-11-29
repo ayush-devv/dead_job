@@ -39,7 +39,10 @@ The requirements involved: TM5, E6, E7, H7, H8, Q9 (a sheet + WhatsApp), ADR-000
 ## Build notes (multi-agent build, integration on 29 November 2026)
 
 - **HTMX not vendored yet.** Every page works as plain POST/redirect forms. The `hx-*` attributes and partial responses switch on once `console/static/htmx.min.js` (pinned, with its hash recorded) is added.
-- **Self-email alerts.** Email alerts and the digest authorise `SEND_EMAIL` with `ModuleName.MONITOR` and no budget charge, sent only to the member's own address. The kill switch or a monitor pause therefore also blocks them.
+- **Self-email alerts.** Email alerts and the digest authorise `SEND_EMAIL` with `ModuleName.MONITOR`, `recipient` set to the member's own address and `SideEffectRequest.self_notice` set (fixer round 1).
+  - The policy service grants a self-notice only for the member's configured `mail.address`. It charges no `emails_per_day` (S6) and ignores the `outreach_send` switch. The key is still reserved and the grant audited.
+  - **Safety alerts** (kill switch, pause, invalid token; `SAFETY_KINDS`) are `self_notice=safety`. They are mailed at once even with the digest on, and they pass the kill switch and pauses they report (H7). Offers, interviews, assessments and the digest are `routine`, so the kill switch or a monitor pause still blocks them.
+  - `build_console` wires the `email` channel into the dispatcher. The engine's own alerts (pauses, the kill switch) reach the dispatcher through `DispatchRelay`, and the run controls no longer send a second alert (`ConsoleDeps.policy_notifies`).
 - **WhatsApp and sheet sync.** WhatsApp alerts go through `NotificationDispatcher`. Sheets sync is kill-switch gated with RAW writes. The webhook is a separate small ASGI app for the Funnel port. WhatsApp "resume" never releases the kill switch.
 - **Admin page.** It shows aggregate counts only, and reads the global switch with `KillSwitch.state(None)` (integration).
 - **Laptop member.** A laptop member missing from the directory is treated as the admin.

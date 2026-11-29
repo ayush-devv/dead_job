@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<section class="card">
+  <p>Add the jobs you applied to before installing SnoozeHire, so it never applies to them again and keeps the cooldown per company and role.</p>
+  <p class="muted">Importing the same list twice changes nothing. Imported jobs appear in the sheet as submitted (or with the status you give).</p>
+</section>
+<form method="post" action="/setup/history" enctype="multipart/form-data" class="card">
+  {% include "_csrf.html" %}
+  <label>CSV export (columns such as company, role or title, date applied, link, status; up to {{ max_mb }} MB)
+    <input type="file" name="history" accept=".csv,.txt">
+  </label>
+  <label>Or paste one application per line, for example <code>Acme - Backend Engineer (2026-09-14)</code> or <code>Backend Engineer at Acme</code>
+    <textarea name="pasted" rows="8"></textarea>
+  </label>
+  <button type="submit">Import</button>
+  <a class="button" href="/setup/claude">Skip</a>
+</form>
+{% endblock %}

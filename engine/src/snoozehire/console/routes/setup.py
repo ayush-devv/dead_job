@@ -1,5 +1,5 @@
-"""The setup wizard: resume, roles, cities, salary, Claude token, Gmail, LinkedIn sign-in
-and alerts (ON1, ON6, TM3, TM4, G1, G2, SEC1).
+"""The setup wizard: resume, roles, cities, salary, past applications, Claude token,
+Gmail, LinkedIn sign-in and alerts (ON1, ON6, ON10, TM3, TM4, G1, G2, SEC1).
 
 * Each step saves straight into the member's config, **re-validated as a whole** (G2),
   so a bad value is reported on the page and nothing half-valid is stored.
@@ -8,6 +8,9 @@ and alerts (ON1, ON6, TM3, TM4, G1, G2, SEC1).
   never reads a secret back (SEC1, TM6).
 * LinkedIn sign-in is done by the member themself: in server mode through the noVNC view
   of their own worker browser, on a laptop in the local headed browser (TM4).
+* Past applications (ON10): a CSV export or a pasted list is imported into the member's
+  store, so the A8 cooldown and dedup never re-apply to them. Re-importing the same list
+  changes nothing; only the counts are audited.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from fastapi.responses import Response
 from pydantic import EmailStr, SecretStr, TypeAdapter, ValidationError
 from starlette.datastructures import FormData, UploadFile
 
+from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.config import (
     RemoteMode,
     RoleFamily,
@@ -29,8 +33,14 @@ from snoozehire.contracts.config import (
     UnknownLocationPolicy,
 )
 from snoozehire.contracts.connectors import SecretRef
-from snoozehire.contracts.jobs import SalaryInterval
+from snoozehire.contracts.jobs import POST_SUBMIT_STATES, SalaryInterval, SourceKind
 from snoozehire.contracts.resume import ImportFormat, Level
+from snoozehire.discovery.history_import import (
+    HistoryParseResult,
+    import_prior_history,
+    parse_history_csv,
+    parse_history_text,
+)
 
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
@@ -79,6 +89,7 @@ STEPS: tuple[Step, ...] = (
     Step("roles", "Roles you want", True),
     Step("locations", "Cities and remote", True),
     Step("salary", "Salary floor", False),
+    Step("history", "Past applications", False),
     Step("claude", "Claude Code token", True),
     Step("gmail", "Gmail", False),
     Step("linkedin", "LinkedIn sign-in", True),
@@ -94,6 +105,8 @@ _EXTENSIONS: dict[str, ImportFormat] = {
     ".markdown": ImportFormat.MARKDOWN,
     ".txt": ImportFormat.TEXT,
 }
+_HISTORY_EXTENSIONS = frozenset({".csv", ".txt"})
+_HISTORY_PASTE_LIMIT = 200_000
 _TOKEN = re.compile(r"^[A-Za-z0-9._~+/=-]{20,400}$")
 _APP_PASSWORD = re.compile(r"^[A-Za-z]{16}$")
 _EMAIL: TypeAdapter[EmailStr] = TypeAdapter(EmailStr)
@@ -112,11 +125,16 @@ async def _config(deps: ConsoleDeps, member_id: str) -> SnoozeHireConfig:
 async def _status(deps: ConsoleDeps, member_id: str, config: SnoozeHireConfig) -> dict[str, bool]:
     health = {h.name: h.ok for h in await deps.health.check(member_id)}
     mail_secret = SecretRef(member_id=member_id, name=config.mail.app_password_secret)
+    submitted = await deps.store.list_for_member(member_id, states=POST_SUBMIT_STATES, limit=500)
+    imported = any(
+        ref.source is SourceKind.PRIOR_HISTORY for o in submitted for ref in o.posting.source_refs
+    )
     return {
         "resume": await deps.resumes.latest(member_id) is not None,
         "roles": bool(config.searches),
         "locations": bool(config.locations.cities or config.locations.countries),
         "salary": config.screening.pay_floor is not None,
+        "history": imported,
         "claude": await deps.secrets.exists(
             SecretRef(member_id=member_id, name=CLAUDE_TOKEN_SECRET)
         ),
@@ -166,9 +184,10 @@ async def _step_context(
         "unknown_policies": list(UnknownLocationPolicy),
         "intervals": list(SalaryInterval),
     }
+    if step.slug in {"resume", "history"}:
+        context["max_mb"] = console.settings.max_upload_bytes // (1024 * 1024)
     if step.slug == "resume":
         context["summary"] = await deps.resumes.latest(principal.member_id)
-        context["max_mb"] = console.settings.max_upload_bytes // (1024 * 1024)
     if step.slug == "linkedin":
         laptop = console.settings.mode is RunMode.LAPTOP
         context["novnc_url"] = None if laptop else console.settings.novnc_url(principal.member_id)
@@ -227,6 +246,8 @@ async def _save(
     deps = get_console(request).deps
     if slug == "resume":
         return await _save_resume(request, principal, form)
+    if slug == "history":
+        return await _save_history(request, principal, form)
     if slug == "claude":
         token = form_str(form, "token", limit=1000)
         if not _TOKEN.fullmatch(token):
@@ -290,6 +311,60 @@ async def _save_resume(request: Request, principal: Principal, form: FormData) -
         details={"format": fmt.value, "bytes": len(content), "facts": summary.facts},
     )
     return ["resume"]
+
+
+async def _history_upload(request: Request, form: FormData) -> HistoryParseResult | None:
+    upload = form.get("history")
+    if not isinstance(upload, UploadFile) or not upload.filename:
+        return None
+    name = PurePath(upload.filename.replace("\\", "/")).name[:200]
+    suffix = PurePath(name).suffix.lower()
+    if suffix not in _HISTORY_EXTENSIONS:
+        raise _StepError(["Upload a CSV export or a text file with one application per line."])
+    limit = get_console(request).settings.max_upload_bytes
+    content = await upload.read(limit + 1)
+    if len(content) > limit:
+        raise _StepError([f"The file is larger than {limit // (1024 * 1024)} MB."])
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _StepError(["The file is not UTF-8 text."]) from None
+    return parse_history_csv(text) if suffix == ".csv" else parse_history_text(text)
+
+
+async def _save_history(request: Request, principal: Principal, form: FormData) -> list[str]:
+    """Import past applications (ON10) from an uploaded file or a pasted list."""
+    parsed = await _history_upload(request, form)
+    if parsed is None:
+        pasted = form_str(form, "pasted", limit=_HISTORY_PASTE_LIMIT)
+        if not pasted:
+            raise _StepError(["Upload a file or paste your past applications, one per line."])
+        parsed = parse_history_text(pasted)
+    if not parsed.records:
+        raise _StepError(parsed.errors[:20] or ["No applications found."])
+    deps = get_console(request).deps
+    report = await import_prior_history(
+        deps.store, principal.member_id, parsed.records, now=utc_now()
+    )
+    await audit(
+        request,
+        principal,
+        "console.history.import",
+        details={
+            "created": report.created,
+            "merged": report.merged,
+            "unchanged": report.unchanged,
+            "skipped": len(parsed.errors),
+        },
+    )
+    skipped = f"; {len(parsed.errors)} line(s) skipped" if parsed.errors else ""
+    flash(
+        request,
+        f"Imported {report.created} new and {report.merged} updated past application(s)"
+        f"{skipped}. SnoozeHire will not apply to them again.",
+        "info",
+    )
+    return ["history"]
 
 
 def _patch_for(

@@ -1,15 +1,22 @@
-"""Email notifications: instant mail for offers, interviews and assessments, plus a daily
-digest of everything else (E6, ADR-0008, ADR-0006).
+"""Email notifications: instant mail for offers, interviews, assessments and safety alerts,
+plus a daily digest of everything else (E6, H7, ADR-0008, ADR-0006).
 
 * The only recipient is the member's **own** address (``config.mail.address``): the
-  notifier has no way to mail anyone else.
+  notifier has no way to mail anyone else, and the policy service checks it again for
+  every self-notice.
 * Every send goes through the policy layer (BUILD_BRIEF rule 3): ``authorize`` a
-  ``send_email`` side effect with a deterministic idempotency key, send through the
-  member's :class:`MailConnector`, then ``complete`` it. A refusal (kill switch, paused
-  ``monitor`` module, duplicate key) comes back as an undelivered :class:`NotifyResult`,
-  never as an exception.
+  ``send_email`` side effect with a deterministic idempotency key and
+  ``self_notice`` set, send through the member's :class:`MailConnector`, then
+  ``complete`` it with :func:`~snoozehire.mail.connector.send_outcome` (an uncertain send
+  keeps its key). A refusal (kill switch, paused ``monitor`` module, duplicate key) comes
+  back as an undelivered :class:`NotifyResult`, never as an exception.
+* **Safety alerts** (:data:`~snoozehire.notify.dispatcher.SAFETY_KINDS`: kill switch,
+  pause, invalid token) are mailed at once, digest or not, as ``SelfNotice.SAFETY``: the
+  policy lets them past the kill switch and the pauses they report (H7). A member whose
+  only channel is email still learns that everything stopped.
 * Self-notifications charge no outreach budget (``emails_per_day`` is the S6 outreach
-  cap), so a busy outreach day can never swallow an offer alert.
+  cap) and ignore the ``outreach_send`` switch, so a busy outreach day can never swallow
+  an offer alert.
 * The digest key is ``("digest", <local date>)``: one digest per member per day, even if
   the scheduler fires twice.
 """
@@ -38,12 +45,15 @@ from snoozehire.contracts.policy import (
     IdempotencyKey,
     ModuleName,
     PolicyService,
+    SelfNotice,
     SideEffectKind,
     SideEffectOutcome,
     SideEffectRequest,
 )
 from snoozehire.contracts.tools import SendStatus
+from snoozehire.mail.connector import send_outcome
 
+from .dispatcher import SAFETY_KINDS
 from .text import one_line
 
 __all__ = [
@@ -174,15 +184,6 @@ def _fingerprint(notification: Notification) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
-_OUTCOMES: dict[SendStatus, SideEffectOutcome] = {
-    SendStatus.SENT: SideEffectOutcome.DONE,
-    SendStatus.DUPLICATE: SideEffectOutcome.DONE,
-    SendStatus.REFUSED: SideEffectOutcome.NOT_PERFORMED,
-    SendStatus.FAILED: SideEffectOutcome.NOT_PERFORMED,
-    SendStatus.DRY_RUN: SideEffectOutcome.NOT_PERFORMED,
-}
-
-
 class EmailNotifier:
     """The ``email`` channel: instant alerts for high-signal kinds, a digest for the rest."""
 
@@ -193,9 +194,11 @@ class EmailNotifier:
         mail_for: MailConnectorFactory,
         policy: PolicyService,
         queue: DigestQueue,
-        message_domain: str = "snoozehire.local",
+        message_domain: str | None = None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
+        """``message_domain`` overrides the Message-ID domain; by default it is the
+        member's sending domain, which the real connector requires (ADR-0006)."""
         self._configs = configs
         self._mail_for = mail_for
         self._policy = policy
@@ -209,18 +212,25 @@ class EmailNotifier:
         return "email"
 
     async def notify(self, notification: Notification) -> NotifyResult:
-        """Mail offers, interviews and assessments now; queue the rest for the digest."""
+        """Mail safety alerts, offers, interviews and assessments now; queue the rest
+        for the digest."""
         config = await self._configs.load(notification.member_id)
         address = _own_address(config)
         if config is None or address is None:
             return NotifyResult(channel=self.name, delivered=False, detail="mail_not_configured")
-        if notification.kind in INSTANT_EMAIL_KINDS or (
-            notification.priority is Priority.HIGH and not config.notify.email_digest
+        safety = notification.kind in SAFETY_KINDS
+        if (
+            safety
+            or notification.kind in INSTANT_EMAIL_KINDS
+            or (notification.priority is Priority.HIGH and not config.notify.email_digest)
         ):
             subject = f"{_SUBJECT_PREFIX} {one_line(notification.title, 150)}"
             body = _instant_body(notification)
             key_part = notification.dedupe_key or _fingerprint(notification)
-            return await self._send(notification.member_id, address, subject, body, key_part)
+            notice = SelfNotice.SAFETY if safety else SelfNotice.ROUTINE
+            return await self._send(
+                notification.member_id, config, address, subject, body, key_part, notice
+            )
         if not config.notify.email_digest:
             return NotifyResult(channel=self.name, delivered=False, detail="digest_off")
         await self._queue.add(notification)
@@ -240,13 +250,23 @@ class EmailNotifier:
         items = await self._queue.drain(member_id)
         day = local_date(config, self._clock())
         subject, body = compose_digest(items, day=day, extra_lines=extra_lines)
-        result = await self._send(member_id, address, subject, body, f"digest:{day.isoformat()}")
+        key_part = f"digest:{day.isoformat()}"
+        result = await self._send(
+            member_id, config, address, subject, body, key_part, SelfNotice.ROUTINE
+        )
         if not result.delivered:
             await self._queue.restore(items)
         return result
 
     async def _send(
-        self, member_id: MemberId, address: str, subject: str, body: str, key_part: str
+        self,
+        member_id: MemberId,
+        config: SnoozeHireConfig,
+        address: str,
+        subject: str,
+        body: str,
+        key_part: str,
+        notice: SelfNotice,
     ) -> NotifyResult:
         key = IdempotencyKey(
             kind=SideEffectKind.SEND_EMAIL, member_id=member_id, parts=("notify", key_part)
@@ -257,7 +277,9 @@ class EmailNotifier:
             module=ModuleName.MONITOR,
             idempotency_key=key,
             charges=[],
-            reason="notification email to the member's own address",
+            reason=f"{notice.value} notification email to the member's own address",
+            recipient=address,
+            self_notice=notice,
         )
         try:
             authorization = await self._policy.authorize(request)
@@ -268,7 +290,7 @@ class EmailNotifier:
             to=address,
             subject=subject,
             body_text=body,
-            message_id=deterministic_message_id(key, self._domain),
+            message_id=deterministic_message_id(key, self._domain or _sending_domain(config)),
             idempotency_key=key,
         )
         try:
@@ -280,7 +302,7 @@ class EmailNotifier:
             return NotifyResult(
                 channel=self.name, delivered=False, detail=f"error:{type(exc).__name__}"
             )
-        await self._policy.complete(authorization, _OUTCOMES[sent.status])
+        await self._policy.complete(authorization, send_outcome(sent))
         delivered = sent.status in {SendStatus.SENT, SendStatus.DUPLICATE}
         return NotifyResult(channel=self.name, delivered=delivered, detail=sent.status.value)
 
@@ -289,6 +311,13 @@ def _own_address(config: SnoozeHireConfig | None) -> str | None:
     if config is None or not config.mail.enabled or config.mail.address is None:
         return None
     return str(config.mail.address)
+
+
+def _sending_domain(config: SnoozeHireConfig) -> str:
+    """The domain the member's mail goes out from (the separate sender mailbox, M3, or
+    the member's own): the connector only sends Message-IDs on it."""
+    sender = config.mail.sender_address or config.mail.address
+    return str(sender or "").rpartition("@")[2].lower() or "snoozehire.local"
 
 
 def _instant_body(notification: Notification) -> str:

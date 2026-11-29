@@ -15,12 +15,14 @@ from urllib.parse import urlsplit
 from snoozehire.contracts.connectors import MailMessage
 from snoozehire.contracts.jobs import PortalKind
 
+from .domains import registrable_domain
 from .parse import domain_matches, html_to_text
 
 __all__ = [
     "DEFAULT_READ_SCHEDULE",
     "OTP_PHRASES",
     "PORTAL_OTP_SENDERS",
+    "SHARED_HOST_DOMAINS",
     "OtpReadSchedule",
     "extract_code",
     "extract_link",
@@ -89,9 +91,39 @@ PORTAL_OTP_SENDERS: dict[PortalKind, tuple[str, ...]] = {
 links are only accepted on these domains."""
 
 
-def _registrable(host: str) -> str:
-    parts = host.lower().strip(".").split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host.lower()
+SHARED_HOST_DOMAINS: frozenset[str] = frozenset(
+    {
+        "google.com",
+        "microsoft.com",
+        "office.com",
+        "live.com",
+        "outlook.com",
+        "apple.com",
+        "amazon.com",
+        "facebook.com",
+        "zoho.com",
+        "typeform.com",
+        "jotform.com",
+        "notion.so",
+        "airtable.com",
+    }
+)
+"""Registrable domains that host anyone's pages (forms, sites, documents) and also send
+their own sign-in codes. An apply page on ``docs.google.com`` says nothing about the
+employer, so the scope stays the exact apply host instead of widening to every
+``*.google.com`` sender (whose codes are real Google codes, B4)."""
+
+
+def _apply_host_scope(host: str) -> str | None:
+    """The sender domain an apply host stands for: its registrable domain from the Public
+    Suffix List (``careers.acme.co.in`` -> ``acme.co.in``, never ``co.in``), the exact
+    host on a shared platform, or None for a bare public suffix or an IP address."""
+    registrable = registrable_domain(host)
+    if registrable is None:
+        return None
+    if registrable in SHARED_HOST_DOMAINS:
+        return host
+    return registrable
 
 
 def otp_sender_domains(portal: PortalKind, apply_host: str | None = None) -> list[str]:
@@ -99,9 +131,10 @@ def otp_sender_domains(portal: PortalKind, apply_host: str | None = None) -> lis
     registrable domain of the apply host (for company-run portals and the testbed)."""
     domains = list(PORTAL_OTP_SENDERS.get(portal, ()))
     if apply_host:
-        host = apply_host.split(":")[0].strip().lower()
-        if host and not re.fullmatch(r"[\d.]+", host):
-            domains.append(_registrable(host))
+        host = apply_host.split(":")[0].strip().lower().rstrip(".")
+        scope = _apply_host_scope(host) if host else None
+        if scope is not None:
+            domains.append(scope)
     seen: dict[str, None] = dict.fromkeys(d for d in domains if d)
     return list(seen)
 

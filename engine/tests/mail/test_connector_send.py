@@ -142,8 +142,15 @@ async def test_dropped_connection_after_data_is_uncertain_and_never_resent(
     assert record.state is SentState.PENDING
     gmail.smtp.drop_after_data = False
     again = await connector.send(_email())
-    assert again.status is SendStatus.DUPLICATE
+    # Still uncertain, never a duplicate: nobody knows whether the first one went out, so
+    # the caller must keep the key consumed and must not record it as delivered (R1).
+    assert again.status is SendStatus.FAILED
+    assert again.detail.startswith(UNCERTAIN_PREFIX)
+    assert send_outcome(again) is SideEffectOutcome.UNCERTAIN
     assert not gmail.smtp.messages
+    still = await log.get("asha", _email().message_id)
+    assert still is not None
+    assert still.state is SentState.PENDING
 
 
 async def test_wrong_password_is_not_sent(
@@ -233,8 +240,31 @@ async def test_injected_transport(make_connector: ConnectorFactory) -> None:
     first = await connector.send(_email())
     second = await connector.send(_email())
     assert send_outcome(first) is SideEffectOutcome.UNCERTAIN
-    assert second.status is SendStatus.DUPLICATE
+    assert second.status is SendStatus.FAILED
+    assert send_outcome(second) is SideEffectOutcome.UNCERTAIN
     assert stub.calls == 1
+
+
+async def test_sent_is_a_duplicate_but_pending_is_uncertain(
+    make_connector: ConnectorFactory,
+) -> None:
+    """Only a confirmed send is a duplicate; a pending entry stays uncertain (R1)."""
+    log = InMemorySentLog()
+    ok = _FlakyTransport(SmtpOutcome.SENT)
+    sent = make_connector(smtp=ok, sent_log=log)
+    assert (await sent.send(_email())).status is SendStatus.SENT
+    again = await sent.send(_email())
+    assert again.status is SendStatus.DUPLICATE
+    assert send_outcome(again) is SideEffectOutcome.DONE
+    lost = _FlakyTransport(SmtpOutcome.UNCERTAIN)
+    other = make_connector(smtp=lost, sent_log=log)
+    message = _email(contact="contact-2")
+    await other.send(message)
+    retry = await other.send(message)
+    assert retry.status is not SendStatus.DUPLICATE
+    assert send_outcome(retry) is SideEffectOutcome.UNCERTAIN
+    assert ok.calls == 1
+    assert lost.calls == 1
 
 
 # ------------------------------------------------- the caller's policy pattern (rule 3)

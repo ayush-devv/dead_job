@@ -70,6 +70,9 @@ dependencies = [
     # discovery and screening (BF16, LOC7)
     "python-jobspy>=1.1.80",
     "langdetect>=1.0.9",
+    # mail: public-suffix-aware registrable domains for OTP scoping (B4, BF4); the
+    # list ships inside the wheel, nothing is fetched at runtime.
+    "publicsuffixlist>=1.0",
     # outreach (O1, BF24)
     "dnspython>=2.7",
     # console and notifiers (TM5, E6, E7, ADR-0008)

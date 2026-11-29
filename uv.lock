@@ -1890,6 +1890,15 @@ wheels = [
 ]
 
 [[package]]
+name = "publicsuffixlist"
+version = "1.1.2.20261114"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/78/3a/6269ef2a75db13e23be5fe75f31c3d8c4b62aea2c94397f028206c101647/publicsuffixlist-1.1.2.20261114.tar.gz", hash = "sha256:67dc369c63c7b6bfa62554a016972997a17a8eb37950d328099e476949642e84", size = 107089, upload-time = "2026-11-14T10:10:34.972Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/a3/a56b0f177ada88bf82f719b2ac583d8fe7313049577f90e8a48225310af9/publicsuffixlist-1.1.2.20261114-py3-none-any.whl", hash = "sha256:1ffcf243dfdbd379cda190d63788cca3245511c81294f4761b6222daab50736f", size = 109861, upload-time = "2026-11-14T10:10:33.459Z" },
+]
+
+[[package]]
 name = "pyasn1"
 version = "0.6.5"
 source = { registry = "https://pypi.org/simple" }
@@ -2705,6 +2714,7 @@ dependencies = [
     { name = "pillow" },
     { name = "platformdirs" },
     { name = "playwright" },
+    { name = "publicsuffixlist" },
     { name = "pydantic", extra = ["email"] },
     { name = "pydantic-settings" },
     { name = "pylatexenc" },
@@ -2757,6 +2767,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.0" },
     { name = "platformdirs", specifier = ">=4.3" },
     { name = "playwright", specifier = ">=1.49" },
+    { name = "publicsuffixlist", specifier = ">=1.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "pylatexenc", specifier = ">=2.10" },
