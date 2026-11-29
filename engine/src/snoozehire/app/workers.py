@@ -12,7 +12,9 @@ never lets one member's work reach another member's worker:
   for two members, whatever the settings say;
 * :class:`WorkerDriver` runs each model step in the step's member's worker, through a
   :class:`~snoozehire.server.workers.SupervisorProcessRunner` of their own, so the
-  kill switch cancels only that member's runs.
+  kill switch cancels only that member's runs. A run with engine tools reaches the
+  tool server at the address **that worker** uses for the engine (``mcp_url``), not
+  the engine's own bind address (``0.0.0.0`` on the server).
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.connectors import ConnectorHealth, SecretStore
 from snoozehire.contracts.driver import StepResult, StepSpec, StepStatus, Usage
 from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
-from snoozehire.mcp.access import ToolAccess
+from snoozehire.mcp.access import ToolAccess, ToolGrant
+from snoozehire.mcp.runs import ActiveRun
 from snoozehire.server.workers import SupervisorProcessRunner, WorkerEndpoint, WorkerUnavailable
 
 __all__ = ["WORKER_UNAVAILABLE", "WorkerBrowsers", "WorkerDriver"]
@@ -58,6 +61,24 @@ class WorkerBrowsers:
         return self._base.model_copy(update={"mode": BrowserMode.CDP, "cdp_url": endpoint.cdp_url})
 
 
+class _WorkerToolAccess:
+    """The engine's tool access, handing a member's runs the MCP URL their worker
+    reaches the engine at (``workers.json`` ``mcp_url``)."""
+
+    def __init__(self, inner: ToolAccess, mcp_url: str) -> None:
+        self._inner = inner
+        self._url = mcp_url
+
+    def grant(self, spec: StepSpec) -> ToolGrant:
+        """Issue the step's token (the engine's own grant) with the worker's MCP URL."""
+        grant = self._inner.grant(spec)
+        return ToolGrant(url=self._url, token=grant.token, claims=grant.claims)
+
+    def release(self, grant: ToolGrant) -> ActiveRun | None:
+        """Revoke the run's token and close the run."""
+        return self._inner.release(grant)
+
+
 class WorkerDriver:
     """A :class:`~snoozehire.contracts.driver.BrainDriver` that runs every step in the
     step's member's worker (one :class:`ClaudeCodeDriver` and supervisor per member)."""
@@ -75,7 +96,11 @@ class WorkerDriver:
             member_id: ClaudeCodeDriver(
                 settings,
                 secrets,
-                tool_access=tool_access,
+                tool_access=(
+                    _WorkerToolAccess(tool_access, endpoint.mcp_url)
+                    if tool_access is not None
+                    else None
+                ),
                 runner=SupervisorProcessRunner(endpoint),
             )
             for member_id, endpoint in self._endpoints.items()
