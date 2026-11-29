@@ -51,6 +51,7 @@ def _configs(number: str | None = "+15550100123") -> InMemoryConfigStore:
 def test_normalize_number() -> None:
     assert normalize_number("15550100123") == "+15550100123"
     assert normalize_number("+1 (555) 010-0123") == "+15550100123"
+    assert normalize_number("1 555 0100-123") == "+15550100123"  # the docstring example
     assert normalize_number("abc") == ""
 
 

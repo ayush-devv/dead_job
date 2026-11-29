@@ -69,7 +69,7 @@ FIXTURE_CLASSIFICATIONS: dict[str, PostClassification] = {
         role_title="Backend Engineer",
         company="Example Corp",
         call_to_action=CallToAction.EMAIL_ME,
-        contact_email="sam.seeker.example@gmail.com",
+        contact_email="sam_seeker_fixture@gmail.com",
         confidence=0.8,
     ),
     "Account Executives": PostClassification(

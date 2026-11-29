@@ -133,11 +133,11 @@ def _post(text: str, headline: str = "") -> LinkedInPost:
         ("Send your Aadhaar and PAN card with your CV.", "", ScamFlag.ID_DOCUMENTS),
         ("Upload your passport copy and bank details to proceed.", "", ScamFlag.ID_DOCUMENTS),
         (
-            "I am the HR manager at Acme. Email jobs.acme.hr@gmail.com",
+            "I am the HR manager at Acme. Email jobs_acme_hr@gmail.com",
             "HR Executive",
             ScamFlag.PERSONAL_DOMAIN_HR,
         ),
-        ("Hiring now, WhatsApp +91 90000 12345 for the offer letter.", "", ScamFlag.MESSENGER_ONLY),
+        ("Hiring now, WhatsApp +1 555 0100 199 for the offer letter.", "", ScamFlag.MESSENGER_ONLY),
         ("Join instantly via t.me/jobs_example", "", ScamFlag.MESSENGER_ONLY),
     ],
 )
@@ -154,7 +154,7 @@ def test_legitimate_posts_have_no_scam_flags() -> None:
         else:
             assert flags == [], post.post_id
     recruiter_on_whatsapp = _post(
-        "We're hiring SDEs. Apply at https://jobs.lever.co/acme/1 or WhatsApp me +91 90000 12345"
+        "We're hiring SDEs. Apply at https://jobs.lever.co/acme/1 or WhatsApp me +1 555 0100 199"
     )
     assert ScamFlag.MESSENGER_ONLY not in analyze_post(recruiter_on_whatsapp).scam_flags
 

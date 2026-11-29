@@ -64,8 +64,8 @@ def _server_secret(name: str) -> SecretRef:
 
 
 def normalize_number(raw: str) -> str:
-    """Return ``raw`` as E.164 with a leading ``+`` (``"91 98765-43210"`` ->
-    ``"+919876543210"``). Meta sends ``from`` without the plus sign."""
+    """Return ``raw`` as E.164 with a leading ``+`` (``"1 555 0100-123"`` ->
+    ``"+15550100123"``). Meta sends ``from`` without the plus sign."""
     digits = _DIGITS.sub("", raw)
     return f"+{digits}" if digits else ""
 

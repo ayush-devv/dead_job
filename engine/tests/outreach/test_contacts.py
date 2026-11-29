@@ -65,7 +65,7 @@ def test_candidates_follow_the_common_patterns() -> None:
 
 
 def test_domain_classification() -> None:
-    assert is_free_mail("someone@Gmail.com")
+    assert is_free_mail("someone_fixture@Gmail.com")
     assert not is_free_mail("lead@globex.example")
     assert is_disposable("x@mailinator.com")
     assert is_role_address("careers@globex.example")
@@ -170,7 +170,7 @@ async def test_published_address_is_verified_before_use() -> None:
                 opportunity_id="opp-1",
                 company="Acme Robotics",
                 name="Priya Raman",
-                published_emails=["someone@gmail.com", "Priya.Raman@acmerobotics.example"],
+                published_emails=["someone_fixture@gmail.com", "Priya.Raman@acmerobotics.example"],
             )
     assert result.outcome is FinderOutcome.VERIFIED
     assert result.contact is not None
@@ -305,7 +305,7 @@ async def test_no_domain_and_no_address() -> None:
         opportunity_id=None,
         company="Acme Robotics",
         name="Priya Raman",
-        published_emails=["someone@gmail.com"],
+        published_emails=["someone_fixture@gmail.com"],
     )
     assert result.outcome is FinderOutcome.UNVERIFIED  # personal address, unchecked
     nothing = await finder.find(member_id="asha", opportunity_id=None, company="Acme", name="P R")
@@ -345,7 +345,7 @@ def test_companies_and_domains_match() -> None:
     assert domain_matches_company("p@mail.acme-robotics.co.in", "Acme Robotics")
     assert domain_matches_company("x@careers.initech.example", "Initech Labs")
     assert domain_matches_company("x@hire.example", "Initech Labs", ["hire.example"])
-    assert not domain_matches_company("p@gmail.com", "Acme Robotics")
+    assert not domain_matches_company("p_fixture@gmail.com", "Acme Robotics")
     assert not domain_matches_company("p@globex.example", "Acme Robotics")
 
 
@@ -365,7 +365,7 @@ def test_genuineness_needs_both_company_and_domain() -> None:
     assert wrong_company.domain_match
     assert not wrong_company.company_match
     personal = check_genuineness(
-        post_company="Acme Robotics", poster_company="Acme Robotics", email="priya@gmail.com"
+        post_company="Acme Robotics", poster_company="Acme Robotics", email="priya_fixture@gmail.com"
     )
     assert not personal.passed
     assert "personal mailbox" in personal.reasons[0]
