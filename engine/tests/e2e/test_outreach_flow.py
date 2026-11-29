@@ -348,3 +348,25 @@ async def test_an_interrupted_send_stays_uncertain_after_a_restart(outreach: Out
     stored: OutreachMessage | None = await fresh.outreach.store.get_message(MEMBER, key.value)
     assert stored is not None
     assert stored.status is MessageStatus.SENDING
+
+
+async def test_the_follow_up_is_still_due_after_a_restart(outreach: Outreach) -> None:
+    """O5: the first email is in the durable sent log, so a fresh engine sends its one
+    follow-up when it is due (an in-memory store forgot it on every restart)."""
+    await outreach.email_me("7300000000000000004")
+    outreach.driver.queue(StepResult.ok(DRAFT), kind=StepKind.DRAFT_OUTREACH)
+    assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
+    [first] = outreach.to_poster()
+
+    await outreach.engine.close()
+    fresh = _engine(
+        outreach.data_dir, outreach.gmail, outreach.clock, FakeDriver(), outreach.reacher_url
+    )
+    outreach.engine = fresh
+    outreach.runtime = EngineRuntime(fresh, members=_members)
+    outreach.clock.advance(days=5, hours=1)
+    assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
+    _, follow = outreach.to_poster()
+    assert follow["In-Reply-To"] == first["Message-ID"]
+    assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
+    assert len(outreach.to_poster()) == 2
