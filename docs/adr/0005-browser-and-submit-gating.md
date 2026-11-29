@@ -89,3 +89,28 @@ ADR-0003 needs every side effect to go through engine tools, and the browser to 
   - discovery's `PlaywrightPageFetcher` and the collector and inbox readers' `BudgetedLinkedIn` for their own reads.
 
   Never hand those readers a gated-session page, or every load is counted twice. All of them use the member's one persistent profile (CDP attach in server mode).
+
+## Review notes (review round 1, browser fixes)
+
+- **The BF2 backstop is change-based.** It used to switch off for the whole session when the landing page already looked submitted. A "Thanks for applying!" footer or `?applied=1` in a post-supplied link was enough. Now `ConfirmationTracker` remembers every confirmation URL and visible text line already seen, and counts only a new one, after each `act`, in `observe` and while `submit_application` waits. FAQ wording ("Once your application is submitted, ...") is not a confirmation. A landing page that already looks submitted is not parked, because a JD footer would park every job.
+- **Pinned iframes count.** Page state, the backstop, the wall markers and the review-step rule read the main frame and every pinned child frame (Greenhouse embeds, iCIMS iframes). Rule 3 uses the headings of the frame that owns the target, plus the main frame's.
+- **What counts as a control.** Links are gated when their `href` is same-document (`#`, empty, `javascript:`) or they sit inside a form or dialog. `role=button` is gated even with an `href`. So are scripted elements (an `onclick`, or their own pointer cursor). An ordinary "Apply now" link to another page stays navigation.
+- **Container clicks.** `act` refuses click, check and uncheck on forms, dialogs, groups, radiogroups, headings and alerts. Every click goes through one helper, which:
+  - classifies the element at the actual click point (`elementFromPoint`);
+  - classifies every control inside the target;
+  - clicks at exactly that point.
+- **Dry-run write guard (H4).** In a dry run the session aborts:
+  - every non-GET request outside an act;
+  - every form post (non-GET navigation) unless the act clicks a step or navigation button (Next, Continue, Back, Verify code...).
+
+  XHR during an act (autosave, upload) still goes out. **Residual:** a control named like a step button can still post in a dry run, because multi-page forms post their steps. The backstop records it. `BrowserSettings.dry_run_blocks_writes` switches the guard off.
+- **Pinning is narrower (decision 4).** `pin_all_known_ats_hosts` is now False by default, so only the job's own portal hosts are pinned. Multi-tenant ATS hosts are also pinned to the apply URL's tenant (`hosts.tenant_of`: `jobs.lever.co/<company>`, `<company>.myworkdayjobs.com`...). On another tenant, typing, uploads, credentials, OTP entry and `submit_application` are refused. `submit_application` also checks the target's frame and the form's action (or the button's `formaction`).
+- **Secrets in outputs.** Every model-facing string is scrubbed of typed secrets, including URL-encoded forms:
+  - `observe` nodes, title and URL;
+  - `act` URL and detail;
+  - `extract` data;
+  - submit details;
+  - the trace.
+
+  One-time-code fields and filled password fields show `[secret]`. After a verification link, its token-like parts are masked in URLs.
+- **X6 is wired.** After a tier-2 run, `AgentApplyExecutor` writes a proposed adapter (after a submit) or a proposed playbook (after a park) to `<data>/members/<id>/proposals/`. A dry run writes nothing. Proposals are never applied, and a write failure never changes the outcome.

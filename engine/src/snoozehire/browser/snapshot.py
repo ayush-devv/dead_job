@@ -14,11 +14,15 @@ from .classify import ElementFacts
 from .walls import PageMarkers
 
 __all__ = [
+    "CLICK_POINT_JS",
     "COLLECT_JS",
     "FACTS_JS",
     "PAGE_JS",
+    "ClickPoint",
+    "FrameState",
     "PageState",
     "RawNode",
+    "click_point_from_js",
     "facts_from_js",
     "page_state_from_js",
     "raw_nodes_from_js",
@@ -95,6 +99,15 @@ const isSubmitControl = (c) => {
   if (tag === 'button') return (type === '' || type === 'submit') && !!c.form;
   return tag === 'input' && (type === 'submit' || type === 'image');
 };
+const isScripted = (el) => {
+  // A non-semantic element wired up as a control: an onclick attribute, or its own
+  // pointer cursor (not one inherited from a parent).
+  if (el.hasAttribute('onclick')) return true;
+  const cur = getComputedStyle(el).cursor;
+  if (cur !== 'pointer') return false;
+  const p = el.parentElement;
+  return !p || getComputedStyle(p).cursor !== 'pointer';
+};
 const stableSelector = (el) => {
   const tag = tagOf(el);
   const id = el.getAttribute('id');
@@ -126,7 +139,9 @@ const factsOf = (raw) => {
   const owner = el.form || el.closest('form');
   let formAction = '';
   try {
-    const raw = owner ? owner.getAttribute('action') : null;
+    // A submit button's own formaction attribute overrides its form's action.
+    const raw = el.hasAttribute('formaction') ? el.getAttribute('formaction')
+      : (owner ? owner.getAttribute('action') : null);
     formAction = raw ? new URL(raw, document.baseURI).href : '';
   } catch (e) { formAction = 'invalid:'; }
   return {
@@ -144,6 +159,8 @@ const factsOf = (raw) => {
     visible: isVisible(el), label_visible: labels.some(isVisible),
     disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
     frame_url: location.href, stable_selector: stableSelector(el), form_action: formAction,
+    raw_href: el.hasAttribute('href') ? (el.getAttribute('href') || '') : null,
+    scripted: isScripted(el),
   };
 };
 """
@@ -189,6 +206,7 @@ COLLECT_JS = (
       role, name: accName(el), value, checked, options, depth,
       required: !!(el.required || el.getAttribute('aria-required') === 'true'),
       disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      otp: (el.getAttribute('autocomplete') || '').toLowerCase().includes('one-time-code'),
       facts: factsOf(el),
     });
   }
@@ -244,10 +262,48 @@ PAGE_JS = (
 )
 """Read the page state: ``(maxChars) => {url, title, text, headings, markers, fingerprint}``."""
 
+CLICK_POINT_JS = (
+    "(e) => {"
+    + _HELPERS
+    + r"""
+  if (e.scrollIntoViewIfNeeded) e.scrollIntoViewIfNeeded(true);
+  else e.scrollIntoView({ block: 'center', inline: 'center' });
+  const inner = [...e.querySelectorAll('button,input,a,label,[role],[onclick]')]
+    .slice(0, 80).map(factsOf);
+  const r = e.getBoundingClientRect();
+  const left = Math.max(r.left, 0); const top = Math.max(r.top, 0);
+  const right = Math.min(r.right, window.innerWidth);
+  const bottom = Math.min(r.bottom, window.innerHeight);
+  if (right <= left || bottom <= top) return { point: null, hit: null, inside: false, inner };
+  const x = (left + right) / 2; const y = (top + bottom) / 2;
+  const hit = document.elementFromPoint(x, y);
+  const cs = getComputedStyle(e);
+  const bl = parseFloat(cs.borderLeftWidth) || 0; const bt = parseFloat(cs.borderTopWidth) || 0;
+  return { point: { x: x - r.left - bl, y: y - r.top - bt }, hit: hit ? factsOf(hit) : null,
+    inside: !!hit && (hit === e || e.contains(hit)), inner };
+}"""
+)
+"""Where a click on one element lands: the centre of its visible box (relative to its
+padding box, as Playwright's ``position`` wants it), the gate facts of the element at
+that point (``elementFromPoint``) and of every control inside the element."""
+
+
+@dataclass(frozen=True, slots=True)
+class FrameState:
+    """One pinned child frame as the gate sees it (Greenhouse embeds, iCIMS iframes)."""
+
+    url: str
+    text: str
+    headings: tuple[str, ...]
+
 
 @dataclass(frozen=True, slots=True)
 class PageState:
-    """The page as the gate sees it (URL, visible text, headings, wall markers)."""
+    """The page as the gate sees it (URL, visible text, headings, wall markers).
+
+    ``url``, ``text`` and ``headings`` are the main frame's; ``frames`` holds every
+    pinned child frame, ``markers`` and ``fingerprint`` cover all of them.
+    """
 
     url: str
     title: str
@@ -255,6 +311,56 @@ class PageState:
     headings: tuple[str, ...]
     markers: PageMarkers
     fingerprint: str
+    frames: tuple[FrameState, ...] = ()
+
+    @property
+    def documents(self) -> list[tuple[str, str]]:
+        """``(url, text)`` of the main frame and every pinned child frame."""
+        return [(self.url, self.text), *((f.url, f.text) for f in self.frames)]
+
+    def headings_for(self, frame_url: str | None) -> list[str]:
+        """The main frame's headings plus those of the child frame at ``frame_url``."""
+        headings = list(self.headings)
+        if frame_url and frame_url != self.url:
+            for frame in self.frames:
+                if frame.url == frame_url:
+                    headings.extend(frame.headings)
+        return headings
+
+    def with_frames(self, children: list[PageState]) -> PageState:
+        """Merge the states of pinned child frames into this main-frame state."""
+        if not children:
+            return self
+        markers = PageMarkers(
+            captcha_widget=self.markers.captcha_widget
+            or any(c.markers.captcha_widget for c in children),
+            password_field=self.markers.password_field
+            or any(c.markers.password_field for c in children),
+            widgets=(*self.markers.widgets, *(w for c in children for w in c.markers.widgets))[:5],
+        )
+        return PageState(
+            url=self.url,
+            title=self.title,
+            text=self.text,
+            headings=self.headings,
+            markers=markers,
+            fingerprint="|".join([self.fingerprint, *(c.fingerprint for c in children)]),
+            frames=tuple(FrameState(c.url, c.text, c.headings) for c in children),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ClickPoint:
+    """Result of :data:`CLICK_POINT_JS` for one element."""
+
+    position: tuple[float, float] | None
+    """Click offset from the element's padding box, or None when it is off screen."""
+    hit: ElementFacts | None
+    """Gate facts of the (closest control of the) element at the click point."""
+    inside: bool
+    """True when the element at the click point is the target or inside it."""
+    inner: tuple[ElementFacts, ...]
+    """Gate facts of the controls inside the target."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +376,8 @@ class RawNode:
     required: bool
     disabled: bool
     facts: ElementFacts
+    otp: bool = False
+    """The field is an ``autocomplete=one-time-code`` field: its value is never shown."""
 
 
 def _str(data: dict[str, Any], key: str, default: str = "") -> str:
@@ -285,6 +393,7 @@ def facts_from_js(raw: object) -> ElementFacts:
     """Build :class:`ElementFacts` from the ``FACTS_JS`` result."""
     data = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
     href = data.get("href")
+    raw_href = data.get("raw_href")
     return ElementFacts(
         tag=_str(data, "tag"),
         type=_str(data, "type"),
@@ -303,6 +412,33 @@ def facts_from_js(raw: object) -> ElementFacts:
         frame_url=_str(data, "frame_url"),
         stable_selector=_str(data, "stable_selector"),
         form_action=_str(data, "form_action"),
+        raw_href=raw_href if isinstance(raw_href, str) else None,
+        scripted=_bool(data, "scripted"),
+    )
+
+
+def click_point_from_js(raw: object) -> ClickPoint:
+    """Build :class:`ClickPoint` from the ``CLICK_POINT_JS`` result."""
+    data = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
+    point = data.get("point")
+    position: tuple[float, float] | None = None
+    if isinstance(point, dict):
+        coords = cast("dict[str, Any]", point)
+        x, y = coords.get("x"), coords.get("y")
+        if isinstance(x, int | float) and isinstance(y, int | float):
+            position = (float(x), float(y))
+    hit = data.get("hit")
+    inner_raw = data.get("inner")
+    inner = (
+        tuple(facts_from_js(item) for item in cast("list[object]", inner_raw))
+        if isinstance(inner_raw, list)
+        else ()
+    )
+    return ClickPoint(
+        position=position,
+        hit=facts_from_js(cast("object", hit)) if isinstance(hit, dict) else None,
+        inside=_bool(data, "inside"),
+        inner=inner,
     )
 
 
@@ -363,6 +499,7 @@ def raw_nodes_from_js(raw: object) -> list[RawNode]:
                 required=_bool(data, "required"),
                 disabled=_bool(data, "disabled"),
                 facts=facts_from_js(data.get("facts")),
+                otp=_bool(data, "otp"),
             )
         )
     return nodes

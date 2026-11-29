@@ -54,7 +54,28 @@ class BrowserSettings(BaseModel):
         ),
     )
     pin_all_known_ats_hosts: bool = Field(
-        default=True, description="Pin the known ATS hosts of every portal, not only the job's."
+        default=False,
+        description=(
+            "Pin the known ATS hosts of every portal, not only the job's own. Off by default: "
+            "those hosts are multi-tenant, so a link in untrusted JD or post text could lead "
+            "to another company's (or an attacker's) tenant."
+        ),
+    )
+    tenant_path_hosts: dict[str, str] = Field(
+        default_factory=dict[str, str],
+        description=(
+            "Extra multi-tenant hosts whose first path segment names the company, as "
+            "host -> portal family (see hosts.PATH_TENANT_HOSTS)."
+        ),
+    )
+    dry_run_blocks_writes: bool = Field(
+        default=True,
+        description=(
+            "In a dry run (H4), abort every non-GET request outside an act, and every form "
+            "post (non-GET navigation) except from a plain step button ('Next', "
+            "'Continue'). A control the gate missed then cannot submit during a dry run; a "
+            "flow that posts its steps from other controls stops early instead."
+        ),
     )
     auto_capture_pre_submit_evidence: bool = Field(
         default=True, description="submit_application saves BF3 evidence itself when missing."

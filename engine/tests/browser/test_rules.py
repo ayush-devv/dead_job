@@ -17,14 +17,17 @@ from snoozehire.browser.classify import (
     VerdictReason,
     classify_control,
     is_review_step,
+    is_step_name,
 )
-from snoozehire.browser.confirm import detect_confirmation
+from snoozehire.browser.confirm import ConfirmationTracker, detect_confirmation
 from snoozehire.browser.hosts import (
     HostPin,
     LiveSitesDisabled,
+    Tenant,
     host_matches,
     is_loopback_host,
     pins_for_job,
+    tenant_of,
 )
 from snoozehire.browser.interception import is_submission_request
 from snoozehire.browser.walls import PageMarkers, WallKind, detect_wall, raise_for_wall
@@ -47,8 +50,20 @@ def test_host_matching_and_pins() -> None:
         allowed_hosts=["acme.test"],
         portal=PortalKind.WORKDAY,
     )
-    assert {"careers.acme.test", "acme.test", "myworkdayjobs.com", "lever.co"} <= pins
+    # By default only the job's own portal is pinned: other multi-tenant ATS hosts are
+    # not reachable from a link in untrusted JD or post text.
+    assert {"careers.acme.test", "acme.test", "myworkdayjobs.com"} <= pins
+    assert "lever.co" not in pins
+    assert "smartrecruiters.com" not in pins
     assert "linkedin.com" not in pins
+    everything = pins_for_job(
+        apply_url="https://careers.acme.test/jobs/1",
+        allowed_hosts=["acme.test"],
+        portal=PortalKind.WORKDAY,
+        pin_all_known=True,
+    )
+    assert {"myworkdayjobs.com", "lever.co", "smartrecruiters.com"} <= everything
+    assert "linkedin.com" not in everything
     only = pins_for_job(
         apply_url="https://www.linkedin.com/jobs/view/1",
         allowed_hosts=[],
@@ -117,10 +132,55 @@ def _kind(url: str, text: str, **kw: Any) -> WallKind | None:
             False,
         ),
         (_facts(name="Done", in_dialog=True, in_form=False), False, True),
+        # Anchors styled as Submit (Taleo, iCIMS, custom portals): same-document hrefs
+        # and links inside a form are controls, not navigation.
+        (_facts(tag="a", role="link", name="Submit application", raw_href="#"), False, True),
+        (
+            _facts(tag="a", role="link", name="Submit application", raw_href="", in_form=False),
+            False,
+            True,
+        ),
+        (_facts(tag="a", role="link", name="Send", raw_href="javascript:void(0)"), False, True),
+        (_facts(tag="a", role="link", name="Apply", href="https://x/apply"), False, True),
+        (
+            _facts(tag="a", role="button", name="Finish", href="https://x/done", in_form=False),
+            False,
+            False,
+        ),
+        (_facts(tag="a", role="button", name="Finish", href="https://x/done"), False, True),
+        (
+            _facts(tag="div", role="", type="", name="Submit application", scripted=True),
+            False,
+            True,
+        ),
+        (_facts(tag="div", role="", type="", name="Submit application"), False, False),
+        (_facts(tag="a", role="link", name="Next", raw_href="#"), True, True),
+        (_facts(tag="a", role="link", name="Next", raw_href="#"), False, False),
+        (
+            _facts(tag="a", role="link", name="Read more", raw_href="#", in_form=False),
+            False,
+            False,
+        ),
     ],
 )
 def test_classify_control(facts: ElementFacts, review: bool, submit_like: bool) -> None:
     assert classify_control(facts, review_step=review).submit_like is submit_like
+
+
+def test_containers_and_step_names() -> None:
+    for role, tag in (
+        ("form", "form"),
+        ("heading", "h2"),
+        ("group", "fieldset"),
+        ("dialog", "div"),
+    ):
+        assert _facts(tag=tag, role=role, type="").is_container
+    assert not _facts().is_container
+    assert not _facts(tag="form", role="form", type="", scripted=True).is_button_like
+    for name in ("Next", "Continue \u2192", "Save and continue", "Back", "Verify code"):
+        assert is_step_name(name), name
+    for name in ("Go", "Submit application", "I agree to the terms", "Looks good"):
+        assert not is_step_name(name), name
 
 
 def test_strict_step_buttons() -> None:
@@ -162,10 +222,79 @@ def test_review_step_detection() -> None:
         ),
         ("https://x.test/apply", "Thank you for your interest in Acme.", None, False),
         ("https://x.test/thanksgiving-sale", "", None, False),
+        # FAQ wording is a condition, not a confirmation.
+        (
+            "https://x.test/apply",
+            "Once your application is submitted, we will email you.",
+            None,
+            False,
+        ),
+        ("https://x.test/apply", "When your application has been received, we reply.", None, False),
+        ("https://x.test/apply", "If your application was sent twice, tell us.", None, False),
     ],
 )
 def test_detect_confirmation(url: str, text: str, portal: PortalKind | None, found: bool) -> None:
     assert (detect_confirmation(url, text, portal=portal) is not None) is found
+
+
+def test_confirmation_tracker_reports_only_new_signals() -> None:
+    footer = "Apply now\nThanks for applying! Questions go to the team.\n"
+    tracker = ConfirmationTracker()
+    tracker.absorb([("https://x.test/jobs/1?applied=1", "Experience\n" + footer)])
+    assert tracker.baseline
+    # The same footer on the next step, and the same URL, are not new.
+    assert tracker.new([("https://x.test/jobs/1?applied=1", "Questions\n" + footer)]) is None
+    # A confirmation page is: new text, and a new confirmation URL.
+    page = "Thank you for applying!\nYour application has been submitted.\n" + footer
+    found = tracker.new([("https://x.test/jobs/1/step2", page)])
+    assert found is not None
+    assert found.text is not None
+    assert "submitted" in found.text.lower() or "thank you" in found.text.lower()
+    url_only = tracker.new([("https://x.test/jobs/1/thanks", "Questions\n" + footer)])
+    assert url_only is not None
+    assert url_only.url == "https://x.test/jobs/1/thanks"
+    # check() remembers what it saw.
+    assert tracker.check([("https://x.test/jobs/1/thanks", "Questions\n" + footer)]) is not None
+    assert tracker.check([("https://x.test/jobs/1/thanks", "Questions\n" + footer)]) is None
+    # A confirmation inside an iframe document counts too.
+    frame = ("https://boards.example.test/embed/confirmation", "Application received")
+    assert tracker.new([("https://x.test/jobs/1", footer), frame]) is not None
+
+
+@pytest.mark.parametrize(
+    ("url", "tenant"),
+    [
+        ("https://jobs.lever.co/acme/0a1b/apply", Tenant("lever", "acme")),
+        ("https://jobs.lever.co/Attacker/0a1b", Tenant("lever", "attacker")),
+        ("https://boards.greenhouse.io/acme/jobs/1", Tenant("greenhouse", "acme")),
+        ("https://job-boards.greenhouse.io/acme/jobs/1", Tenant("greenhouse", "acme")),
+        (
+            "https://boards.greenhouse.io/embed/job_app?for=acme&token=1",
+            Tenant("greenhouse", "acme"),
+        ),
+        ("https://jobs.ashbyhq.com/acme/1234/application", Tenant("ashby", "acme")),
+        ("https://jobs.ashbyhq.com/api/non-user-graphql", None),
+        ("https://jobs.smartrecruiters.com/Acme/123-x", Tenant("smartrecruiters", "acme")),
+        (
+            "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/u",
+            Tenant("smartrecruiters", "acme"),
+        ),
+        ("https://apply.workable.com/acme/j/ABC123/", Tenant("workable", "acme")),
+        ("https://acme.wd5.myworkdayjobs.com/en-US/careers", Tenant("workday", "acme")),
+        ("https://wd3.myworkdaysite.com/recruiting/acme/careers", Tenant("workday", "acme")),
+        ("https://careers-acme.icims.com/jobs/1", Tenant("icims", "careers-acme")),
+        ("https://careers.acme.test/jobs/1", None),
+        ("https://www.linkedin.com/jobs/view/1", None),
+    ],
+)
+def test_tenant_of(url: str, tenant: Tenant | None) -> None:
+    assert tenant_of(url) == tenant
+
+
+def test_tenant_of_extra_hosts() -> None:
+    extra = {"127.0.0.1": "acme-ats"}
+    assert tenant_of("http://127.0.0.1:8000/pages/form.html", extra) == Tenant("acme-ats", "pages")
+    assert tenant_of("http://127.0.0.1:8000/pages/form.html") is None
 
 
 # --------------------------------------------------------------------------- walls

@@ -30,6 +30,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from snoozehire.adapters import default_adapters
+from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.settings import BrowserSettings
 from snoozehire.browser.tools import register_browser_tools
 from snoozehire.config.paths import DATABASE_FILE, member_dir
@@ -320,7 +321,15 @@ def build_engine(
             tool_access=access,
         )
 
-    agent = AgentApplyExecutor(access, sessions, playbook_for=playbook_for)
+    agent = AgentApplyExecutor(
+        access,
+        sessions,
+        playbook_for=playbook_for,
+        # X6/B2: proposals from tier-2 runs, for review only (never applied, S3).
+        proposals=lambda member_id: ProposalWriter(
+            member_dir(data_dir, member_id) / "proposals", clock=clock
+        ),
+    )
     executor = AdapterApplyExecutor(
         list(adapters) if adapters is not None else default_adapters(),
         sessions,

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Containers</title>
+<style>
+  #tiny { display: inline-block; margin: 0; padding: 0; }
+  #tiny button { margin: 0; }
+  #wrap { display: inline-block; padding: 0; }
+  #panel { position: relative; width: 600px; height: 160px; border: 1px solid #999; }
+  #panel button { position: absolute; right: 4px; bottom: 4px; }
+</style>
+</head>
+<body>
+<h2 id="title">Step 1 of 1</h2>
+<form id="tiny" action="/container-submit" method="post">
+  <button type="submit" id="go">Submit application</button>
+</form>
+<form id="other" action="/container-submit" method="post">
+  <label for="city">City</label>
+  <input id="city" name="city">
+  <div id="wrap" role="button" aria-label="Options" tabindex="0">
+    <button type="submit" id="inner-go">Submit application</button>
+  </div>
+  <div id="panel" role="button" aria-label="Panel" tabindex="0">
+    <p>Click anywhere on this panel to expand it.</p>
+    <button type="submit" id="corner-go">Submit application</button>
+  </div>
+</form>
+</body>
+</html>

@@ -188,7 +188,10 @@ async def test_backstop_consumes_key_even_at_cap(harness: Harness) -> None:
 
 async def test_confirmation_already_on_page_is_not_unplanned(harness: Harness) -> None:
     session = await harness.open("pages/thanks.html")
-    out = await session.act(ActInput(target="css=h1", action=ActAction.CLICK))
+    # A heading is a container, never a click target (a click lands on its centre).
+    heading = await session.act(ActInput(target="css=h1", action=ActAction.CLICK))
+    assert heading.refused is GateRefusalCode.UNKNOWN_TARGET
+    out = await session.act(ActInput(target="css=p", action=ActAction.CLICK))
     assert out.ok
     assert out.confirmation_detected
     assert not out.submitted_unplanned

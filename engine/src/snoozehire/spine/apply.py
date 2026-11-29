@@ -6,14 +6,21 @@ pinning and the BF2 backstop always apply. Neither ever decides that a job was
 submitted from what a model *says*: the outcome comes from what the engine observed,
 namely the ``submit_application`` output, the ``act`` backstop flags and ``park_job``
 requests (ADR-0001 design rule 1).
+
+A tier-2 run is the generic flow for a portal no tier-1 adapter claims (B2). When it
+submits, its masked trace becomes a proposed adapter; when it parks, a proposed
+playbook (X6). Proposals go to the member's proposals directory only: nothing is
+applied, and a failure to write one never changes the outcome.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
 
 from snoozehire.adapters.base import SubmittedDuringFill
+from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
     ApplyAdapter,
@@ -117,6 +124,8 @@ APPLY_INSTRUCTIONS = (
 
 _APPLY_TIMEOUT_S = 1800.0
 """T6: never more than 30 minutes per application before parking."""
+
+_log = logging.getLogger(__name__)
 
 
 def allowed_hosts(apply_url: str, portal: PortalKind) -> list[str]:
@@ -303,12 +312,14 @@ class AgentApplyExecutor:
         playbook_for: Callable[[PortalKind], str | None] = lambda portal: None,
         model_tier: ModelTier = ModelTier.STANDARD,
         instructions: str = APPLY_INSTRUCTIONS,
+        proposals: Callable[[MemberId], ProposalWriter] | None = None,
     ) -> None:
         self._access = access
         self._sessions = sessions
         self._playbook_for = playbook_for
         self._tier = model_tier
         self._instructions = instructions
+        self._proposals = proposals
 
     def known_portal(self, posting: JobPosting) -> bool:
         """Tier 2 always counts as an unknown portal (40 turns, T7)."""
@@ -333,8 +344,10 @@ class AgentApplyExecutor:
         """Run the model with the job's tools; the outcome comes from the record."""
         playbook = self._playbook_for(job.portal)
         result: StepResult | None = None
+        traced: TracedSession | None = None
         try:
             async with self._sessions.open(job) as session:
+                traced = session if isinstance(session, TracedSession) else None
                 recorder = RecordingSession(session)
                 with self._access.staged(
                     job.member_id,
@@ -346,9 +359,33 @@ class AgentApplyExecutor:
                 record = recorder.record
                 for run in staged.runs:
                     record.parks.extend(run.record.parks)
+            outcome = outcome_from_run(record, result)
         except Parked as exc:
-            return ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
-        return outcome_from_run(record, result)
+            outcome = ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
+        self._learn(job, outcome, traced)
+        return outcome
+
+    def _learn(self, job: ApplyJob, outcome: ApplyOutcome, traced: TracedSession | None) -> None:
+        """X6/B2: propose an adapter after a submit, a playbook after a park. Only ever
+        written to the member's proposals directory; never applied (S3)."""
+        if self._proposals is None or traced is None or job.dry_run:
+            return
+        host = (urlsplit(job.apply_url).hostname or "").lower()
+        if not host:
+            return
+        trace = list(traced.trace)
+        try:
+            writer = self._proposals(job.member_id)
+            if outcome.status is ApplyStatus.SUBMITTED:
+                writer.propose(member_id=job.member_id, portal_host=host, trace=trace)
+            elif outcome.status is ApplyStatus.PARKED:
+                park = outcome.park
+                reason = f"{park.reason.value}: {park.detail}" if park else outcome.reason
+                writer.propose_playbook(
+                    member_id=job.member_id, portal_host=host, trace=trace, reason=reason
+                )
+        except (OSError, ValueError) as exc:
+            _log.warning("could not write the X6 proposal: %s", type(exc).__name__)
 
 
 # --------------------------------------------------------------------------- tier 1

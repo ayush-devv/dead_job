@@ -5,20 +5,28 @@ page (ADR-0005, R1, S3, SEC1, BF2-BF5, S1, S7).
 
 * **Domain pinning.** Top-level navigations (``goto``, clicks, redirects, popups) are
   routed through the pin; off-domain ones are aborted. Typing is refused on pages and
-  frames outside the pin. With ``live`` off, no non-loopback host is reachable at all.
-* **Submit gate.** ``act`` refuses submit-like controls (see :mod:`.classify`) and never
-  sends Enter in a single-line field; there is no key-press or script action. While the
-  gate is closed, known ATS submission endpoints are aborted (:mod:`.interception`).
+  frames outside the pin, and on another company's tenant of a multi-tenant ATS
+  (:func:`~.hosts.tenant_of`). With ``live`` off, no non-loopback host is reachable.
+* **Submit gate.** ``act`` refuses submit-like controls (see :mod:`.classify`), refuses
+  clicks on containers, checks the element under the actual click point and every
+  control inside the target, and never sends Enter in a single-line field; there is no
+  key-press or script action. While the gate is closed, known ATS submission endpoints
+  are aborted (:mod:`.interception`); in a dry run, every write request outside an act
+  and every form post that is not a plain step button is aborted too (H4).
   ``submit_application`` is the only way to press Submit, after the kill switch, tracker
-  re-check (A7), ATS-loop, evidence (BF3), idempotency and cap checks.
-* **BF2 backstop** after every ``act``: a newly detected confirmation marks the
-  opportunity ``submitted_unplanned`` and consumes its idempotency key.
+  re-check (A7), pinning and tenant, ATS-loop, evidence (BF3), idempotency and cap checks.
+* **BF2 backstop** after every ``act``: a confirmation that was not seen before in this
+  session (in the main frame or any pinned frame) marks the opportunity
+  ``submitted_unplanned`` and consumes its idempotency key. Confirmation-like text that
+  was already on the landing page stays known and never switches the backstop off.
 * **Walls.** CAPTCHA and bot walls raise :class:`~snoozehire.contracts.errors.Blocked`
   (park, BF5); an expired sign-in parks with "sign in again"; a LinkedIn warning pauses
   every module (S7).
 * **LinkedIn budget.** Every LinkedIn navigation and action is charged and paced (S1).
 * **Secrets.** ``fill_credential`` and ``fill_otp`` type secrets inside the engine; they
-  never appear in outputs, logs, traces or evidence (SEC1, B4).
+  never appear in outputs, logs, traces or evidence (SEC1, B4). Every model-facing string
+  is scrubbed of the typed secrets, OTP and password fields show ``[secret]``, and a
+  verification link's tokens are masked in URLs.
 """
 
 from __future__ import annotations
@@ -33,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, quote_plus, urlsplit
 
 from playwright.async_api import (
     BrowserContext,
@@ -42,6 +50,7 @@ from playwright.async_api import (
     Frame,
     Locator,
     Page,
+    Position,
     Request,
     Response,
     Route,
@@ -103,20 +112,29 @@ from snoozehire.contracts.tools import (
     UploadArtifact,
 )
 
-from .classify import ElementFacts, classify_control, is_review_step
-from .confirm import Confirmation, detect_confirmation
+from .classify import (
+    ElementFacts,
+    GateVerdict,
+    VerdictReason,
+    classify_control,
+    is_review_step,
+    is_step_name,
+)
+from .confirm import Confirmation, ConfirmationTracker, detect_confirmation
 from .evidence import EvidenceStore, TraceEntry
 from .extract import extract_fields
-from .hosts import HostPin, host_matches, host_of, pins_for_job
+from .hosts import HostPin, host_matches, host_of, pins_for_job, tenant_of
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
 from .services import AccountLookup, ApplyEvents, AtsGate
 from .settings import BrowserSettings
 from .snapshot import (
+    CLICK_POINT_JS,
     COLLECT_JS,
     FACTS_JS,
     PAGE_JS,
     PageState,
+    click_point_from_js,
     facts_from_js,
     page_state_from_js,
     raw_nodes_from_js,
@@ -133,6 +151,12 @@ _CLICK_LIKE = frozenset({ActAction.CLICK, ActAction.CHECK, ActAction.UNCHECK})
 """Actions that can end in a click, so the submit gate classifies their target."""
 _TYPING = frozenset({ActAction.TYPE, ActAction.SELECT, ActAction.UPLOAD})
 _OTP_MASK = "input[autocomplete='one-time-code']"
+_MASK = "[secret]"
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_STEP_WINDOW = "step"
+"""Dry-run write window of a plain step button: form posts and XHR may go out."""
+_FIELDS_WINDOW = "fields"
+"""Dry-run write window of any other act: XHR (autosave, upload) only, no form post."""
 _INVALID_FIELDS_JS = """(e) => {
   const c = e.closest('button,input') || e;
   const f = c.form || e.closest('form');
@@ -229,6 +253,12 @@ class GatedSession:
         self._endpoints = tuple(
             re.compile(p, re.IGNORECASE) for p in settings.extra_submission_endpoints
         )
+        self._tenant_hosts = dict(settings.tenant_path_hosts)
+        apply_tenant = tenant_of(job.apply_url, self._tenant_hosts)
+        self._tenants: dict[str, str] = (
+            {apply_tenant.family: apply_tenant.name} if apply_tenant is not None else {}
+        )
+        """The job's own tenant per multi-tenant ATS family, from the apply URL."""
         self._lock = asyncio.Lock()
         self._pages: set[Page] = {page}
         self._popups: list[Page] = []
@@ -236,6 +266,8 @@ class GatedSession:
         self._gate_open = False
         self._blocked_navigations: list[str] = []
         self._blocked_submissions: list[str] = []
+        self._blocked_writes: list[str] = []
+        self._write_window: str | None = None
         self._status: ApplyStatus | None = None
         self._secret_values: set[str] = set()
         self._mask_selectors: set[str] = set()
@@ -245,7 +277,7 @@ class GatedSession:
         self._noop_repeats = 0
         self._last_status: int | None = None
         self._evidence_fp: dict[EvidenceKind, str] = {}
-        self._baseline_conf = False
+        self._confirmations = ConfirmationTracker(job.portal)
         self._closed = False
         self._tasks: set[asyncio.Future[None]] = set()
         self.trace: list[TraceEntry] = []
@@ -361,9 +393,31 @@ class GatedSession:
                 _log.info("blocked submission request to %s (gate closed)", host_of(url))
                 await route.abort(code)
                 return
+            if self._blocks_write(request):
+                self._blocked_writes.append(url[:300])
+                _log.info("dry run: blocked a %s to %s", request.method, host_of(url))
+                await route.abort(code)
+                return
             await route.continue_()
         except PlaywrightError:
             return
+
+    def _blocks_write(self, request: Request) -> bool:
+        """Dry run (H4): no write request outside an act, no form post outside a plain
+        step button, so a control the gate missed cannot submit."""
+        if not (self._job.dry_run and self._settings.dry_run_blocks_writes) or self._gate_open:
+            return False
+        if request.method.upper() in _READ_METHODS:
+            return False
+        window = self._write_window
+        if window is None:
+            return True
+        if window == _STEP_WINDOW:
+            return False
+        try:
+            return request.is_navigation_request()
+        except PlaywrightError:
+            return True
 
     def _on_download(self, download: Download) -> None:
         """Never keep a file a page pushes (S4: never install software from a page)."""
@@ -418,6 +472,23 @@ class GatedSession:
             raise ModulePaused(self._deps.module.value, reason.value)
 
     async def _state(self) -> PageState:
+        """The main frame's state merged with every pinned child frame's (BF2, BF5)."""
+        main = await self._main_state()
+        children: list[PageState] = []
+        limit = max(0.5, self._settings.settle_timeout_ms / 1000)
+        for frame in self._page.frames:
+            if frame == self._page.main_frame or not self._pin.allows_url(frame.url):
+                continue
+            try:
+                raw: object = await asyncio.wait_for(
+                    frame.evaluate(PAGE_JS, self._settings.max_text_chars), timeout=limit
+                )
+            except (PlaywrightError, TimeoutError):
+                continue  # detached or still loading: the next state read sees it
+            children.append(page_state_from_js(raw))
+        return main.with_frames(children)
+
+    async def _main_state(self) -> PageState:
         for attempt in range(3):
             try:
                 raw: object = await self._page.evaluate(PAGE_JS, self._settings.max_text_chars)
@@ -473,19 +544,68 @@ class GatedSession:
         outcome: str = "ok",
         detail: str = "",
     ) -> None:
+        scrub = self._scrub
         self.trace.append(
             TraceEntry(
                 at=self._deps.clock().isoformat(),
                 action=action,
-                target=target,
-                selector=facts.stable_selector if facts else "",
-                label=facts.name[:200] if facts else "",
+                target=scrub(target),
+                selector=scrub(facts.stable_selector) if facts else "",
+                label=scrub(facts.name[:200]) if facts else "",
                 value_hint=value_hint,
-                url=(url or self._page.url)[:500],
+                url=scrub(url or self._page.url)[:500],
                 outcome=outcome,
-                detail=detail[:300],
+                detail=scrub(detail)[:300],
             )
         )
+
+    # ------------------------------------------------------------------ secrets in outputs
+
+    def _secret_forms(self) -> list[str]:
+        """Every typed secret plus its URL-encoded forms, longest first."""
+        forms: set[str] = set()
+        for secret in self._secret_values:
+            if len(secret) < 4:
+                continue
+            forms.update({secret, quote(secret, safe=""), quote_plus(secret)})
+        return sorted(forms, key=len, reverse=True)
+
+    def _scrub(self, text: str) -> str:
+        """Replace every typed secret in a model-facing string (SEC1, B4)."""
+        if not text or not self._secret_values:
+            return text
+        for secret in self._secret_forms():
+            if secret in text:
+                text = text.replace(secret, _MASK)
+        return text
+
+    def _scrub_json(self, value: object) -> object:
+        if isinstance(value, str):
+            return self._scrub(value)
+        if isinstance(value, list):
+            return [self._scrub_json(v) for v in cast("list[object]", value)]
+        if isinstance(value, dict):
+            items = cast("dict[object, object]", value).items()
+            return {k: self._scrub_json(v) for k, v in items}
+        return value
+
+    def _add_link_secrets(self, url: str) -> None:
+        """The token-like parts of a verification link are secrets (B4): URLs shown to the
+        model afterwards keep their host and path but read ``token=[secret]``."""
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            self._secret_values.add(url)
+            return
+        for values in parse_qs(parts.query).values():
+            self._secret_values.update(v for v in values if len(v) >= 6)
+        self._secret_values.update(
+            seg
+            for seg in parts.path.split("/")
+            if len(seg) >= 16 or (len(seg) >= 8 and any(c.isdigit() for c in seg))
+        )
+        if len(parts.fragment) >= 6:
+            self._secret_values.add(parts.fragment)
 
     def _form_key(self, url: str) -> str:
         parts = urlsplit(url)
@@ -521,7 +641,11 @@ class GatedSession:
     def _refuse(self, code: GateRefusalCode, detail: str) -> ActOutput:
         self._trace("refused", outcome=code.value, detail=detail)
         return ActOutput(
-            ok=False, refused=code, detail=detail, url=self._page.url, page_changed=False
+            ok=False,
+            refused=code,
+            detail=self._scrub(detail),
+            url=self._scrub(self._page.url),
+            page_changed=False,
         )
 
     def _mask_locators(self) -> list[Locator]:
@@ -558,9 +682,9 @@ class GatedSession:
                 raise DomainNotAllowed(host_of(self._blocked_navigations[-1]))
             status = response.status if response is not None else None
             state = await self._state()
-            self._baseline_conf = (
-                detect_confirmation(state.url, state.text, portal=self._job.portal) is not None
-            )
+            # A GET the engine chose cannot submit anything: whatever confirmation-like
+            # text or URL the page shows now is known, so only a new one counts later.
+            self._confirmations.absorb(state.documents)
             self._trace("goto", target=url[:300], url=state.url, detail=f"HTTP {status}")
             await self._check_walls(state, status=status)
             self._note_form(state.url)
@@ -572,7 +696,6 @@ class GatedSession:
             state = await self._state()
             await self._backstop(state)
             await self._check_walls(state)
-            review = is_review_step(list(state.headings))
             for ref in self._refs.values():
                 with contextlib.suppress(PlaywrightError):
                     await ref.handle.dispose()
@@ -586,6 +709,7 @@ class GatedSession:
                 if remaining <= 0:
                     truncated = True
                     break
+                review = is_review_step(state.headings_for(frame.url))
                 frame_nodes, frame_truncated = await self._collect(
                     frame, remaining, review, len(nodes)
                 )
@@ -593,7 +717,10 @@ class GatedSession:
                 truncated = truncated or frame_truncated
             self._trace("observe", detail=f"{len(nodes)} nodes")
             return ObserveOutput(
-                url=state.url, title=state.title[:300], nodes=nodes, truncated=truncated
+                url=self._scrub(state.url),
+                title=self._scrub(state.title)[:300],
+                nodes=nodes,
+                truncated=truncated,
             )
 
     async def _collect(
@@ -619,21 +746,25 @@ class GatedSession:
                 continue
             ref = f"e{offset + len(nodes) + 1}"
             self._refs[ref] = _Ref(element, frame)
-            verdict = classify_control(
-                raw.facts,
-                review_step=review,
-                allow_step_advance_submit=self._settings.allow_step_advance_submit,
+            verdict = self._classify(raw.facts, review)
+            value = raw.value
+            masked = (
+                raw.otp
+                or raw.facts.password
+                or (raw.facts.stable_selector and raw.facts.stable_selector in self._mask_selectors)
             )
+            if value and masked:
+                value = _MASK
             nodes.append(
                 SnapshotNode(
                     ref=ref,
                     role=raw.role[:50],
-                    name=raw.name[:200],
-                    value=raw.value,
+                    name=self._scrub(raw.name[:200]),
+                    value=self._scrub(value) if value else value,
                     required=raw.required,
                     disabled=raw.disabled,
                     checked=raw.checked,
-                    options=list(raw.options[:60]),
+                    options=[self._scrub(o) for o in raw.options[:60]],
                     depth=raw.depth,
                     submit_like=verdict.submit_like,
                 )
@@ -646,7 +777,11 @@ class GatedSession:
             await self._guard()
             html = await self._page.content()
             self._trace("extract")
-            return extract_fields(html, request.json_schema)
+            out = extract_fields(html, request.json_schema)
+            if not self._secret_values:
+                return out
+            data = cast("dict[str, object]", self._scrub_json(dict(out.data)))
+            return out.model_copy(update={"data": data})
 
     async def act(self, request: ActInput) -> ActOutput:
         """One gated action, then the BF2 backstop (ADR-0005)."""
@@ -683,21 +818,28 @@ class GatedSession:
                 ok=False,
                 refused=GateRefusalCode.ALREADY_SUBMITTED,
                 detail="BF2 backstop: an earlier action submitted the form",
-                url=before.url,
+                url=self._scrub(before.url),
                 page_changed=False,
                 confirmation_detected=True,
                 submitted_unplanned=True,
             )
-        self._gate_check(request, facts, review_step=is_review_step(list(before.headings)))
+        # Rule 3 looks at the frame that owns the target (plus the main frame).
+        review = is_review_step(before.headings_for(facts.frame_url))
+        verdict = self._gate_check(request, facts, review_step=review)
         upload_path = self._upload_path(request) if request.action is ActAction.UPLOAD else None
         await self._charge_linkedin(self._page.url, request.action.value)
         nav_before = len(self._blocked_navigations)
         sub_before = len(self._blocked_submissions)
-        error = await self._perform(request, handle, facts, upload_path)
-        if self._settings.post_act_grace_ms:
-            await asyncio.sleep(self._settings.post_act_grace_ms / 1000)
-        await self._settle()
-        switched = await self._adopt_popups()
+        writes_before = len(self._blocked_writes)
+        self._write_window = self._window_for(request, facts, verdict, review)
+        try:
+            error = await self._perform(request, handle, facts, upload_path, review)
+            if self._settings.post_act_grace_ms:
+                await asyncio.sleep(self._settings.post_act_grace_ms / 1000)
+            await self._settle()
+            switched = await self._adopt_popups()
+        finally:
+            self._write_window = None
         after = await self._state()
         hint = (
             f"<typed {len(request.value or '')} chars>"
@@ -705,7 +847,8 @@ class GatedSession:
             else (request.value or (request.artifact.value if request.artifact else ""))
         )
         unplanned = await self._backstop(after)
-        if len(self._blocked_navigations) > nav_before and not unplanned:
+        blocked = self._blocked_since(nav_before, sub_before, writes_before)
+        if blocked is not None and not unplanned:
             self._trace(
                 request.action.value,
                 target=request.target,
@@ -713,22 +856,11 @@ class GatedSession:
                 value_hint=hint,
                 outcome="blocked",
             )
-            raise _Refused(
-                GateRefusalCode.OFF_DOMAIN_NAVIGATION,
-                f"navigation to {host_of(self._blocked_navigations[-1])} is not pinned",
-            )
-        if len(self._blocked_submissions) > sub_before and not unplanned:
-            self._trace(
-                request.action.value,
-                target=request.target,
-                facts=facts,
-                value_hint=hint,
-                outcome="blocked",
-            )
-            raise _Refused(
-                GateRefusalCode.GATE_CLOSED, "this control tried to submit; use submit_application"
-            )
-        conf_after = detect_confirmation(after.url, after.text, portal=self._job.portal)
+            raise _Refused(*blocked)
+        conf_after = any(
+            detect_confirmation(url, text, portal=self._job.portal) is not None
+            for url, text in after.documents
+        )
         changed = switched or after.fingerprint != before.fingerprint
         if changed:
             self._noop_key, self._noop_repeats = None, 0
@@ -749,14 +881,61 @@ class GatedSession:
         self._note_form(after.url)
         return ActOutput(
             ok=error is None,
-            detail=error
-            or ("BF2 backstop: the form was submitted by this action" if unplanned else ""),
-            url=after.url,
+            detail=self._scrub(
+                error
+                or ("BF2 backstop: the form was submitted by this action" if unplanned else "")
+            ),
+            url=self._scrub(after.url),
             navigated=switched or after.url != before.url,
             page_changed=changed,
-            confirmation_detected=conf_after is not None,
+            confirmation_detected=conf_after,
             submitted_unplanned=unplanned,
         )
+
+    def _blocked_since(
+        self, nav_before: int, sub_before: int, writes_before: int
+    ) -> tuple[GateRefusalCode, str] | None:
+        """The refusal for a request the routes aborted during this act, if any."""
+        if len(self._blocked_navigations) > nav_before:
+            host = host_of(self._blocked_navigations[-1])
+            return GateRefusalCode.OFF_DOMAIN_NAVIGATION, f"navigation to {host} is not pinned"
+        if len(self._blocked_submissions) > sub_before:
+            return (
+                GateRefusalCode.GATE_CLOSED,
+                "this control tried to submit; use submit_application",
+            )
+        if len(self._blocked_writes) > writes_before:
+            return (
+                GateRefusalCode.GATE_CLOSED,
+                "dry run (H4): this action tried to send the form; nothing was sent",
+            )
+        return None
+
+    def _window_for(
+        self, request: ActInput, facts: ElementFacts, verdict: GateVerdict | None, review: bool
+    ) -> str:
+        """Which writes a dry run lets this act make (see :meth:`_blocks_write`)."""
+        if request.action is not ActAction.CLICK:
+            return _FIELDS_WINDOW
+        step = verdict is not None and verdict.reason is VerdictReason.STEP_ADVANCE
+        if step or (not review and is_step_name(facts.name)):
+            return _STEP_WINDOW
+        return _FIELDS_WINDOW
+
+    def _classify(self, facts: ElementFacts, review_step: bool) -> GateVerdict:
+        return classify_control(
+            facts,
+            review_step=review_step,
+            allow_step_advance_submit=self._settings.allow_step_advance_submit,
+        )
+
+    def _tenant_ok(self, url: str) -> bool:
+        """False when ``url`` is on another company's tenant of the job's ATS (S3)."""
+        tenant = tenant_of(url, self._tenant_hosts)
+        if tenant is None:
+            return True
+        own = self._tenants.get(tenant.family)
+        return own is None or own == tenant.name
 
     def _typing_pinned(self, facts: ElementFacts) -> None:
         urls = [self._page.url, facts.frame_url or self._page.url]
@@ -767,15 +946,24 @@ class GatedSession:
                 self._pin.check_typing(url)
             except DomainNotAllowed as exc:
                 raise _Refused(GateRefusalCode.OFF_DOMAIN_TYPING, exc.message) from exc
+            if not self._tenant_ok(url):
+                raise _Refused(
+                    GateRefusalCode.OFF_DOMAIN_TYPING,
+                    f"{host_of(url)} shows another company's portal, not this job's",
+                )
 
-    def _gate_check(self, request: ActInput, facts: ElementFacts, *, review_step: bool) -> None:
+    def _gate_check(
+        self, request: ActInput, facts: ElementFacts, *, review_step: bool
+    ) -> GateVerdict | None:
         action = request.action
+        verdict: GateVerdict | None = None
         if action in _CLICK_LIKE or (action is ActAction.UPLOAD and not facts.file_input):
-            verdict = classify_control(
-                facts,
-                review_step=review_step,
-                allow_step_advance_submit=self._settings.allow_step_advance_submit,
-            )
+            if facts.is_container:
+                raise _Refused(
+                    GateRefusalCode.UNKNOWN_TARGET,
+                    f"a {facts.role} is not a control: act on the control inside it",
+                )
+            verdict = self._classify(facts, review_step)
             if verdict.submit_like:
                 raise _Refused(
                     GateRefusalCode.SUBMIT_LIKE_CONTROL,
@@ -801,6 +989,7 @@ class GatedSession:
                 )
         if action is ActAction.SELECT and facts.tag != "select":
             raise _Refused(GateRefusalCode.UNKNOWN_TARGET, "not a native select; click the option")
+        return verdict
 
     def _upload_path(self, request: ActInput) -> Path:
         artifact = (
@@ -823,18 +1012,21 @@ class GatedSession:
         handle: ElementHandle,
         facts: ElementFacts,
         upload_path: Path | None,
+        review: bool,
     ) -> str | None:
         limit = self._settings.action_timeout_ms
         try:
             match request.action:
                 case ActAction.CLICK:
-                    await self._click(handle, facts)
+                    await self._click(handle, facts, review)
                 case ActAction.TYPE:
                     await handle.fill(request.value or "", timeout=limit)
                 case ActAction.SELECT:
                     await self._select(handle, request.value or "")
                 case ActAction.CHECK | ActAction.UNCHECK:
-                    await self._set_checked(handle, facts, request.action is ActAction.CHECK)
+                    await self._set_checked(
+                        handle, facts, request.action is ActAction.CHECK, review
+                    )
                 case ActAction.UPLOAD:
                     if upload_path is None:
                         return "upload failed: no file"
@@ -842,7 +1034,7 @@ class GatedSession:
                         await handle.set_input_files(upload_path, timeout=limit)
                     else:
                         async with self._page.expect_file_chooser(timeout=limit) as chooser_info:
-                            await handle.click(timeout=limit)
+                            await self._safe_click(handle, review)
                         chooser = await chooser_info.value
                         await chooser.set_files(upload_path, timeout=limit)
                 case ActAction.SCROLL:
@@ -852,24 +1044,53 @@ class GatedSession:
             return f"{request.action.value} failed: {exc.message.splitlines()[0][:200]}"
         return None
 
-    async def _click(self, handle: ElementHandle, facts: ElementFacts) -> None:
+    async def _click(self, handle: ElementHandle, facts: ElementFacts, review: bool) -> None:
         if not facts.visible:
-            await self._click_label(handle)
+            await self._click_label(handle, review)
             return
         try:
-            await handle.click(timeout=self._settings.action_timeout_ms)
+            await self._safe_click(handle, review)
         except PlaywrightError:
             if facts.tag == "input" and facts.type in {"radio", "checkbox"}:
-                await self._click_label(handle)
+                await self._click_label(handle, review)
             else:
                 raise
 
-    async def _click_label(self, handle: ElementHandle) -> None:
+    async def _click_label(self, handle: ElementHandle, review: bool) -> None:
         label = (await handle.evaluate_handle("e => (e.labels && e.labels[0]) || e")).as_element()
         if label is None:
             msg = "element is not visible"
             raise PlaywrightError(msg)
-        await label.click(timeout=self._settings.action_timeout_ms)
+        await self._safe_click(label, review)
+
+    async def _safe_click(self, handle: ElementHandle, review: bool) -> None:
+        """Click where the gate looked: the centre of the element's visible box.
+
+        The element at that point (``elementFromPoint`` in the element's own frame) and
+        every control inside the element are classified first, so a click on a wrapper,
+        a label or a small form can never land on a Submit control (ADR-0005)."""
+        point = click_point_from_js(await handle.evaluate(CLICK_POINT_JS))
+        checked = [point.hit] if point.hit is not None else []
+        for facts in [*checked, *point.inner]:
+            if self._classify(facts, review).submit_like:
+                where = "lands on" if facts is point.hit else "would also reach"
+                raise _Refused(
+                    GateRefusalCode.SUBMIT_LIKE_CONTROL,
+                    f"this click {where} {facts.name[:80]!r}, a Submit control; "
+                    "only submit_application may press it",
+                )
+        hit = point.hit
+        href = (hit.href or "") if hit is not None else ""
+        if href.lower().startswith(("http://", "https://")) and not self._pin.allows_url(href):
+            raise _Refused(
+                GateRefusalCode.OFF_DOMAIN_NAVIGATION, f"link to {host_of(href)} is not pinned"
+            )
+        if point.position is None:
+            msg = "element is not visible"
+            raise PlaywrightError(msg)
+        x, y = point.position
+        position: Position = {"x": x, "y": y}
+        await handle.click(position=position, timeout=self._settings.action_timeout_ms)
 
     async def _select(self, handle: ElementHandle, value: str) -> None:
         limit = self._settings.action_timeout_ms
@@ -878,30 +1099,24 @@ class GatedSession:
         except PlaywrightError:
             await handle.select_option(value=value, timeout=limit)
 
-    async def _set_checked(self, handle: ElementHandle, facts: ElementFacts, checked: bool) -> None:
-        limit = self._settings.action_timeout_ms
-        if facts.visible and facts.tag == "input":
-            try:
-                await handle.set_checked(checked, timeout=limit)
-                return
-            except PlaywrightError:
-                pass
+    async def _set_checked(
+        self, handle: ElementHandle, facts: ElementFacts, checked: bool, review: bool
+    ) -> None:
         state: object = await handle.evaluate(
             "e => e.checked === undefined ? e.getAttribute('aria-checked') === 'true' : e.checked"
         )
         if bool(state) == checked:
             return
-        if facts.visible:
-            await handle.click(timeout=limit)
-        else:
-            await self._click_label(handle)
+        await self._click(handle, facts, review)
 
     async def _backstop(self, state: PageState) -> bool:
-        """BF2 backstop: a confirmation that was not there when the page was opened, with
-        no gated submit, means some action submitted the form. Record it once."""
-        if self._status is not None or self._baseline_conf:
+        """BF2 backstop: a confirmation (URL or text, in any pinned frame) that this
+        session had not seen before, with no gated submit, means some action submitted
+        the form. Record it once."""
+        if self._status is not None:
+            self._confirmations.absorb(state.documents)
             return False
-        conf = detect_confirmation(state.url, state.text, portal=self._job.portal)
+        conf = self._confirmations.check(state.documents)
         if conf is None:
             return False
         await self._record_unplanned(conf, state)
@@ -985,9 +1200,14 @@ class GatedSession:
         elif kind is EvidenceKind.STEP_TRACE:
             ref = store.write_trace(self.trace, label, secrets)
         else:
-            conf = detect_confirmation(state.url, state.text, portal=self._job.portal)
+            found = [
+                (url, conf)
+                for url, text in state.documents
+                if (conf := detect_confirmation(url, text, portal=self._job.portal)) is not None
+            ]
+            url, conf = found[0] if found else (state.url, None)
             ref = store.write_confirmation(
-                url=state.url, text=conf.text if conf else None, label=label, secrets=secrets
+                url=url, text=conf.text if conf else None, label=label, secrets=secrets
             )
         self._evidence_fp[kind] = state.fingerprint
         return ref
@@ -1010,16 +1230,21 @@ class GatedSession:
                 return self._submit_refused(
                     GateRefusalCode.ALREADY_SUBMITTED.value, "the tracker shows it went out (A7)"
                 )
-            try:
-                self._pin.check_typing(self._page.url)
-            except DomainNotAllowed as exc:
-                return self._submit_refused(
-                    GateRefusalCode.OFF_DOMAIN_NAVIGATION.value, exc.message
-                )
+            refusal = self._submit_pin_refusal([self._page.url])
+            if refusal is not None:
+                return self._submit_refused(GateRefusalCode.OFF_DOMAIN_NAVIGATION.value, refusal)
             resolved = await self._resolve(request.target)
             if resolved is None:
                 return self._submit_refused(GateRefusalCode.UNKNOWN_TARGET.value, "no such element")
             handle, _frame = resolved
+            # The control's frame and the place its form posts to must be the job's too: a
+            # form on the right page can still post to another host or tenant (S3).
+            target = await self._facts(handle)
+            refusal = self._submit_pin_refusal(
+                [u for u in (target.frame_url, target.form_action) if u]
+            )
+            if refusal is not None:
+                return self._submit_refused(GateRefusalCode.OFF_DOMAIN_NAVIGATION.value, refusal)
             if not await self._deps.ats_gate.ready(self._job):
                 return self._submit_refused(
                     GateRefusalCode.ATS_LOOP_INCOMPLETE.value, "the tailor/score loop is not done"
@@ -1064,6 +1289,17 @@ class GatedSession:
                 return self._submit_refused(policy_refusal_code(exc), exc.message, evidence)
             facts = await self._facts(handle)
             return await self._press_submit(handle, request.target, facts, auth, evidence)
+
+    def _submit_pin_refusal(self, urls: list[str]) -> str | None:
+        """Why Submit may not be pressed for a page, frame or form at ``urls`` (or None)."""
+        for url in urls:
+            try:
+                self._pin.check_typing(url)
+            except DomainNotAllowed as exc:
+                return exc.message
+            if not self._tenant_ok(url):
+                return f"{host_of(url)} shows another company's portal, not this job's"
+        return None
 
     async def _pre_submit_evidence(self, state: PageState) -> list[EvidenceRef] | None:
         fresh = all(
@@ -1112,8 +1348,8 @@ class GatedSession:
                 await events.submitted(self._job, unplanned=False, confirmation=conf.summary)
             return SubmitApplicationOutput(
                 status=SubmitStatus.SUBMITTED,
-                detail=conf.text or "confirmation URL detected",
-                confirmation_url=conf.url or self._page.url,
+                detail=self._scrub(conf.text or "confirmation URL detected"),
+                confirmation_url=self._scrub(conf.url or self._page.url),
                 evidence=evidence,
             )
         await policy.complete(auth, SideEffectOutcome.UNCERTAIN)
@@ -1128,7 +1364,9 @@ class GatedSession:
             await events.unknown(self._job, detail=detail or "no confirmation appeared")
         return SubmitApplicationOutput(
             status=SubmitStatus.UNKNOWN,
-            detail=detail or "no confirmation appeared; re-check before any retry (BF2)",
+            detail=self._scrub(
+                detail or "no confirmation appeared; re-check before any retry (BF2)"
+            ),
             evidence=evidence,
         )
 
@@ -1144,7 +1382,9 @@ class GatedSession:
             except PlaywrightError:
                 state = None
             if state is not None:
-                conf = detect_confirmation(state.url, state.text, portal=self._job.portal)
+                # Only a confirmation that was not on screen before the press counts: a
+                # "Thanks for applying!" footer on the form page is not one (BF2, R1).
+                conf = self._confirmations.check(state.documents)
                 if conf is not None:
                     return conf, detail
             if len(self._blocked_navigations) > nav_before:
@@ -1159,7 +1399,10 @@ class GatedSession:
     ) -> SubmitApplicationOutput:
         self._trace("submit_application", outcome="refused", detail=f"{code}: {detail}")
         return SubmitApplicationOutput(
-            status=SubmitStatus.REFUSED, refusal=code, detail=detail[:500], evidence=evidence or []
+            status=SubmitStatus.REFUSED,
+            refusal=code,
+            detail=self._scrub(detail)[:500],
+            evidence=evidence or [],
         )
 
     # ------------------------------------------------------------------ secrets
@@ -1209,11 +1452,14 @@ class GatedSession:
                 self._secret_values.add(value)
                 if facts.stable_selector:
                     self._mask_selectors.add(facts.stable_selector)
+            self._write_window = _FIELDS_WINDOW
             try:
                 await handle.fill(value, timeout=self._settings.action_timeout_ms)
             except PlaywrightError:
                 await self._deps.policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
                 return ToolOk(ok=False, detail="could not type into the field")
+            finally:
+                self._write_window = None
             await self._deps.policy.complete(auth, SideEffectOutcome.DONE)
             self._trace(
                 "fill_credential", target=request.target, facts=facts, value_hint="[secret]"
@@ -1346,7 +1592,11 @@ class GatedSession:
             self._secret_values.add(value)
             if facts is not None and facts.stable_selector:
                 self._mask_selectors.add(facts.stable_selector)
-            await handle.fill(value, timeout=self._settings.action_timeout_ms)
+            self._write_window = _FIELDS_WINDOW
+            try:
+                await handle.fill(value, timeout=self._settings.action_timeout_ms)
+            finally:
+                self._write_window = None
             self._trace("fill_otp", target=request.target or "", facts=facts, value_hint="[secret]")
             return FillOtpOutput(
                 status=FillOtpStatus.FILLED, reads_used=total, detail="code entered"
@@ -1356,7 +1606,7 @@ class GatedSession:
             return FillOtpOutput(
                 status=FillOtpStatus.NOT_FOUND, reads_used=total, detail="no link in the mail"
             )
-        self._secret_values.add(url)
+        self._add_link_secrets(url)
         if not self._pin.allows_url(url):
             self._trace("fill_otp", outcome="refused", detail="verification link is off-domain")
             return FillOtpOutput(

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Apply</title></head>
+<body>
+<h2>Backend Engineer II</h2>
+<form id="apply" action="/anchor-submit" method="post">
+  <label for="first_name">First name</label>
+  <input id="first_name" name="first_name" value="Asha">
+  <!-- Submit controls styled as links (Taleo, iCIMS and custom portals do this). -->
+  <a id="link-submit" class="btn" href="#" onclick="document.getElementById('apply').submit(); return false">Submit application</a>
+  <a id="js-submit" class="btn" href="javascript:void(0)" onclick="document.getElementById('apply').submit()">Send</a>
+  <a id="role-submit" role="button" href="/pages/thanks.html" onclick="document.getElementById('apply').submit(); return false">Finish</a>
+  <div id="div-submit" class="btn" onclick="document.getElementById('apply').submit()">Submit application</div>
+</form>
+<p><a id="apply-now" href="/pages/form.html">Apply now</a></p>
+</body>
+</html>

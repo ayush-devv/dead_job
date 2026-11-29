@@ -9,6 +9,15 @@
    anywhere on the page);
 3. on a step after a "Review your application" screen, every forward button of the form.
 
+A *control* here is anything that can act on a click: buttons, submit inputs,
+``role=button`` elements (even with an ``href``), scripted elements (an ``onclick``
+attribute or their own pointer cursor), and **links that do not just navigate**: a
+same-document ``href`` (``#``, empty, ``javascript:``) or a link inside a form or dialog.
+An anchor styled as "Submit application" is therefore gated like a button, while an
+ordinary "Apply now" link to another page is not. Containers (forms, dialogs, groups,
+headings, alerts) are never click targets: a click on one lands on whatever control sits
+at its centre.
+
 One documented relaxation (``allow_step_advance_submit``, see ``BrowserSettings``): a
 ``type=submit`` control whose name is plainly a step button ("Next", "Continue",
 "Save and continue") is allowed outside a review step, because classic multi-page
@@ -26,11 +35,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 __all__ = [
+    "CONTAINER_ROLES",
     "ElementFacts",
     "GateVerdict",
     "VerdictReason",
     "classify_control",
     "is_review_step",
+    "is_step_name",
     "normalise_name",
 ]
 
@@ -61,6 +72,10 @@ _REVIEW_HEADING = re.compile(
     r"|\bpreview (your )?application\b|\bfinal review\b|^review$|\bconfirm (your )?details\b"
 )
 _BUTTON_ROLES = frozenset({"button", "link", "menuitem", "tab", "option"})
+CONTAINER_ROLES = frozenset(
+    {"form", "dialog", "alertdialog", "group", "radiogroup", "heading", "alert"}
+)
+"""Roles that are never click targets for ``act`` (a click would land on a child)."""
 
 
 def normalise_name(name: str) -> str:
@@ -92,15 +107,42 @@ class ElementFacts:
     form_action: str = ""
     """Where the field's form posts (resolved URL); typing into a form that posts off
     the pinned hosts is refused like typing on an off-domain page (S3)."""
+    raw_href: str | None = None
+    """The ``href`` attribute as written (None without one); ``href`` is resolved."""
+    scripted: bool = False
+    """A non-semantic element wired up as a control (``onclick`` or its own pointer)."""
+
+    @property
+    def is_link(self) -> bool:
+        """An anchor with an ``href`` or a ``role=link`` element."""
+        return self.role == "link" or (
+            self.tag == "a" and (self.href is not None or self.raw_href is not None)
+        )
+
+    @property
+    def same_document_link(self) -> bool:
+        """A link whose ``href`` does not load another page (``#``, empty, ``javascript:``)."""
+        raw = self.raw_href if self.raw_href is not None else (self.href or "")
+        raw = raw.strip().lower()
+        return raw == "" or raw.startswith(("#", "javascript:"))
+
+    @property
+    def is_container(self) -> bool:
+        """Forms, dialogs, groups, headings and alerts (never click targets)."""
+        return self.role in CONTAINER_ROLES and self.tag not in {"button", "input", "a"}
 
     @property
     def is_button_like(self) -> bool:
-        """Buttons, submit inputs and button-role elements."""
+        """Anything a click can make act: see the module docstring."""
         if self.tag == "button":
             return True
         if self.tag == "input" and self.type in {"submit", "button", "image", "reset"}:
             return True
-        return self.role in _BUTTON_ROLES and not self.href
+        if self.role == "button":
+            return True  # an explicit role=button, even on an anchor with an href
+        if self.is_link:
+            return self.same_document_link or self.in_form or self.in_dialog
+        return self.role in _BUTTON_ROLES or (self.scripted and not self.is_container)
 
 
 class VerdictReason(StrEnum):
@@ -126,6 +168,13 @@ class GateVerdict:
 def is_review_step(headings: list[str]) -> bool:
     """True when the page is a "Review your application" step (ADR-0005 rule 3)."""
     return any(_REVIEW_HEADING.search(normalise_name(h)) for h in headings)
+
+
+def is_step_name(name: str) -> bool:
+    """True for step and navigation button names: "Next", "Continue", "Save and continue",
+    "Back", "Verify code"... (the names the step-advance relaxation accepts)."""
+    norm = normalise_name(name)
+    return bool(_ADVANCE.fullmatch(norm) or _BACKWARD.search(norm) or _NOT_SUBMIT.search(norm))
 
 
 def _names_submit(name: str, *, in_form: bool) -> bool:
@@ -155,12 +204,7 @@ def classify_control(
     if review_step and in_form and not _BACKWARD.search(name):
         return GateVerdict(True, VerdictReason.REVIEW_STEP)
     if form_submit:
-        step_button = (
-            bool(_ADVANCE.fullmatch(name))
-            or bool(_BACKWARD.search(name))
-            or bool(_NOT_SUBMIT.search(name))
-        )
-        if allow_step_advance_submit and step_button and not review_step:
+        if allow_step_advance_submit and is_step_name(name) and not review_step:
             return GateVerdict(False, VerdictReason.STEP_ADVANCE)
         return GateVerdict(True, VerdictReason.TYPE_SUBMIT)
     return GateVerdict(False, VerdictReason.ORDINARY)

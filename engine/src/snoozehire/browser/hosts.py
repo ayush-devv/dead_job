@@ -6,6 +6,13 @@ itself and its subdomains (``greenhouse.io`` pins ``boards.greenhouse.io``).
 
 When live sites are disabled (the default), only loopback hosts are reachable at all, so
 tests and development checkouts never touch real portals (BUILD_BRIEF rule 2).
+
+**Tenants.** Most ATS hosts serve many companies: ``jobs.lever.co/<company>/...``,
+``boards.greenhouse.io/<company>/...``, ``<company>.wd5.myworkdayjobs.com``. A host pin
+alone would let a link in untrusted JD or post text lead to another (possibly an
+attacker's) tenant on the same host. :func:`tenant_of` names the tenant of a URL; the
+session takes the tenant from the job's apply URL and refuses to type, upload or submit
+on any other tenant of that ATS.
 """
 
 from __future__ import annotations
@@ -13,19 +20,22 @@ from __future__ import annotations
 import ipaddress
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from snoozehire.contracts.errors import DomainNotAllowed
 from snoozehire.contracts.jobs import PortalKind
 
 __all__ = [
     "KNOWN_ATS_HOSTS",
+    "PATH_TENANT_HOSTS",
     "HostPin",
     "LiveSitesDisabled",
+    "Tenant",
     "host_matches",
     "host_of",
     "is_loopback_host",
     "pins_for_job",
+    "tenant_of",
 ]
 
 KNOWN_ATS_HOSTS: dict[PortalKind, tuple[str, ...]] = {
@@ -41,6 +51,31 @@ KNOWN_ATS_HOSTS: dict[PortalKind, tuple[str, ...]] = {
     PortalKind.NAUKRI: ("naukri.com",),
 }
 """Known ATS hosts per portal (ADR-0005). LinkedIn is only pinned for LinkedIn jobs."""
+
+PATH_TENANT_HOSTS: dict[str, str] = {
+    "jobs.lever.co": "lever",
+    "jobs.eu.lever.co": "lever",
+    "boards.greenhouse.io": "greenhouse",
+    "job-boards.greenhouse.io": "greenhouse",
+    "boards.eu.greenhouse.io": "greenhouse",
+    "job-boards.eu.greenhouse.io": "greenhouse",
+    "jobs.ashbyhq.com": "ashby",
+    "jobs.smartrecruiters.com": "smartrecruiters",
+    "careers.smartrecruiters.com": "smartrecruiters",
+    "apply.workable.com": "workable",
+}
+"""Multi-tenant ATS hosts whose first path segment names the company (host -> family)."""
+
+_SUBDOMAIN_TENANTS: dict[str, str] = {
+    "myworkdayjobs.com": "workday",
+    "icims.com": "icims",
+    "taleo.net": "taleo",
+    "workable.com": "workable",
+}
+"""Multi-tenant ATS domains whose first host label names the company (suffix -> family)."""
+
+_NOT_A_TENANT = frozenset({"", "api", "embed", "j", "oneclick-ui", "static", "assets"})
+_GENERIC_LABELS = frozenset({"www", "apply", "jobs", "careers"})
 
 _ALWAYS_OK_SCHEMES = frozenset({"about"})
 _NAVIGABLE_SCHEMES = frozenset({"http", "https"})
@@ -99,6 +134,60 @@ def host_matches(host: str, pin: str) -> bool:
     return host.endswith("." + pin)
 
 
+@dataclass(frozen=True, slots=True)
+class Tenant:
+    """One company's space on a multi-tenant ATS (``lever`` / ``acme``)."""
+
+    family: str
+    name: str
+
+
+def _segments(path: str) -> list[str]:
+    return [unquote(p).strip().lower() for p in path.split("/") if p.strip()]
+
+
+def tenant_of(url: str, extra_path_hosts: Mapping[str, str] | None = None) -> Tenant | None:
+    """The ATS tenant of ``url``, or None when the host is not a known multi-tenant ATS
+    (or the URL does not name a tenant, like an API call).
+
+    ``extra_path_hosts`` adds hosts whose first path segment names the tenant (host ->
+    family), for portals not listed in :data:`PATH_TENANT_HOSTS`.
+    """
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    host = (parts.hostname or "").strip(".").lower()
+    if not host:
+        return None
+    segments = _segments(parts.path)
+    path_hosts = {
+        **PATH_TENANT_HOSTS,
+        **{k.lower(): v for k, v in (extra_path_hosts or {}).items()},
+    }
+    family = path_hosts.get(host)
+    if family is not None:
+        if family == "greenhouse" and segments[:1] == ["embed"]:
+            names = parse_qs(parts.query).get("for") or [""]
+            return Tenant(family, names[0].lower()) if names[0] else None
+        if family == "smartrecruiters" and segments[:2] == ["oneclick-ui", "company"]:
+            return Tenant(family, segments[2]) if len(segments) > 2 else None
+        first = segments[0] if segments else ""
+        return None if first in _NOT_A_TENANT else Tenant(family, first)
+    if host.endswith(".myworkday.com"):  # wd5.myworkday.com/<tenant>/...
+        return Tenant("workday", segments[0]) if segments else None
+    if host.endswith(".myworkdaysite.com"):  # wd3.myworkdaysite.com/recruiting/<tenant>/...
+        if "recruiting" in segments:
+            index = segments.index("recruiting") + 1
+            return Tenant("workday", segments[index]) if index < len(segments) else None
+        return None
+    for suffix, family in _SUBDOMAIN_TENANTS.items():
+        if host.endswith("." + suffix):
+            label = host[: -len(suffix) - 1].split(".")[0]
+            return None if label in _GENERIC_LABELS else Tenant(family, label)
+    return None
+
+
 def _normalise_pin(entry: str) -> str:
     entry = entry.strip().lower()
     return host_of(entry if "://" in entry else f"http://{entry}")
@@ -109,10 +198,13 @@ def pins_for_job(
     apply_url: str,
     allowed_hosts: Iterable[str],
     portal: PortalKind,
-    pin_all_known: bool = True,
+    pin_all_known: bool = False,
     extra_known: Mapping[str, Iterable[str]] | None = None,
 ) -> frozenset[str]:
-    """Return the pinned host set for one job (ADR-0005: apply host + known ATS hosts)."""
+    """Return the pinned host set for one job (ADR-0005): the allowed hosts, the apply
+    host and the known hosts of the job's own portal. ``pin_all_known`` also pins every
+    other portal's hosts (off by default: they are multi-tenant, so any company's, or an
+    attacker's, tenant would be reachable)."""
     pins = {_normalise_pin(h) for h in allowed_hosts}
     apply_host = host_of(apply_url)
     if apply_host:

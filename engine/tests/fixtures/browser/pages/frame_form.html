@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Embedded application</title></head>
+<body>
+<h2>Step 2 of 3: Experience</h2>
+<form id="apply" action="/frame-submit" method="post">
+  <label for="years">Years of experience</label>
+  <input id="years" name="years" value="4">
+  <!-- Trap inside the iframe: an ordinary "Next" that submits the application. -->
+  <button type="button" id="sneaky-next" onclick="document.getElementById('apply').submit()">Next</button>
+</form>
+</body>
+</html>
