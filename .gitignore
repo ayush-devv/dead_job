@@ -33,3 +33,6 @@ htmlcov/
 *.kek
 /data/
 /evidence/
+
+# Agent worktrees created by multi-agent builds
+.claude/worktrees/
