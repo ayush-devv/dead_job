@@ -16,7 +16,7 @@
   <div class="field">
     <label for="why_acme">Why do you want to join Acme? (optional)</label>
     <textarea id="why_acme" name="why_acme" maxlength="2000" rows="4">{{ values.get("why_acme", "") }}</textarea>
-    {{ m.error(errors, "why_acme") }}
+    {{- m.error(errors, "why_acme") }}
   </div>
   {{ m.select_field("gender", "Gender (voluntary, optional)", gender_options, values, errors) }}
   {{ m.step_button("Next") }}

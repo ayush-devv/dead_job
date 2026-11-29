@@ -9,7 +9,7 @@
 {% if app.resume %}
     <p class="uploaded" data-file="resume">Uploaded: {{ app.resume.filename }} ({{ app.resume.size }} bytes)</p>
 {% endif %}
-    {{ m.error(errors, "resume") }}
+    {{- m.error(errors, "resume") }}
   </div>
   <div class="field">
     <label for="cover_letter">Cover letter (optional)</label>
@@ -17,7 +17,7 @@
 {% if app.cover_letter %}
     <p class="uploaded" data-file="cover_letter">Uploaded: {{ app.cover_letter.filename }} ({{ app.cover_letter.size }} bytes)</p>
 {% endif %}
-    {{ m.error(errors, "cover_letter") }}
+    {{- m.error(errors, "cover_letter") }}
   </div>
   {{ m.step_button("Next") }}
 </form>

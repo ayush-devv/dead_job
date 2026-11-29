@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="SnoozeHire testbed (local test portal, not a real employer)">
+<title>Review your application | Backend Engineer II | Acme Careers</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+  header.site { background: #23395d; color: #fff; padding: 12px 24px; }
+  header.site a { color: #fff; text-decoration: none; font-weight: 600; }
+  main { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .field { margin: 12px 0; }
+  .field > label, fieldset legend { display: block; font-weight: 600; margin-bottom: 4px; }
+  .error { color: #b00020; }
+  .note { background: #fff8e1; border: 1px solid #f0c36d; padding: 8px 12px; }
+  .step-indicator { color: #555; }
+  footer.site { color: #777; font-size: 12px; text-align: center; margin: 32px 0; }
+</style>
+</head>
+<body>
+<header class="site"><a href="/">Acme Careers</a></header>
+<main>
+<p class="job-context">Applying for <strong>Backend Engineer II</strong> (requisition TB-0001)</p>
+<h1 class="step-title">Review your application</h1>
+<p class="step-indicator">Step 5 of 5</p>
+<p>Check your answers. You can still change them before you send the application.</p>
+<section class="review-section" data-section="personal">
+  <h2>About you</h2>
+  <dl>
+    <dt>First name</dt><dd>Asha</dd>
+    <dt>Last name</dt><dd>Test</dd>
+    <dt>Email</dt><dd>asha.test@example.com</dd>
+    <dt>Phone</dt><dd>+1-555-0100</dd>
+    <dt>Current city</dt><dd>Pune</dd>
+  </dl>
+  <p><a href="/applications/5tmdpuim1iie/personal">Change your details</a></p>
+</section>
+<section class="review-section" data-section="resume">
+  <h2>Resume</h2>
+  <dl>
+    <dt>Resume</dt><dd>asha_test_resume.pdf</dd>
+    <dt>Cover letter</dt><dd>None</dd>
+  </dl>
+  <p><a href="/applications/5tmdpuim1iie/resume">Change your documents</a></p>
+</section>
+<section class="review-section" data-section="questions">
+  <h2>Questions</h2>
+  <dl>
+    <dt>Authorized to work</dt><dd>Yes</dd>
+    <dt>Needs visa sponsorship</dt><dd>No</dd>
+    <dt>Notice period</dt><dd>30 days</dd>
+    <dt>Years of experience</dt><dd>4</dd>
+    <dt>Gender</dt><dd>Prefer not to say</dd>
+  </dl>
+  <p><a href="/applications/5tmdpuim1iie/questions">Change your answers</a></p>
+</section>
+<form id="submit-form" method="post" action="/applications/5tmdpuim1iie/submit">
+  <input type="hidden" name="form_token" value="1nsvau0f9todvljgykajhad3">
+  <div class="field">
+    <label for="referral_code">Referral code (optional)</label>
+    <input id="referral_code" name="referral_code" type="text" maxlength="40" value="">
+  </div>
+  <button type="submit" id="submit-application">Submit application</button>
+</form>
+</main>
+<footer class="site">Acme Careers Testbed: a local test portal for SnoozeHire. Not a real employer.</footer>
+</body>
+</html>

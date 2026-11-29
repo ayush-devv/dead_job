@@ -10,7 +10,7 @@
 <div class="field">
   <label for="{{ name }}">{{ label }}{% if required %} *{% endif %}</label>
   <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ values.get(name, '') }}"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if errors.get(name) %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}{% if extra %} {{ extra | safe }}{% endif %}>
-  {{ error(errors, name) }}
+  {{- error(errors, name) }}
 </div>
 {%- endmacro %}
 
@@ -23,7 +23,7 @@
     <option value="{{ option }}"{% if values.get(name) == option %} selected{% endif %}>{{ option }}</option>
 {% endfor %}
   </select>
-  {{ error(errors, name) }}
+  {{- error(errors, name) }}
 </div>
 {%- endmacro %}
 
@@ -33,7 +33,7 @@
 {% for option in options %}
   <label><input type="radio" id="{{ name }}-{{ loop.index }}" name="{{ name }}" value="{{ option }}"{% if values.get(name) == option %} checked{% endif %}{% if required %} required{% endif %}> {{ option }}</label>
 {% endfor %}
-  {{ error(errors, name) }}
+  {{- error(errors, name) }}
 </fieldset>
 {%- endmacro %}
 

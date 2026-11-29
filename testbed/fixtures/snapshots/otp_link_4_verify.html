@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="SnoozeHire testbed (local test portal, not a real employer)">
+<title>Verify your email | Platform Engineer | Acme Careers</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+  header.site { background: #23395d; color: #fff; padding: 12px 24px; }
+  header.site a { color: #fff; text-decoration: none; font-weight: 600; }
+  main { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .field { margin: 12px 0; }
+  .field > label, fieldset legend { display: block; font-weight: 600; margin-bottom: 4px; }
+  .error { color: #b00020; }
+  .note { background: #fff8e1; border: 1px solid #f0c36d; padding: 8px 12px; }
+  .step-indicator { color: #555; }
+  footer.site { color: #777; font-size: 12px; text-align: center; margin: 32px 0; }
+</style>
+</head>
+<body>
+<header class="site"><a href="/">Acme Careers</a></header>
+<main>
+<p class="job-context">Applying for <strong>Platform Engineer</strong> (requisition TB-0002)</p>
+<h1 class="step-title">Verify your email</h1>
+<p class="step-indicator">Step 4 of 5</p>
+<p class="otp-sent" data-otp-kind="link">We sent a verification link to a***@example.com. Open the link in that email to confirm your address. It expires in 10 minutes.</p>
+<form id="application-form" method="post" action="/applications/gbtchr094qyw/verify">
+  <input type="hidden" name="form_token" value="uwllv3znw16kg79ilcgx5d5b">
+  <button type="button" class="step-button" onclick="this.form.submit()">Continue</button>
+</form>
+<form class="resend-form" method="post" action="/applications/gbtchr094qyw/verify/resend">
+  <input type="hidden" name="form_token" value="uwllv3znw16kg79ilcgx5d5b">
+  <button type="button" class="step-button" onclick="this.form.submit()">Resend link</button>
+</form>
+</main>
+<footer class="site">Acme Careers Testbed: a local test portal for SnoozeHire. Not a real employer.</footer>
+</body>
+</html>
