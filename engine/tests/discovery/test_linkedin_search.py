@@ -12,6 +12,7 @@ import pytest
 from snoozehire.contracts.adapters import DiscoveryStatus, SearchQuery, SourceContext
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
+    AdapterError,
     Blocked,
     DomainNotAllowed,
     KillSwitchEngaged,
@@ -310,6 +311,21 @@ async def test_domain_pinning(sleeps: list[float]) -> None:
         await source.discover(_query(), _ctx(policy))
     assert fetcher.calls == []
     assert policy.used == {}
+
+
+async def test_redirect_off_the_pinned_hosts_is_not_read(sleeps: list[float]) -> None:
+    """S3: a page that lands on another host is discarded, even with job-like HTML."""
+    evil = FixtureFetcher(
+        lambda _: FetchedPage(
+            url="https://evil.example/jobs", status=200, html=(LI / "search_pune.html").read_text()
+        )
+    )
+    result = await _source(evil, sleeps).discover(_query(), _ctx(InMemoryPolicy()))
+    assert result.status is DiscoveryStatus.ERROR
+    assert "redirected off the pinned hosts" in result.detail
+    assert result.postings == []
+    with pytest.raises(AdapterError):
+        await _source(evil, sleeps).enrich(_card("4000000001"), _ctx(InMemoryPolicy()))
 
 
 # --------------------------------------------------------------------------- enrich (A3)

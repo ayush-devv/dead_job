@@ -402,14 +402,22 @@ class LinkedInSearchSource:
             raise DomainNotAllowed(host)
 
     async def _load(self, url: str, ctx: SourceContext) -> FetchedPage:
-        """Guard, charge the budget, pace, then fetch (S1, H7). Charging comes first."""
+        """Guard, charge the budget, pace, then fetch (S1, H7). Charging comes first.
+
+        A page that redirected off the pinned hosts is discarded unread (S3).
+        """
         self._pinned(url)
         await ensure_running(ctx.policy, ctx.member_id)
         await charge_linkedin(ctx)
         if self._actions:
             await self._sleep(self._pacing)
         self._actions += 1
-        return await self._fetcher.fetch(url)
+        page = await self._fetcher.fetch(url)
+        landed = host_of(page.url)
+        if not any(host_matches(landed, allowed) for allowed in self._allowed):
+            msg = f"redirected off the pinned hosts to {landed!r}; page not read"
+            raise FetchError(msg)
+        return page
 
     # ----------------------------------------------------------------- discover
 
