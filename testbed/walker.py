@@ -80,6 +80,7 @@ class Walker:
 
     async def start(self, job_id: str) -> httpx.Response:
         """Open the apply URL; on success remember the application and return step 1."""
+        self.application_id = None
         response = await self.client.get(f"/jobs/{job_id}/apply")
         if response.status_code != 303:
             return response
@@ -147,8 +148,11 @@ class Walker:
         return await self.post("submit", {"referral_code": referral_code})
 
     async def complete(self, job_id: str) -> httpx.Response:
-        """Run every step of ``job_id``'s flow and submit; returns the last response."""
-        await self.start(job_id)
+        """Run every step of ``job_id``'s flow and submit; returns the last response (the
+        apply page itself when the portal refuses to start, e.g. closed or a bot wall)."""
+        first = await self.start(job_id)
+        if self.application_id is None:
+            return first
         response = await self.personal()
         for step in steps_for(CATALOG[job_id].scenario)[1:]:
             if step is Step.RESUME:

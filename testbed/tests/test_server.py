@@ -33,8 +33,8 @@ def test_testbed_server_serves_and_stops() -> None:
     assert "testbed-server" not in _threads()
     with pytest.raises(RuntimeError, match="not running"):
         _ = server.port
-    with pytest.raises(httpx.ConnectError):
-        httpx.get(f"http://127.0.0.1:{port}/", timeout=2)
+    with pytest.raises(httpx.TransportError):  # refused (or a timeout on Windows)
+        httpx.get(f"http://127.0.0.1:{port}/", timeout=5)
 
 
 def test_server_cannot_start_twice() -> None:

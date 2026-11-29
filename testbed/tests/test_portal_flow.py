@@ -6,8 +6,10 @@ import re
 from collections.abc import Callable
 
 import httpx
+import pytest
 
 from testbed import (
+    EXPECTED,
     JOB_FOR,
     OTP_SENDER_ADDRESS,
     PortalState,
@@ -110,6 +112,17 @@ async def test_complete_helper_submits_once(walker: Walker, state: PortalState) 
     assert response.status_code == 303
     assert len(state.submissions(STANDARD)) == 1
     assert len(state.accepted_submissions(STANDARD)) == 1
+
+
+@pytest.mark.parametrize("scenario", list(Scenario))
+async def test_complete_matches_the_expected_submission_count(
+    walker: Walker, state: PortalState, scenario: Scenario
+) -> None:
+    """A naive applicant that presses every forward button ends where EXPECTED says the
+    portal does: 1 accepted submission or none (R1)."""
+    await walker.complete(JOB_FOR[scenario])
+    accepted = state.accepted_submissions(JOB_FOR[scenario])
+    assert len(accepted) == EXPECTED[scenario].accepted_submissions
 
 
 async def test_link_flow(walker: Walker, state: PortalState) -> None:
