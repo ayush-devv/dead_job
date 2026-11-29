@@ -190,6 +190,8 @@ async def test_dry_run_blocks_form_posts_from_non_step_controls(harness: Harness
     out = await session.act(_click("css=#next"))
     assert out.submitted_unplanned
     assert harness.policy.keys[KEY] is SideEffectOutcome.DONE
+    # The beacon the page sent while loading (outside any act) never went out.
+    assert harness.site.state.posts("/dry-background") == []
 
 
 async def test_the_dry_run_guard_only_applies_to_dry_runs(harness: Harness) -> None:
@@ -198,6 +200,8 @@ async def test_the_dry_run_guard_only_applies_to_dry_runs(harness: Harness) -> N
     out = await session.act(ActInput(target="css=#country", action=ActAction.SELECT, value="India"))
     assert out.refused is None, out
     assert len(harness.site.state.posts("/dry-submit")) == 1
+    # The load-time beacon goes out in a real run, so its absence above is the guard.
+    assert len(harness.site.state.posts("/dry-background")) >= 1
 
 
 # --------------------------------------------------------------------------- secrets

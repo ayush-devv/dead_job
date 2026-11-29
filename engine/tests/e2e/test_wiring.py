@@ -17,13 +17,14 @@ from snoozehire.app import EngineSettings, build_engine
 from snoozehire.app.console import build_console
 from snoozehire.cli import get_app
 from snoozehire.config import StaticConfigProvider
-from snoozehire.config.paths import DATABASE_FILE
+from snoozehire.config.paths import DATABASE_FILE, member_dir
 from snoozehire.console.app import create_app
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts.config import RunMode
 from snoozehire.contracts.driver import FakeDriver
 from snoozehire.contracts.jobs import LifecycleState
 from snoozehire.contracts.tools import ToolName
+from snoozehire.spine.apply import AgentApplyExecutor
 from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
 from tests.e2e.conftest import MEMBER, asha_config
@@ -50,6 +51,24 @@ async def test_every_engine_tool_has_a_handler_and_tokens_scope_them(tmp_path: P
         )
         visible = {spec.name for spec in engine.registry.visible_tools(issued.claims)}
         assert visible == {ToolName.GET_JOB, ToolName.OBSERVE}
+    finally:
+        await engine.close()
+
+
+async def test_tier2_fallback_writes_x6_proposals_to_the_member_folder(tmp_path: Path) -> None:
+    """X6/B2: the engine's tier-2 fallback has the learning loop on, writing only to
+    ``<data>/members/<id>/proposals`` (never the repository)."""
+    engine = build_engine(
+        EngineSettings(data_dir=tmp_path),
+        configs=StaticConfigProvider([asha_config()]),
+        driver=FakeDriver(),
+    )
+    try:
+        fallback = engine.executor.fallback
+        assert isinstance(fallback, AgentApplyExecutor)
+        factory = fallback.proposals
+        assert factory is not None
+        assert factory(MEMBER).out_dir == member_dir(tmp_path, MEMBER) / "proposals"
     finally:
         await engine.close()
 

@@ -321,6 +321,11 @@ class AgentApplyExecutor:
         self._instructions = instructions
         self._proposals = proposals
 
+    @property
+    def proposals(self) -> Callable[[MemberId], ProposalWriter] | None:
+        """The member's X6 proposal writer factory (None: no learning loop)."""
+        return self._proposals
+
     def known_portal(self, posting: JobPosting) -> bool:
         """Tier 2 always counts as an unknown portal (40 turns, T7)."""
         return False
@@ -414,6 +419,11 @@ class AdapterApplyExecutor:
         self._policy = policy
         self._fallback = fallback
         self._min = min_confidence
+
+    @property
+    def fallback(self) -> ApplyExecutor | None:
+        """The executor for portals no adapter claims (normally tier 2, B2)."""
+        return self._fallback
 
     def pick(self, url: str | None) -> ApplyAdapter | None:
         """The adapter most confident about ``url`` (at least ``min_confidence``)."""

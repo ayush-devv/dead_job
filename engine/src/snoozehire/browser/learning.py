@@ -158,6 +158,11 @@ class ProposalWriter:
         self._out_dir = out_dir
         self._clock = clock
 
+    @property
+    def out_dir(self) -> Path:
+        """Where proposals are written (the member's proposals directory)."""
+        return self._out_dir
+
     def propose(
         self, *, member_id: str, portal_host: str, trace: Sequence[TraceEntry]
     ) -> AdapterProposal | None:

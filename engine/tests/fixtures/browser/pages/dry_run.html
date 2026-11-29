@@ -16,7 +16,8 @@
   <button type="button" id="next" onclick="this.form.submit()">Next</button>
 </form>
 <script>
-  setTimeout(() => { fetch('/dry-background', {method: 'POST', body: 'beacon'}).catch(() => {}); }, 50);
+  // Sent while the page loads, outside any act: a dry run must block it.
+  fetch('/dry-background', {method: 'POST', body: 'beacon'}).catch(() => {});
 </script>
 </body>
 </html>
