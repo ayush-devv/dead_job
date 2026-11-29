@@ -169,6 +169,8 @@ class Engine:
     tool_server: EngineToolServer
     mail: MailFactory
     """Each member's mail connector (None when mail is not set up)."""
+    send_email: MemberSendEmail
+    """The ``send_email`` tool handler; its contacts and messages are pruned (PV3)."""
 
     async def start(self) -> str:
         """Start the MCP tool server tier-2 runs connect to; returns its URL."""
@@ -289,20 +291,18 @@ def build_engine(
     register_spine_tools(registry, runs)
     register_browser_tools(registry, RunSessionProvider(runs))
     register_profile_tools(registry, answers.lookup)
-    registry.register(
-        ToolName.SEND_EMAIL,
-        MemberSendEmail(
-            policy=policy,
-            store=store,
-            configs=configs,
-            mail=mail_for,
-            fact_banks=fact_banks,
-            profiles=profiles,
-            data_dir=data_dir,
-            audit=audit,
-            clock=clock,
-        ),
+    send_email = MemberSendEmail(
+        policy=policy,
+        store=store,
+        configs=configs,
+        mail=mail_for,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        data_dir=data_dir,
+        audit=audit,
+        clock=clock,
     )
+    registry.register(ToolName.SEND_EMAIL, send_email)
     tool_server = EngineToolServer(
         registry,
         tokens,
@@ -388,4 +388,5 @@ def build_engine(
         workflow=JobWorkflow(services),
         tool_server=tool_server,
         mail=mail_for,
+        send_email=send_email,
     )

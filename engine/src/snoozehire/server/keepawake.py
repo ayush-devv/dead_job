@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -185,6 +186,8 @@ class KeepAwakeController:
     def __init__(self, acquirer: Callable[[str], KeepAwake] | None = None) -> None:
         self._acquire: Callable[[str], KeepAwake] = acquirer or _default_acquire
         self._hold: KeepAwake | None = None
+        self._lock = threading.Lock()
+        self._closed = False
 
     @property
     def holding(self) -> bool:
@@ -200,17 +203,22 @@ class KeepAwakeController:
 
     def update_any(self, windows: Iterable[RunWindow | None], now: datetime) -> bool:
         """Like :meth:`update` for several members on one machine: hold it awake while
-        **any** of their windows with ``keep_awake`` is open (H10, TM7)."""
+        **any** of their windows with ``keep_awake`` is open (H10, TM7). Thread-safe;
+        after :meth:`close` it never acquires again."""
         want = any(w is not None and w.keep_awake and w.contains(now) for w in windows)
-        if want and not self.holding:
-            self._hold = self._acquire("SnoozeHire run window")
-        elif not want and self._hold is not None:
-            self._hold.release()
-            self._hold = None
-        return self.holding
+        with self._lock:
+            if want and not self._closed and not self.holding:
+                self._hold = self._acquire("SnoozeHire run window")
+            elif not want and self._hold is not None:
+                self._hold.release()
+                self._hold = None
+            return self.holding
 
     def close(self) -> None:
-        """Release any hold (call on shutdown)."""
-        if self._hold is not None:
-            self._hold.release()
-            self._hold = None
+        """Release any hold and stop acquiring (call on shutdown). An update still in
+        flight on another thread cannot leave a helper process behind."""
+        with self._lock:
+            self._closed = True
+            if self._hold is not None:
+                self._hold.release()
+                self._hold = None

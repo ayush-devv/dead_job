@@ -18,6 +18,8 @@ from snoozehire.app.runtime import EngineRuntime
 from snoozehire.config import StaticConfigProvider
 from snoozehire.contracts.config import RunWindow, SnoozeHireConfig
 from snoozehire.contracts.driver import FakeDriver
+from snoozehire.outreach.models import Contact, ContactSource, MessageStatus, OutreachMessage
+from snoozehire.outreach.store import InMemoryOutreachStore
 from snoozehire.server.keepawake import KeepAwake, KeepAwakeController
 from snoozehire.store.models import InboxEventRow
 from tests.core.conftest import MutableClock
@@ -200,3 +202,50 @@ async def test_build_engine_feeds_apply_outcomes_to_the_auto_pause(tmp_path: Pat
         assert engine.services.adapter_health is engine.auto_pause
     finally:
         await engine.close()
+
+
+async def test_the_outreach_store_behind_send_email_is_pruned(setup: Setup) -> None:
+    """PV3: the contacts and messages the running ``send_email`` tool keeps in memory
+    are pruned with the database rows; a contact mailed recently stays."""
+    store = setup.engine.send_email.outreach_store
+    assert isinstance(store, InMemoryOutreachStore)
+    old = IN_WINDOW - timedelta(days=200)
+    stale = Contact.create(
+        member_id=MEMBER, email="riya@example.com", company="Globex Labs", source=ContactSource.POST
+    ).model_copy(update={"created_at": old, "updated_at": old})
+    active = Contact.create(
+        member_id=MEMBER, email="sam@example.com", company="Initech", source=ContactSource.POST
+    ).model_copy(update={"created_at": old, "updated_at": old})
+    await store.save_contact(stale)
+    await store.save_contact(active)
+    for n, (contact, at) in enumerate(((stale, old), (active, IN_WINDOW - timedelta(days=3)))):
+        await store.save_message(
+            OutreachMessage(
+                member_id=MEMBER,
+                contact_id=contact.id,
+                campaign="default",
+                sequence=0,
+                idempotency_key=f"key-{n}",
+                message_id=f"<m{n}@snoozehire.example>",
+                to=contact.email,
+                subject="Backend Engineer II",
+                body_text="Hello",
+                status=MessageStatus.SENT,
+                created_at=at,
+                sent_at=at,
+            )
+        )
+    report = await setup.runtime.maintenance.tick()
+    assert report.pruned == {MEMBER: 2}  # the old message and the stale contact
+    assert await store.get_contact(MEMBER, stale.id) is None
+    assert await store.get_contact(MEMBER, active.id) is not None
+    assert await store.get_message(MEMBER, "key-0") is None
+    assert await store.get_message(MEMBER, "key-1") is not None
+
+
+async def test_a_closed_controller_never_acquires_again(setup: Setup) -> None:
+    """Shutdown race: an update still running when the runtime stops must not leave a
+    helper process (``systemd-inhibit`` does not exit with the engine)."""
+    await setup.runtime.stop_maintenance()
+    assert await setup.runtime.maintenance.refresh_keep_awake() is False
+    assert setup.backend.holds == []

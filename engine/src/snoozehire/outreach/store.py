@@ -231,3 +231,33 @@ class InMemoryOutreachStore:
             return False
         self._seen_replies.add(key)
         return True
+
+    # ------------------------------------------------------------------ retention (PV3)
+
+    async def prune(self, member_id: str, before: datetime) -> int:
+        """Forget the member's messages whose last activity is older than ``before``,
+        then contacts last updated before it that no remaining message refers to (PV3).
+        Suppressions are kept for good (O6); the policy layer's idempotency key, not
+        this store, refuses a second send (R1). Returns how many records went."""
+        old_messages = [
+            key
+            for key, m in self._messages.items()
+            if key[0] == member_id and _last_activity(m) < before
+        ]
+        for key in old_messages:
+            del self._messages[key]
+        mailed = {m.contact_id for (owner, _), m in self._messages.items() if owner == member_id}
+        old_contacts = [
+            key
+            for key, c in self._contacts.items()
+            if key[0] == member_id and c.updated_at < before and c.id not in mailed
+        ]
+        for key in old_contacts:
+            del self._contacts[key]
+        return len(old_messages) + len(old_contacts)
+
+
+def _last_activity(message: OutreachMessage) -> datetime:
+    """When a message last changed: created, sent or replied to."""
+    times = (message.created_at, message.sent_at, message.replied_at)
+    return max(t for t in times if t is not None)

@@ -61,6 +61,11 @@ class MemberSendEmail:
         self._clock = clock
         self._tools: dict[MemberId, SendEmailTool | None] = {}
 
+    @property
+    def outreach_store(self) -> OutreachStore:
+        """The contacts and sent messages behind the tool (pruned for PV3)."""
+        return self._outreach
+
     async def _contact(self, member_id: str) -> ContactInfo | None:
         profile = await self._profiles.latest(member_id)
         return profile.contact if profile is not None else None

@@ -10,7 +10,8 @@
 * **retention (PV3):** once a day per member, other people's personal data older than
   ``privacy.third_party_retention_days`` is deleted
   (:func:`~snoozehire.store.retention.prune_third_party_data`), along with old entries
-  of the member's mail sent log.
+  of the member's mail sent log and of the in-process outreach store behind the
+  ``send_email`` tool.
 
 A member whose config does not load is skipped; a failing step is logged and never
 raised into the runtime.
@@ -24,6 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from snoozehire.config.paths import sent_log_path
 from snoozehire.contracts._base import MemberId, utc_now
@@ -36,12 +38,21 @@ from snoozehire.store.retention import prune_third_party_data
 
 from .engine import Engine
 
-__all__ = ["MaintenanceReport", "MemberLister", "RuntimeMaintenance"]
+__all__ = ["MaintenanceReport", "MemberLister", "PrunableStore", "RuntimeMaintenance"]
 
 _log = logging.getLogger(__name__)
 
 type MemberLister = Callable[[], Awaitable[Sequence[MemberId]]]
 """Returns the IDs of every active member (the console's member directory)."""
+
+
+@runtime_checkable
+class PrunableStore(Protocol):
+    """A store of other people's data that is not a database table (PV3)."""
+
+    async def prune(self, member_id: MemberId, before: datetime) -> int:
+        """Forget the member's records older than ``before``; returns how many went."""
+        ...
 
 
 @dataclass(slots=True)
@@ -68,6 +79,7 @@ class RuntimeMaintenance:
         keep_awake: KeepAwakeController | None = None,
         clock: Callable[[], datetime] = utc_now,
         prune_every: timedelta = timedelta(days=1),
+        stores: Sequence[PrunableStore] = (),
     ) -> None:
         self._db = db
         self._configs = configs
@@ -77,6 +89,7 @@ class RuntimeMaintenance:
         self._keep_awake = keep_awake
         self._clock = clock
         self._prune_every = prune_every
+        self._stores = list(stores)
         self._pruned_at: dict[MemberId, datetime] = {}
 
     @classmethod
@@ -87,7 +100,10 @@ class RuntimeMaintenance:
         *,
         keep_awake: KeepAwakeController | None = None,
     ) -> RuntimeMaintenance:
-        """Maintenance over ``engine``'s database, configs, audit log and clock."""
+        """Maintenance over ``engine``'s database, configs, audit log and clock, and the
+        in-process outreach store of its ``send_email`` tool."""
+        outreach = engine.send_email.outreach_store
+        stores = [outreach] if isinstance(outreach, PrunableStore) else []
         return cls(
             db=engine.db,
             configs=engine.configs,
@@ -96,6 +112,7 @@ class RuntimeMaintenance:
             audit=engine.audit,
             keep_awake=keep_awake,
             clock=engine.services.clock,
+            stores=stores,
         )
 
     async def _active_configs(self) -> dict[MemberId, SnoozeHireConfig]:
@@ -150,6 +167,8 @@ class RuntimeMaintenance:
             audit=self._audit,
         )
         records = await JsonlSentLog(sent_log_path(self._data_dir, member_id)).prune(report.cutoff)
+        for store in self._stores:
+            records += await store.prune(member_id, report.cutoff)
         return report.total + records
 
     async def close(self) -> None:
