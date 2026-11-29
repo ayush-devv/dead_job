@@ -129,11 +129,10 @@ def test_parse_html_only_and_internal_date_fallback() -> None:
     assert message.message_id.startswith("<sh-")
 
 
-def test_parse_wild_date_header_uses_internal_date() -> None:
+def test_internal_date_wins_over_sender_date() -> None:
     email = make_email(sender="a@b.example", subject="x", date=AT - timedelta(days=30))
     assert parse_raw(email.as_bytes(), internal_date=AT).received_at == AT
-    close = make_email(sender="a@b.example", subject="x", date=AT - timedelta(minutes=1))
-    assert parse_raw(close.as_bytes(), internal_date=AT).received_at == AT - timedelta(minutes=1)
+    assert parse_raw(email.as_bytes()).received_at == AT - timedelta(days=30)
 
 
 def test_encoded_subject_is_decoded() -> None:

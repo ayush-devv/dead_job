@@ -86,7 +86,11 @@ def _header(msg: EmailMessage, name: str) -> str:
     return " ".join(str(value).split()) if value is not None else ""
 
 
-def _received_at(msg: EmailMessage, fallback: datetime | None) -> datetime:
+def _received_at(msg: EmailMessage, internal_date: datetime | None) -> datetime:
+    # INTERNALDATE is set by the mail server on arrival; the Date header is chosen by the
+    # sender, so it is only used when the server time is not known (S3).
+    if internal_date is not None:
+        return internal_date
     raw = msg.get("Date")
     parsed: datetime | None = None
     if raw is not None:
@@ -96,11 +100,6 @@ def _received_at(msg: EmailMessage, fallback: datetime | None) -> datetime:
             parsed = None
     if parsed is not None and parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
-    if fallback is not None and (
-        parsed is None or abs((parsed - fallback).total_seconds()) > 86_400
-    ):
-        # INTERNALDATE (when the server received it) wins over a missing or wild Date header.
-        return fallback
     return parsed or datetime.now(UTC)
 
 
