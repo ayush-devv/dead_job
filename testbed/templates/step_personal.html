@@ -1,0 +1,14 @@
+{% extends "application.html" %}
+{% import "_macros.html" as m %}
+{% block step %}
+<form id="application-form" method="post" action="{{ action }}">
+  {{ m.token(form_token) }}
+  {{ m.text_field("first_name", "First name", values, errors, required=True, autocomplete="given-name") }}
+  {{ m.text_field("last_name", "Last name", values, errors, required=True, autocomplete="family-name") }}
+  {{ m.text_field("email", "Email", values, errors, required=True, type="email", autocomplete="email") }}
+  {{ m.text_field("phone", "Phone", values, errors, required=True, type="tel", autocomplete="tel") }}
+  {{ m.text_field("city", "Current city", values, errors, required=True, autocomplete="address-level2") }}
+  {{ m.text_field("linkedin_url", "LinkedIn profile URL (optional)", values, errors, type="url") }}
+  {{ m.step_button("Next") }}
+</form>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends "linkedin/base.html" %}
+{% block title %}{{ job.company }} hiring {{ job.title }} in {{ job.location }}{% endblock %}
+{% block main %}
+<section class="top-card-layout" data-entity-urn="{{ job.urn }}">
+  <h1 class="top-card-layout__title topcard__title">{{ job.title }}</h1>
+  <h4 class="top-card-layout__second-subline">
+    <span class="topcard__flavor"><a class="topcard__org-name-link" href="{{ prefix }}/company/{{ job.company | lower | replace(' ', '-') }}/">{{ job.company }}</a></span>
+    <span class="topcard__flavor topcard__flavor--bullet">{{ job.location }}</span>
+    <span class="posted-time-ago__text">{{ job.posted_label }}</span>
+    <span class="num-applicants__caption">{{ job.applicants }}</span>
+  </h4>
+{% if job.closed %}
+  <figure class="closed-job"><figcaption class="closed-job__flavor--closed">{{ closed_text }}</figcaption></figure>
+{% elif job.easy_apply %}
+  <button class="jobs-apply-button" type="button" data-apply-type="easy_apply" aria-label="Easy Apply to {{ job.title }} at {{ job.company }}">Easy Apply</button>
+{% elif job.careers_job_id %}
+  <a class="jobs-apply-button apply-button--offsite" data-apply-type="offsite" href="{{ careers }}/jobs/{{ job.careers_job_id }}">Apply</a>
+{% endif %}
+</section>
+<section class="description">
+  <div class="show-more-less-html__markup show-more-less-html__markup--clamp-after-5">
+    <p>{{ job.description }}</p>
+  </div>
+  <button class="show-more-less-html__button" type="button" aria-expanded="false">Show more</button>
+  <ul class="description__job-criteria-list">
+    <li class="description__job-criteria-item"><h3 class="description__job-criteria-subheader">Seniority level</h3><span class="description__job-criteria-text">{{ job.seniority }}</span></li>
+    <li class="description__job-criteria-item"><h3 class="description__job-criteria-subheader">Employment type</h3><span class="description__job-criteria-text">{{ job.employment_type }}</span></li>
+    <li class="description__job-criteria-item"><h3 class="description__job-criteria-subheader">Workplace type</h3><span class="description__job-criteria-text">{{ job.workplace }}</span></li>
+  </ul>
+</section>
+{% endblock %}

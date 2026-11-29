@@ -1,0 +1,20 @@
+{% extends "linkedin/base.html" %}
+{% block title %}Feed{% endblock %}
+{% block main %}
+<div class="scaffold-finite-scroll__content">
+{% for post, text in posts %}
+  <div class="feed-shared-update-v2" role="article" data-urn="{{ post.urn }}">
+    <div class="update-components-actor">
+      <a class="update-components-actor__meta-link" href="{{ prefix }}/in/{{ post.author_slug }}/">
+        <span class="update-components-actor__title">{{ post.author }}</span>
+      </a>
+      <span class="update-components-actor__description">{{ post.headline }}</span>
+      <span class="update-components-actor__sub-description"><time datetime="{{ post.posted_on }}">{{ post.posted_label }}</time></span>
+    </div>
+    <div class="feed-shared-update-v2__description update-components-text">
+      <span class="break-words">{{ text | urlize }}</span>
+    </div>
+  </div>
+{% endfor %}
+</div>
+{% endblock %}

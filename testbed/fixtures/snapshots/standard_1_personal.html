@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="SnoozeHire testbed (local test portal, not a real employer)">
+<title>About you | Backend Engineer II | Acme Careers</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+  header.site { background: #23395d; color: #fff; padding: 12px 24px; }
+  header.site a { color: #fff; text-decoration: none; font-weight: 600; }
+  main { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .field { margin: 12px 0; }
+  .field > label, fieldset legend { display: block; font-weight: 600; margin-bottom: 4px; }
+  .error { color: #b00020; }
+  .note { background: #fff8e1; border: 1px solid #f0c36d; padding: 8px 12px; }
+  .step-indicator { color: #555; }
+  footer.site { color: #777; font-size: 12px; text-align: center; margin: 32px 0; }
+</style>
+</head>
+<body>
+<header class="site"><a href="/">Acme Careers</a></header>
+<main>
+<p class="job-context">Applying for <strong>Backend Engineer II</strong> (requisition TB-0001)</p>
+<h1 class="step-title">About you</h1>
+<p class="step-indicator">Step 1 of 5</p>
+<form id="application-form" method="post" action="/applications/5tmdpuim1iie/personal">
+  <input type="hidden" name="form_token" value="1nsvau0f9todvljgykajhad3">
+  <div class="field">
+  <label for="first_name">First name *</label>
+  <input id="first_name" name="first_name" type="text" value="" required autocomplete="given-name">
+</div>
+  <div class="field">
+  <label for="last_name">Last name *</label>
+  <input id="last_name" name="last_name" type="text" value="" required autocomplete="family-name">
+</div>
+  <div class="field">
+  <label for="email">Email *</label>
+  <input id="email" name="email" type="email" value="" required autocomplete="email">
+</div>
+  <div class="field">
+  <label for="phone">Phone *</label>
+  <input id="phone" name="phone" type="tel" value="" required autocomplete="tel">
+</div>
+  <div class="field">
+  <label for="city">Current city *</label>
+  <input id="city" name="city" type="text" value="" required autocomplete="address-level2">
+</div>
+  <div class="field">
+  <label for="linkedin_url">LinkedIn profile URL (optional)</label>
+  <input id="linkedin_url" name="linkedin_url" type="url" value="">
+</div>
+  <button type="button" class="step-button" onclick="this.form.submit()">Next</button>
+</form>
+</main>
+<footer class="site">Acme Careers Testbed: a local test portal for SnoozeHire. Not a real employer.</footer>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="SnoozeHire testbed (local test portal, not a real employer)">
+<title>Verify your email | Backend Engineer II | Acme Careers</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+  header.site { background: #23395d; color: #fff; padding: 12px 24px; }
+  header.site a { color: #fff; text-decoration: none; font-weight: 600; }
+  main { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .field { margin: 12px 0; }
+  .field > label, fieldset legend { display: block; font-weight: 600; margin-bottom: 4px; }
+  .error { color: #b00020; }
+  .note { background: #fff8e1; border: 1px solid #f0c36d; padding: 8px 12px; }
+  .step-indicator { color: #555; }
+  footer.site { color: #777; font-size: 12px; text-align: center; margin: 32px 0; }
+</style>
+</head>
+<body>
+<header class="site"><a href="/">Acme Careers</a></header>
+<main>
+<p class="job-context">Applying for <strong>Backend Engineer II</strong> (requisition TB-0001)</p>
+<h1 class="step-title">Verify your email</h1>
+<p class="step-indicator">Step 4 of 5</p>
+<p class="otp-sent" data-otp-kind="code">We sent a 6-digit verification code to a***@example.com. It expires in 10 minutes.</p>
+<form id="application-form" method="post" action="/applications/5tmdpuim1iie/verify">
+  <input type="hidden" name="form_token" value="1nsvau0f9todvljgykajhad3">
+  <div class="field">
+  <label for="verification_code">Verification code *</label>
+  <input id="verification_code" name="verification_code" type="text" value="" required autocomplete="one-time-code" inputmode="numeric" maxlength="6">
+</div>
+  <button type="button" class="step-button" onclick="this.form.submit()">Verify code</button>
+</form>
+<form class="resend-form" method="post" action="/applications/5tmdpuim1iie/verify/resend">
+  <input type="hidden" name="form_token" value="1nsvau0f9todvljgykajhad3">
+  <button type="button" class="step-button" onclick="this.form.submit()">Resend code</button>
+</form>
+</main>
+<footer class="site">Acme Careers Testbed: a local test portal for SnoozeHire. Not a real employer.</footer>
+</body>
+</html>

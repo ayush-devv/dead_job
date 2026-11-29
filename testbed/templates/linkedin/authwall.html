@@ -1,0 +1,14 @@
+{% extends "linkedin/base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block main %}
+<section class="authwall">
+  <h1>Sign in to view more jobs</h1>
+  <form class="login__form" method="post" action="{{ prefix }}/authwall">
+    <label for="session_key">Email or phone</label>
+    <input id="session_key" name="session_key" type="text" autocomplete="username">
+    <label for="session_password">Password</label>
+    <input id="session_password" name="session_password" type="password" autocomplete="current-password">
+    <button type="button">Sign in</button>
+  </form>
+</section>
+{% endblock %}

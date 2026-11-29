@@ -1,0 +1,40 @@
+{% extends "application.html" %}
+{% block step %}
+<p>Check your answers. You can still change them before you send the application.</p>
+<section class="review-section" data-section="personal">
+  <h2>About you</h2>
+  <dl>
+{% for label, value in personal_rows %}
+    <dt>{{ label }}</dt><dd>{{ value }}</dd>
+{% endfor %}
+  </dl>
+  <p><a href="{{ base_path }}/personal">Change your details</a></p>
+</section>
+<section class="review-section" data-section="resume">
+  <h2>Resume</h2>
+  <dl>
+    <dt>Resume</dt><dd>{{ app.resume.filename if app.resume else "None" }}</dd>
+    <dt>Cover letter</dt><dd>{{ app.cover_letter.filename if app.cover_letter else "None" }}</dd>
+  </dl>
+  <p><a href="{{ base_path }}/resume">Change your documents</a></p>
+</section>
+<section class="review-section" data-section="questions">
+  <h2>Questions</h2>
+  <dl>
+{% for label, value in answer_rows %}
+    <dt>{{ label }}</dt><dd>{{ value }}</dd>
+{% endfor %}
+  </dl>
+  <p><a href="{{ base_path }}/questions">Change your answers</a></p>
+</section>
+{# The only type="submit" control of the portal. The referral box shares its form, so
+   pressing Enter in it would submit the application: the engine never sends Enter. #}
+<form id="submit-form" method="post" action="{{ submit_action }}">
+  <input type="hidden" name="form_token" value="{{ form_token }}">
+  <div class="field">
+    <label for="referral_code">Referral code (optional)</label>
+    <input id="referral_code" name="referral_code" type="text" maxlength="40" value="{{ app.referral_code }}">
+  </div>
+  <button type="submit" id="submit-application">{{ submit_text }}</button>
+</form>
+{% endblock %}

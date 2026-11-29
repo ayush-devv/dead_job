@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Already applied | Acme Careers{% endblock %}
+{% block main %}
+<h1>Already applied</h1>
+<p class="already-applied">{{ text }}</p>
+<p>Role: {{ posting.title }} (requisition {{ posting.requisition_id }})</p>
+<p><a href="/">See other open roles</a></p>
+{% endblock %}

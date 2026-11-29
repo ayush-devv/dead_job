@@ -1,0 +1,35 @@
+{% extends "linkedin/base.html" %}
+{% block title %}{{ keywords or "Jobs" }} jobs{% if location %} in {{ location }}{% endif %}{% endblock %}
+{% block main %}
+{% if total == 0 %}
+<section class="no-results">
+  <h1 class="no-results__main-title">No matching jobs found.</h1>
+  <p>Try other keywords or a wider location.</p>
+</section>
+{% else %}
+<h1 class="results-context-header__context"><span class="results-context-header__job-count">{{ total }}</span> {{ keywords or "Jobs" }} jobs{% if location %} in {{ location }}{% endif %}</h1>
+<ul class="jobs-search__results-list">
+{% for job in jobs %}
+  <li>
+    <div class="base-card base-search-card job-search-card" data-entity-urn="{{ job.urn }}" data-reference-id="{{ job.job_id }}">
+      <a class="base-card__full-link" href="{{ prefix }}/jobs/view/{{ job.job_id }}/"><span class="sr-only">{{ job.title }}</span></a>
+      <div class="base-search-card__info">
+        <h3 class="base-search-card__title">{{ job.title }}</h3>
+        <h4 class="base-search-card__subtitle">{{ job.company }}</h4>
+        <div class="base-search-card__metadata">
+          <span class="job-search-card__location">{{ job.location }}</span>
+{% if job.easy_apply %}
+          <span class="job-posting-benefits__text">Easy Apply</span>
+{% endif %}
+          <time class="job-search-card__listdate" datetime="{{ job.posted_on }}">{{ job.posted_label }}</time>
+        </div>
+      </div>
+    </div>
+  </li>
+{% endfor %}
+</ul>
+{% if next_start is not none %}
+<a class="infinite-scroller__show-more-button" href="{{ prefix }}/jobs/search/?keywords={{ keywords | urlencode }}&amp;location={{ location | urlencode }}&amp;start={{ next_start }}">See more jobs</a>
+{% endif %}
+{% endif %}
+{% endblock %}

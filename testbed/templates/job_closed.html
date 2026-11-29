@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ posting.title }} (closed) | Acme Careers{% endblock %}
+{% block main %}
+<article class="job job-closed" data-job-id="{{ posting.job_id }}" data-requisition-id="{{ posting.requisition_id }}">
+<h1 class="job-title">{{ posting.title }}</h1>
+<p class="closed-notice"><strong>{{ closed_text }}</strong></p>
+<p>Requisition {{ posting.requisition_id }}, {{ posting.location }}.</p>
+<p><a href="/">See open roles</a></p>
+</article>
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Application submitted | Acme Careers{% endblock %}
+{% block main %}
+<section class="confirmation" data-application-id="{{ app.id }}">
+<h1>{{ heading }}</h1>
+<p class="confirmation-text">{{ text }}</p>
+<p>Application reference: <strong class="reference">{{ app.reference }}</strong></p>
+<p>Role: {{ posting.title }} (requisition {{ posting.requisition_id }})</p>
+<p>We will email {{ masked_email }} about next steps.</p>
+<p><a href="/">See other open roles</a></p>
+</section>
+{% endblock %}
