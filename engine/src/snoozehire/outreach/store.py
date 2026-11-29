@@ -1,0 +1,233 @@
+"""Persistence protocol for outreach records, plus an in-memory implementation
+(ADR-0009: Contact, OutreachMessage, Suppression; O4, O6, O7, R1, TM2).
+
+:class:`OutreachStore` is what this module codes against. The durable SQL version
+belongs to ``snoozehire.store`` (core): it must put unique constraints on
+``(member_id, idempotency_key)`` and ``(member_id, message_id)`` so the sent log is
+exactly-once in the database itself. Every method takes the calling member's ID and
+never returns another member's rows (TM2).
+
+:class:`InMemoryOutreachStore` is a faithful single-process implementation for tests,
+dry runs and laptop demos. It is not durable.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from datetime import datetime
+from typing import Protocol, runtime_checkable
+
+from .models import Contact, MessageStatus, OutreachMessage, Suppression
+
+__all__ = ["InMemoryOutreachStore", "OutreachStore"]
+
+
+@runtime_checkable
+class OutreachStore(Protocol):
+    """Member-scoped storage of contacts, the sent log and the suppression list."""
+
+    async def upsert_contact(self, contact: Contact) -> Contact:
+        """Insert ``contact`` or merge it into the stored one with the same ID: the
+        opportunity allowlists are unioned and newer verification/genuineness kept."""
+        ...
+
+    async def save_contact(self, contact: Contact) -> Contact:
+        """Replace the stored contact with ``contact`` exactly."""
+        ...
+
+    async def get_contact(self, member_id: str, contact_id: str) -> Contact | None:
+        """Return one contact of ``member_id``, or None."""
+        ...
+
+    async def find_contact_by_email(self, member_id: str, email: str) -> Contact | None:
+        """Return the member's contact with this address, or None."""
+        ...
+
+    async def contacts_for_company(self, member_id: str, company_key: str) -> list[Contact]:
+        """Return the member's contacts at one normalised company (O7)."""
+        ...
+
+    async def save_message(self, message: OutreachMessage) -> OutreachMessage:
+        """Insert or replace the message with the same ``idempotency_key``."""
+        ...
+
+    async def get_message(self, member_id: str, idempotency_key: str) -> OutreachMessage | None:
+        """Return the message stored under ``idempotency_key``, or None."""
+        ...
+
+    async def find_message_by_message_id(
+        self, member_id: str, message_id: str
+    ) -> OutreachMessage | None:
+        """Return the message with this RFC 5322 Message-ID (sent-log check, reply match)."""
+        ...
+
+    async def messages_for_contact(self, member_id: str, contact_id: str) -> list[OutreachMessage]:
+        """Return every message to one contact, oldest first."""
+        ...
+
+    async def list_messages(
+        self,
+        member_id: str,
+        *,
+        statuses: Collection[MessageStatus] | None = None,
+        campaign: str | None = None,
+    ) -> list[OutreachMessage]:
+        """Return the member's messages, oldest first, optionally filtered."""
+        ...
+
+    async def last_sent_at(self, member_id: str) -> datetime | None:
+        """When the member's most recent email went out (spacing, O4)."""
+        ...
+
+    async def suppress(self, entry: Suppression) -> None:
+        """Add a permanent suppression entry (O6). Adding it twice is a no-op."""
+        ...
+
+    async def suppression_for(self, member_id: str, email: str) -> Suppression | None:
+        """Return the entry that suppresses ``email`` (address or domain), or None."""
+        ...
+
+    async def mark_reply_seen(self, member_id: str, message_id: str) -> bool:
+        """Record that an incoming message was processed; False if it already was."""
+        ...
+
+
+class InMemoryOutreachStore:
+    """An :class:`OutreachStore` held in dicts (single process, not durable)."""
+
+    def __init__(self) -> None:
+        self._contacts: dict[tuple[str, str], Contact] = {}
+        self._messages: dict[tuple[str, str], OutreachMessage] = {}
+        self._suppressions: dict[tuple[str, str], Suppression] = {}
+        self._seen_replies: set[tuple[str, str]] = set()
+
+    # ------------------------------------------------------------------ contacts
+
+    async def upsert_contact(self, contact: Contact) -> Contact:
+        existing = self._contacts.get((contact.member_id, contact.id))
+        if existing is None:
+            self._contacts[(contact.member_id, contact.id)] = contact
+            return contact
+        merged_ids = list(dict.fromkeys([*existing.opportunity_ids, *contact.opportunity_ids]))
+        merged = existing.model_copy(
+            update={
+                "opportunity_ids": merged_ids,
+                "name": existing.name or contact.name,
+                "pattern": existing.pattern or contact.pattern,
+                "verification": contact.verification or existing.verification,
+                "genuineness": contact.genuineness or existing.genuineness,
+                "member_approved": existing.member_approved or contact.member_approved,
+                "updated_at": contact.updated_at,
+            }
+        )
+        self._contacts[(contact.member_id, contact.id)] = merged
+        return merged
+
+    async def save_contact(self, contact: Contact) -> Contact:
+        self._contacts[(contact.member_id, contact.id)] = contact
+        return contact
+
+    async def get_contact(self, member_id: str, contact_id: str) -> Contact | None:
+        return self._contacts.get((member_id, contact_id))
+
+    async def find_contact_by_email(self, member_id: str, email: str) -> Contact | None:
+        address = email.strip().lower()
+        return next(
+            (
+                c
+                for (owner, _), c in self._contacts.items()
+                if owner == member_id and c.email == address
+            ),
+            None,
+        )
+
+    async def contacts_for_company(self, member_id: str, company_key: str) -> list[Contact]:
+        return [
+            c
+            for (owner, _), c in self._contacts.items()
+            if owner == member_id and c.company_key == company_key
+        ]
+
+    # ------------------------------------------------------------------ messages
+
+    async def save_message(self, message: OutreachMessage) -> OutreachMessage:
+        for (owner, key), other in self._messages.items():
+            if (
+                owner == message.member_id
+                and key != message.idempotency_key
+                and other.message_id == message.message_id
+            ):
+                msg = f"message_id {message.message_id!r} already belongs to another message"
+                raise ValueError(msg)
+        self._messages[(message.member_id, message.idempotency_key)] = message
+        return message
+
+    async def get_message(self, member_id: str, idempotency_key: str) -> OutreachMessage | None:
+        return self._messages.get((member_id, idempotency_key))
+
+    async def find_message_by_message_id(
+        self, member_id: str, message_id: str
+    ) -> OutreachMessage | None:
+        wanted = message_id.strip()
+        return next(
+            (
+                m
+                for (owner, _), m in self._messages.items()
+                if owner == member_id and m.message_id == wanted
+            ),
+            None,
+        )
+
+    async def messages_for_contact(self, member_id: str, contact_id: str) -> list[OutreachMessage]:
+        rows = [
+            m
+            for (owner, _), m in self._messages.items()
+            if owner == member_id and m.contact_id == contact_id
+        ]
+        return sorted(rows, key=lambda m: (m.sequence, m.created_at))
+
+    async def list_messages(
+        self,
+        member_id: str,
+        *,
+        statuses: Collection[MessageStatus] | None = None,
+        campaign: str | None = None,
+    ) -> list[OutreachMessage]:
+        rows = [
+            m
+            for (owner, _), m in self._messages.items()
+            if owner == member_id
+            and (statuses is None or m.status in statuses)
+            and (campaign is None or m.campaign == campaign)
+        ]
+        return sorted(rows, key=lambda m: m.created_at)
+
+    async def last_sent_at(self, member_id: str) -> datetime | None:
+        times = [
+            m.sent_at
+            for (owner, _), m in self._messages.items()
+            if owner == member_id and m.sent_at is not None
+        ]
+        return max(times) if times else None
+
+    # ------------------------------------------------------------------ suppression
+
+    async def suppress(self, entry: Suppression) -> None:
+        self._suppressions.setdefault((entry.member_id, entry.address), entry)
+
+    async def suppression_for(self, member_id: str, email: str) -> Suppression | None:
+        return next(
+            (
+                s
+                for (owner, _), s in self._suppressions.items()
+                if owner == member_id and s.matches(email)
+            ),
+            None,
+        )
+
+    async def mark_reply_seen(self, member_id: str, message_id: str) -> bool:
+        key = (member_id, message_id.strip())
+        if key in self._seen_replies:
+            return False
+        self._seen_replies.add(key)
+        return True
