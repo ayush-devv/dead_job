@@ -1,0 +1,156 @@
+"""``MeteredDriver``: every model step of one application is charged to its T7 budget
+through the policy layer (T4, T7, BUILD_BRIEF rule 3).
+
+It wraps any :class:`~snoozehire.contracts.driver.BrainDriver` for one member and one
+opportunity:
+
+* each step's ``max_turns`` and token limits are clamped to what is left of the
+  application's budget (``ModelBudgetConfig``: 15 turns on a known portal, 40 on an
+  unknown one, 3M input and 25k output tokens);
+* after each step its usage goes to :meth:`PolicyService.record_usage`; once the policy
+  refuses, :attr:`exhausted` is set and every later step returns ``budget_exceeded``
+  without running. The spine then parks the job (T7: "then park").
+* a step for another member or opportunity is refused (TM9);
+* an optional ``guard`` runs before every step; the spine uses it to stop at once when
+  the kill switch is engaged or the module is paused (H7);
+* with a ``run_id``, each step's input tokens are also charged to the scheduled run's
+  budget (``input_tokens_per_run``, T4). When that budget is refused, the apply module
+  is paused with ``budget_stop`` (H7, which notifies the member) and the next step
+  raises :class:`ModulePaused`, so the run stops without parking the job.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+
+from snoozehire.contracts._base import MemberId, OpportunityId
+from snoozehire.contracts.config import ModelBudgetConfig
+from snoozehire.contracts.driver import BrainDriver, StepResult, StepSpec, StepStatus, Usage
+from snoozehire.contracts.errors import DriverError, ModulePaused
+from snoozehire.contracts.policy import (
+    BudgetCharge,
+    BudgetKind,
+    ModuleName,
+    PauseReason,
+    PolicyDecision,
+    PolicyRefusal,
+    PolicyService,
+)
+
+__all__ = ["MeteredDriver"]
+
+
+class MeteredDriver:
+    """Charges one application's model usage to the policy layer (T7)."""
+
+    def __init__(
+        self,
+        inner: BrainDriver,
+        policy: PolicyService,
+        *,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        budgets: ModelBudgetConfig,
+        known_portal: bool,
+        guard: Callable[[], Awaitable[None]] | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        self._inner = inner
+        self._policy = policy
+        self.guard = guard
+        self.run_id = run_id
+        self.run_stop: PolicyDecision | None = None
+        self.member_id = member_id
+        self.opportunity_id = opportunity_id
+        self.known_portal = known_portal
+        self._max_turns = (
+            budgets.max_turns_known_portal if known_portal else budgets.max_turns_unknown_portal
+        )
+        self._max_input = budgets.max_input_tokens_per_application
+        self._max_output = budgets.max_output_tokens_per_application
+        self.used: Usage = Usage()
+        self.refusal: PolicyDecision | None = None
+        self.steps: list[StepResult] = []
+
+    @property
+    def name(self) -> str:
+        """Driver name for run reports."""
+        return f"metered:{self._inner.name}"
+
+    @property
+    def exhausted(self) -> bool:
+        """True once the policy layer refused more usage for this application."""
+        return self.refusal is not None
+
+    @property
+    def remaining_turns(self) -> int:
+        """Turns left in this attempt's view of the T7 budget."""
+        return max(self._max_turns - self.used.turns, 0)
+
+    def _clamp(self, spec: StepSpec) -> StepSpec:
+        update: dict[str, object] = {"max_turns": min(spec.max_turns, self.remaining_turns)}
+        out_left = self._max_output - self.used.output_tokens
+        in_left = self._max_input - self.used.total_input_tokens
+        update["max_output_tokens"] = max(1, min(spec.max_output_tokens or out_left, out_left))
+        update["max_input_tokens"] = max(1, min(spec.max_input_tokens or in_left, in_left))
+        return spec.model_copy(update=update)
+
+    def _refused(self, detail: str) -> StepResult:
+        return StepResult.failed(StepStatus.BUDGET_EXCEEDED, detail, usage=Usage())
+
+    async def run(self, spec: StepSpec) -> StepResult:
+        """Run ``spec`` within what is left of the application's budget."""
+        if spec.member_id != self.member_id or spec.opportunity_id not in (
+            None,
+            self.opportunity_id,
+        ):
+            msg = "a metered driver only runs steps of its own member and opportunity (TM9)"
+            raise DriverError(msg)
+        if self.guard is not None:
+            await self.guard()
+        if self.run_stop is not None:
+            raise ModulePaused(ModuleName.APPLY.value, PauseReason.BUDGET_STOP.value)
+        if self.refusal is not None:
+            return self._refused(f"T7 budget exhausted: {self.refusal.detail}")
+        if self.remaining_turns <= 0:
+            return self._refused(f"T7 turn budget of {self._max_turns} is used up")
+        spec = spec.model_copy(update={"opportunity_id": self.opportunity_id})
+        result = await self._inner.run(self._clamp(spec))
+        self.used = self.used + result.usage
+        self.steps.append(result)
+        decision = await self._policy.record_usage(
+            self.member_id, self.opportunity_id, result.usage, known_portal=self.known_portal
+        )
+        if not decision.allowed:
+            self.refusal = decision
+        await self._charge_run(result.usage)
+        return result
+
+    async def _charge_run(self, usage: Usage) -> None:
+        """T4: charge the scheduled run's input-token budget; stop the run when refused."""
+        tokens = usage.total_input_tokens
+        if self.run_id is None or tokens <= 0:
+            return
+        charge = BudgetCharge(
+            kind=BudgetKind.INPUT_TOKENS_PER_RUN, amount=float(tokens), subject=self.run_id
+        )
+        decision = await self._policy.charge(self.member_id, ModuleName.APPLY, [charge])
+        if not decision.allowed and decision.refusal is PolicyRefusal.CAP_REACHED:
+            self.run_stop = decision
+            detail = f"run {self.run_id} reached its input-token budget (T4): {decision.detail}"
+            await self._policy.pause(
+                self.member_id, ModuleName.APPLY, PauseReason.BUDGET_STOP, detail
+            )
+
+    async def sync(self) -> bool:
+        """Ask the policy layer whether the application is already over budget (for a
+        resumed workflow, whose earlier usage was recorded by a previous process).
+        Returns True when more steps may run."""
+        if self.refusal is not None:
+            return False
+        decision = await self._policy.record_usage(
+            self.member_id, self.opportunity_id, Usage(), known_portal=self.known_portal
+        )
+        if not decision.allowed:
+            self.refusal = decision
+        return decision.allowed

@@ -1,0 +1,239 @@
+"""The spine's runtime interface and the scheduled module ticks (ADR-0003, H1, H7, H10,
+TM7).
+
+:class:`SpineRuntime` is what the rest of the engine (console "run now", CLI, plugin)
+talks to. ``snoozehire.spine.dbos_runtime.DbosSpine`` implements it on DBOS; a custom
+fallback (ADR-0003 option A) can implement the same protocol, because the job workflow
+itself only depends on :class:`~snoozehire.spine.steps.StepRunner`.
+
+Schedules come from each member's :class:`ScheduleConfig` and fire in that member's
+time zone (H1). Every tick first checks the kill switch, the module's pause and the
+run window (H7, H10). The ``apply`` tick is the spine's own: it enqueues the member's
+eligible and prepared jobs (the queue then enforces the concurrency limits). Other
+modules' ticks run the :data:`ModuleRunner` that module registered.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from snoozehire.contracts._base import MemberId, OpportunityId
+from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.jobs import LifecycleState, Opportunity
+from snoozehire.contracts.policy import ModuleName
+
+from .lanes import Lane
+from .services import JobServices
+from .windows import window_open
+from .workflow import JobRunReport
+
+__all__ = [
+    "MODULE_FOR",
+    "JobTicket",
+    "ModuleRunner",
+    "ModuleTickReport",
+    "ScheduledModule",
+    "SpineRuntime",
+    "Ticker",
+    "due_opportunities",
+    "run_id_for",
+]
+
+
+class ScheduledModule(StrEnum):
+    """The modules with a cron schedule (the fields of ``ScheduleConfig``, H1)."""
+
+    APPLY = "apply"
+    DISCOVERY = "discovery"
+    COLLECTOR = "collector"
+    MAIL_MONITOR = "mail_monitor"
+    LINKEDIN_INBOX = "linkedin_inbox"
+    FOLLOW_UPS = "follow_ups"
+
+
+MODULE_FOR: dict[ScheduledModule, ModuleName] = {
+    ScheduledModule.APPLY: ModuleName.APPLY,
+    ScheduledModule.DISCOVERY: ModuleName.DISCOVERY,
+    ScheduledModule.COLLECTOR: ModuleName.COLLECTOR,
+    ScheduledModule.MAIL_MONITOR: ModuleName.MONITOR,
+    ScheduledModule.LINKEDIN_INBOX: ModuleName.INBOX,
+    ScheduledModule.FOLLOW_UPS: ModuleName.OUTREACH,
+}
+"""Which pausable module (H7) each schedule belongs to."""
+
+type ModuleRunner = Callable[[MemberId, datetime], Awaitable[None]]
+"""One scheduled run of a module for one member, registered by that module."""
+
+
+class JobTicket(BaseModel):
+    """A handle on one enqueued job workflow."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_id: str
+    member_id: MemberId
+    opportunity_id: OpportunityId
+    lane: Lane
+
+
+class ModuleTickReport(BaseModel):
+    """What one scheduled tick did (H5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    member_id: MemberId
+    module: ScheduledModule
+    status: Literal["ran", "stopped", "deferred", "skipped"]
+    detail: str = ""
+    enqueued: list[str] = Field(default_factory=list[str])
+
+
+@runtime_checkable
+class SpineRuntime(Protocol):
+    """Starts job workflows and schedules; DBOS or a fallback implements it."""
+
+    async def start(self) -> None:
+        """Start the runtime; resumes workflows interrupted by a crash (H3)."""
+        ...
+
+    async def stop(self) -> None:
+        """Stop the runtime."""
+        ...
+
+    async def submit_job(
+        self, member_id: MemberId, opportunity_id: OpportunityId, *, run_id: str | None = None
+    ) -> JobTicket:
+        """Enqueue the job workflow; a second call while one is active returns it.
+        ``run_id`` groups jobs of one scheduled run for its token budget (T4)."""
+        ...
+
+    async def wait(self, ticket: JobTicket) -> JobRunReport:
+        """Wait for a job workflow to finish and return its report."""
+        ...
+
+    async def apply_schedules(self, configs: Sequence[SnoozeHireConfig]) -> None:
+        """Replace every member's module schedules (H1)."""
+        ...
+
+    async def halt(self, member_id: MemberId | None, reason: str) -> int:
+        """Kill-switch support: cancel queued and running jobs of one member (or all).
+        Returns how many workflows were cancelled (H7)."""
+        ...
+
+
+async def due_opportunities(
+    services: JobServices, member_id: MemberId, limit: int
+) -> list[Opportunity]:
+    """The member's jobs ready for the job workflow, oldest first: eligible or
+    prepared, and not parked."""
+    if limit <= 0:
+        return []
+    rows = await services.store.list_for_member(
+        member_id,
+        states=[LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED],
+        parked=False,
+        limit=max(limit * 4, limit),
+    )
+    rows.sort(key=lambda o: o.created_at)
+    return rows[:limit]
+
+
+def run_id_for(member_id: MemberId, module: ScheduledModule, scheduled_at: datetime) -> str:
+    """The ID of one scheduled run, shared by every job it starts (T4 run budget)."""
+    return f"{member_id}:{module.value}:{scheduled_at:%Y%m%dT%H%M%S}"
+
+
+class _Submit(Protocol):
+    def __call__(
+        self, member_id: MemberId, opportunity_id: OpportunityId, *, run_id: str | None = None
+    ) -> Awaitable[JobTicket]: ...
+
+
+class Ticker:
+    """Runs one scheduled tick of one module for one member."""
+
+    def __init__(
+        self,
+        services: JobServices,
+        submit: _Submit,
+        runners: Mapping[ScheduledModule, ModuleRunner] | None = None,
+    ) -> None:
+        self._s = services
+        self._submit = submit
+        self._runners = dict(runners or {})
+
+    def register(self, module: ScheduledModule, runner: ModuleRunner) -> None:
+        """Register another module's scheduled run; twice is an error."""
+        if module is ScheduledModule.APPLY:
+            msg = "the apply tick belongs to the spine"
+            raise ValueError(msg)
+        if module in self._runners:
+            msg = f"a runner for {module.value} is already registered"
+            raise ValueError(msg)
+        self._runners[module] = runner
+
+    async def check(self, member_id: MemberId, module: ScheduledModule) -> ModuleTickReport | None:
+        """The report of a tick that must not run (kill switch, pause, run window), or
+        None when it may run (H7, H10)."""
+        policy = self._s.policy
+        if await policy.kill_switch.is_engaged(member_id):
+            return ModuleTickReport(
+                member_id=member_id, module=module, status="stopped", detail="kill switch engaged"
+            )
+        paused = await policy.paused_reason(member_id, MODULE_FOR[module])
+        if paused is not None:
+            return ModuleTickReport(
+                member_id=member_id,
+                module=module,
+                status="stopped",
+                detail=f"paused: {paused.value}",
+            )
+        if not window_open(self._s.config.get(member_id), self._s.clock()):
+            return ModuleTickReport(
+                member_id=member_id,
+                module=module,
+                status="deferred",
+                detail="outside the run window",
+            )
+        return None
+
+    async def tick(
+        self, member_id: MemberId, module: ScheduledModule, scheduled_at: datetime
+    ) -> ModuleTickReport:
+        """Run one tick if the kill switch, pause and run window allow it."""
+        blocked = await self.check(member_id, module)
+        if blocked is not None:
+            return blocked
+        if module is ScheduledModule.APPLY:
+            config = self._s.config.get(member_id)
+            return await self._apply_tick(
+                member_id, config, run_id_for(member_id, module, scheduled_at)
+            )
+        runner = self._runners.get(module)
+        if runner is None:
+            return ModuleTickReport(
+                member_id=member_id, module=module, status="skipped", detail="no runner registered"
+            )
+        await runner(member_id, scheduled_at)
+        return ModuleTickReport(member_id=member_id, module=module, status="ran")
+
+    async def _apply_tick(
+        self, member_id: MemberId, config: SnoozeHireConfig, run_id: str
+    ) -> ModuleTickReport:
+        due = await due_opportunities(self._s, member_id, config.caps.applications_per_day)
+        enqueued: list[str] = []
+        for opp in due:
+            ticket = await self._submit(member_id, opp.id, run_id=run_id)
+            enqueued.append(ticket.workflow_id)
+        return ModuleTickReport(
+            member_id=member_id,
+            module=ScheduledModule.APPLY,
+            status="ran",
+            detail=f"{len(enqueued)} job(s) enqueued",
+            enqueued=enqueued,
+        )
