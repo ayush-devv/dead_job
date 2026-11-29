@@ -218,3 +218,12 @@ async def test_mark_ghosted_pages_through_everything() -> None:
     assert first is not None
     events = await mark_ghosted(store, "asha", now=first + timedelta(days=30), page_size=2)
     assert len(events) == 5
+
+
+async def test_company_match_needs_whole_words() -> None:
+    store = InMemoryOpportunityStore()
+    await submitted(store, "asha", posting("Metabase Analytics"))
+    candidates = await store.list_for_member("asha")
+    assert match_opportunity(_m("Thanks for applying to Meta"), ["Meta"], candidates) is None
+    fuller = _m("Thanks for applying to Metabase")
+    assert match_opportunity(fuller, ["Metabase"], candidates) is not None

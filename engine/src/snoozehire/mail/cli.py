@@ -24,7 +24,7 @@ from .actions import extract_action_items
 from .classifier import MailClassifier
 from .eval import QA3_ACCURACY, evaluate, load_samples, passes_qa3
 from .matching import extract_company
-from .otp import redact_codes
+from .otp import scrub_text
 from .parse import parse_raw
 from .rules import classify_by_rules
 
@@ -54,7 +54,7 @@ def classify_command(
         report["detail"] = "verification mail: content withheld"
     else:
         report["company"] = extract_company(message)
-        report["subject"] = redact_codes(message.subject)
+        report["subject"] = scrub_text(message.subject)
         report["action_items"] = [
             item.model_dump(mode="json")
             for item in extract_action_items(message, verdict.classification)

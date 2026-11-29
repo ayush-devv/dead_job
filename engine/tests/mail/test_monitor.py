@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -252,3 +253,41 @@ async def test_snippets_mask_codes(
     report = await _monitor(make_connector, store, sink, policy).run("asha", since=SINCE)
     assert report.events[0].classification is MessageClass.ASSESSMENT
     assert "7781QX" not in report.events[0].snippet
+
+
+async def test_links_and_tokens_never_reach_the_model_or_the_store(
+    gmail: FakeGmail,
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    token = "zq81xk2m9v7c4b6n3p5r0t1y8u2w4e6a"
+    _deliver(
+        gmail,
+        30,
+        sender="no-reply@greenhouse-mail.io",
+        subject="Verify your email for your application",
+        text=f"Click to continue: https://boards.greenhouse.io/verify?token={token}",
+    )
+    _deliver(
+        gmail,
+        20,
+        sender="priya@globex-labs.example",
+        subject="About the backend position",
+        text=f"Hi Asha, see the role here https://jobs.globex-labs.example/r/{token} and reply.",
+    )
+    driver = FakeDriver()
+    items: list[JsonValue] = [
+        {"id": "m1", "classification": "recruiter_message", "confidence": 0.9}
+    ]
+    driver.queue(StepResult.ok({"items": items}), kind=StepKind.CLASSIFY_MAIL)
+    report = await _monitor(make_connector, store, sink, policy, driver).run("asha", since=SINCE)
+    sent = json.dumps([call.input for call in driver.calls])
+    assert driver.calls
+    assert token not in sent
+    assert "verify your email" not in sent.lower()
+    assert report.skipped == 1  # the verification mail
+    assert all(token not in e.snippet for e in sink.events.values())
+    assert all(token not in e.subject for e in sink.events.values())
+    assert [e.classification for e in report.events] == [MessageClass.RECRUITER_MESSAGE]

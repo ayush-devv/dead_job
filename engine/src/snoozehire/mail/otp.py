@@ -24,9 +24,11 @@ __all__ = [
     "OtpReadSchedule",
     "extract_code",
     "extract_link",
+    "has_verification_link",
     "looks_like_otp_mail",
     "otp_sender_domains",
     "redact_codes",
+    "scrub_text",
 ]
 
 OTP_PHRASES = re.compile(
@@ -148,6 +150,28 @@ def _candidate_links(message: MailMessage) -> Iterable[str]:
     if message.html:
         yield from _HREF.findall(message.html)
     yield from _LINK.findall(message.text)
+
+
+def has_verification_link(message: MailMessage) -> bool:
+    """True when ``message`` holds any link that looks like a verification or sign-in
+    link, on any host (used to keep such mail away from models and storage)."""
+    for raw in _candidate_links(message):
+        try:
+            parts = urlsplit(raw.strip())
+        except ValueError:
+            continue
+        if parts.scheme in {"http", "https"} and _LINK_HINT.search(parts.path + "?" + parts.query):
+            return True
+    return False
+
+
+_ANY_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+", re.IGNORECASE)
+
+
+def scrub_text(text: str) -> str:
+    """Text safe to show a model or store as a snippet: every link becomes ``[link]``
+    (verification tokens live in URLs) and code-like tokens are masked (B4, SEC1)."""
+    return redact_codes(_ANY_LINK.sub("[link]", text))
 
 
 def extract_link(message: MailMessage, allowed_domains: Sequence[str]) -> str | None:

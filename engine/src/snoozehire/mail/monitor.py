@@ -29,7 +29,7 @@ from .classifier import Classified, MailClassifier
 from .filters import build_job_mail_filter, is_linkedin
 from .lifecycle import DEFAULT_RULES, LifecycleRules, apply_event, suggested_state
 from .matching import MATCHABLE_STATES, extract_companies, match_opportunity
-from .otp import redact_codes
+from .otp import scrub_text
 from .parse import address_domain
 
 __all__ = [
@@ -196,8 +196,8 @@ class JobMailMonitor:
             external_id=message.message_id,
             thread_id=message.thread_id,
             sender=message.from_address,
-            subject=redact_codes(message.subject)[:300],
-            snippet=redact_codes(" ".join(message.text.split()))[:SNIPPET_CHARS],
+            subject=scrub_text(message.subject)[:300],
+            snippet=scrub_text(" ".join(message.text.split()))[:SNIPPET_CHARS],
             received_at=message.received_at,
             classification=item.classification,
             confidence=item.confidence,

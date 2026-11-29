@@ -92,3 +92,10 @@
 {"id": "s092", "label": "other", "sender": "events@cloudconf.example", "sender_name": "", "subject": "Join our webinar on Kubernetes", "text": "Register for our free webinar."}
 {"id": "s093", "label": "other", "sender": "friend@mail.example", "sender_name": "", "subject": "Dinner on Saturday?", "text": "Are you free for dinner on Saturday?"}
 {"id": "s094", "label": "other", "sender": "billing@hosting.example", "sender_name": "", "subject": "Your invoice for November", "text": "Your invoice is attached."}
+{"id": "s095", "label": "interview", "sender": "no-reply@greenhouse-mail.io", "sender_name": "", "subject": "Good news from Globex Labs", "text": "We have decided to move you forward to the interview stage."}
+{"id": "s096", "label": "interview", "sender": "maria@initech.example", "sender_name": "Maria (Initech)", "subject": "Change of plans", "text": "Unfortunately, we need to reschedule your interview to Tuesday."}
+{"id": "s097", "label": "interview", "sender": "no-reply@hire.lever.co", "sender_name": "", "subject": "Umbrella Works - next steps", "text": "We have decided to proceed with your application and invite you to an interview."}
+{"id": "s098", "label": "interview", "sender": "talent@hooli.example", "sender_name": "Hooli Recruiting", "subject": "Onsite update", "text": "Unfortunately our office is closed on Friday, so your onsite interview moves to Monday."}
+{"id": "s099", "label": "acknowledgement", "sender": "no-reply@ashbyhq.com", "sender_name": "", "subject": "Thanks for applying to Stark Softworks", "text": "Thanks for applying! Unfortunately we get many applications, so replies can take two weeks."}
+{"id": "s100", "label": "rejection", "sender": "hr@tyrell-analytics.example", "sender_name": "Tyrell HR", "subject": "Your application", "text": "Unfortunately, after careful review, we will be going in a different direction."}
+{"id": "s101", "label": "other", "sender": "news@devweekly.example", "sender_name": "", "subject": "Job offers and career tips newsletter", "text": "This week: how to compare job offers."}

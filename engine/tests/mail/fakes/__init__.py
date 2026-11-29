@@ -5,8 +5,10 @@ end-to-end tests and the testbed portal:
 
 * :class:`FakeImapServer` / :class:`FakeSmtpServer`: real sockets on ``127.0.0.1``.
 * :class:`FakeGmail`: both together, like a Gmail account: mail sent through the fake
-  SMTP to the member's address lands in the IMAP ``INBOX``; mail the member sends is
-  copied to ``[Gmail]/Sent Mail``.
+  SMTP to the member's address lands in the IMAP ``INBOX`` (no login needed, like an
+  MX, so the testbed portal can send its OTP mail to ``smtp.host:smtp.port``); mail the
+  member sends (logged in) is copied to ``[Gmail]/Sent Mail``. Relaying to anyone else
+  needs the login.
 * :func:`make_email`: build a synthetic RFC 5322 message.
 * :class:`MemorySecretStore`: a :class:`~snoozehire.contracts.connectors.SecretStore` in
   a dict.
@@ -109,7 +111,12 @@ class FakeGmail:
         self.address = address.lower()
         self.password = password
         self.imap = FakeImapServer(username=address, password=password)
-        self.smtp = FakeSmtpServer(username=address, password=password, on_message=self._route)
+        self.smtp = FakeSmtpServer(
+            username=address,
+            password=password,
+            local_recipients={self.address},
+            on_message=self._route,
+        )
 
     def _route(self, mail: ReceivedMail) -> None:
         if mail.authenticated_as is not None and mail.authenticated_as.lower() == self.address:

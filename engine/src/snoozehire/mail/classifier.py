@@ -23,7 +23,7 @@ from snoozehire.contracts.connectors import MailMessage, MessageClass
 from snoozehire.contracts.driver import BrainDriver, ModelTier, StepKind, StepSpec, Usage
 from snoozehire.contracts.errors import DriverError, InvalidStepOutput
 
-from .otp import redact_codes
+from .otp import looks_like_otp_mail, scrub_text
 from .rules import HIGH_RECALL_CLASSES, RuleVerdict, classify_by_rules
 
 __all__ = [
@@ -176,8 +176,8 @@ class MailClassifier:
         return MailItem(
             id=f"m{index}",
             sender=message.from_address,
-            subject=redact_codes(message.subject)[:300],
-            text=redact_codes(message.text[: self._max_text]),
+            subject=scrub_text(message.subject)[:300],
+            text=scrub_text(message.text[: self._max_text]),
         )
 
     async def _model(
@@ -214,7 +214,9 @@ class MailClassifier:
         run = ClassifierRun()
         rules = [classify_by_rules(m) for m in messages]
         open_items = [
-            (i, m) for i, (m, r) in enumerate(zip(messages, rules, strict=True)) if not r.decisive
+            (i, m)
+            for i, (m, r) in enumerate(zip(messages, rules, strict=True))
+            if not r.decisive and not looks_like_otp_mail(m.subject, m.text)
         ]
         verdicts: dict[str, ModelVerdict] = {}
         for start in range(0, len(open_items), self._batch_size):

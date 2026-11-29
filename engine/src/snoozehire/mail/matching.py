@@ -125,7 +125,8 @@ def _company_score(company: str, candidate: Opportunity) -> int:
     if wanted == have or _compact(wanted) == _compact(have):
         return 3
     shorter, longer = sorted((wanted, have), key=len)
-    if len(shorter) >= 4 and shorter in longer:
+    # Whole words only: "meta" must not match "metabase".
+    if len(shorter) >= 4 and f" {shorter} " in f" {longer} ":
         return 2
     return 0
 

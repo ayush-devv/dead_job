@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import smtplib
 from datetime import timedelta
 
-from snoozehire.contracts.connectors import MailFilter, SecretRef
+import pytest
+
+from snoozehire.contracts.connectors import MailFilter, OtpRequest, SecretRef
 from tests.mail.conftest import NOW, ConnectorFactory
 from tests.mail.fakes import FakeGmail, MemorySecretStore, fake_settings, make_email
 
@@ -134,3 +137,30 @@ async def test_health_smtp_down(gmail: FakeGmail, make_connector: ConnectorFacto
     health = await make_connector(settings=fake_settings(gmail, smtp_port=1)).health()
     assert not health.ok
     assert "smtp" in health.detail
+
+
+async def test_unauthenticated_inbound_reaches_inbox_like_an_mx(
+    gmail: FakeGmail, make_connector: ConnectorFactory
+) -> None:
+    """The testbed portal sends its OTP mail without logging in (the e2e OTP path)."""
+    message = make_email(
+        sender="otp@acme-careers.example",
+        subject="Your code",
+        text="Your verification code is 864213",
+    )
+    other = make_email(sender="otp@acme-careers.example", subject="x", to="bob@example.org")
+    with smtplib.SMTP(gmail.smtp.host, gmail.smtp.port, timeout=5) as client:
+        client.send_message(message)
+        with pytest.raises(smtplib.SMTPRecipientsRefused):
+            client.send_message(other)  # no open relay
+    inbox = gmail.imap.folder("INBOX") or []
+    assert len(inbox) == 1
+    request = OtpRequest(
+        member_id="asha",
+        opportunity_id="opp-1",
+        sender_domains=["acme-careers.example"],
+        requested_at=inbox[0].internal_date - timedelta(seconds=5),
+        max_reads=1,
+    )
+    result = await make_connector().fetch_otp(request)
+    assert result.found

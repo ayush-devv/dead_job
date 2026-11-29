@@ -8,6 +8,10 @@ on to test exactly-once sending:
 * ``drop_after_data``: accept the data, then close the connection without a reply
   (the client cannot know whether it was sent: ``uncertain``).
 
+With ``require_auth`` (default) a client must log in to relay mail anywhere, except to
+``local_recipients``: those accept unauthenticated inbound mail, like an MX. That is how
+the testbed portal's OTP mail reaches the member's fake inbox.
+
 ``on_message`` lets a test wire delivered mail into a :class:`FakeImapServer` mailbox.
 """
 
@@ -133,15 +137,18 @@ class _Handler(socketserver.StreamRequestHandler):
         elif verb == "AUTH":
             self._auth(session, arg)
         elif verb == "MAIL":
-            if fake.require_auth and session.authed_as is None:
+            if fake.require_auth and session.authed_as is None and not fake.local_recipients:
                 self._send("530 5.7.0 authentication required")
             else:
                 session.mail_from = _addr(arg)
                 self._send("250 ok")
         elif verb == "RCPT":
             address = _addr(arg)
+            relaying = fake.require_auth and session.authed_as is None
             if address in fake.refuse_recipients:
                 self._send("550 5.1.1 no such user")
+            elif relaying and address not in fake.local_recipients:
+                self._send("550 5.7.1 relaying denied: authentication required")
             else:
                 session.rcpt.append(address)
                 self._send("250 ok")
@@ -176,11 +183,13 @@ class FakeSmtpServer:
         username: str = "asha.test@example.com",
         password: str = "fake-app-password",  # noqa: S107 - test value
         require_auth: bool = True,
+        local_recipients: set[str] | None = None,
         on_message: Callable[[ReceivedMail], None] | None = None,
     ) -> None:
         self.username = username
         self.password = password
         self.require_auth = require_auth
+        self.local_recipients: set[str] = {a.lower() for a in (local_recipients or set())}
         self.on_message = on_message
         self.messages: list[ReceivedMail] = []
         self.commands: list[str] = []

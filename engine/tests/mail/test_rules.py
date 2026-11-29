@@ -178,3 +178,51 @@ def test_high_recall_classes() -> None:
         MessageClass.INTERVIEW,
         MessageClass.ASSESSMENT,
     } == HIGH_RECALL_CLASSES
+
+
+def test_positive_mail_with_rejection_words_is_not_a_rejection() -> None:
+    forward = classify_by_rules(
+        _m("Good news", "We have decided to move you forward to the interview stage.")
+    )
+    assert forward.classification is MessageClass.INTERVIEW
+    moved = classify_by_rules(
+        _m("Change", "Unfortunately, we need to reschedule your interview to Tuesday.")
+    )
+    assert moved.classification is MessageClass.INTERVIEW
+
+
+def test_ambiguous_rejection_is_weak_and_below_the_terminal_bar() -> None:
+    verdict = classify_by_rules(
+        _m(
+            "Your application",
+            "Unfortunately, after careful review, we will go another way.",
+            sender="hr@initech.example",
+        )
+    )
+    assert verdict.classification is MessageClass.REJECTION
+    assert not verdict.decisive
+    assert verdict.confidence < 0.85
+
+
+def test_job_offer_newsletter_is_not_an_offer() -> None:
+    verdict = classify_by_rules(
+        _m(
+            "Job offers and career tips newsletter",
+            "How to compare job offers.",
+            sender="news@devweekly.example",
+        )
+    )
+    assert verdict.classification is not MessageClass.OFFER
+
+
+def test_magic_link_mail_is_otp_noise() -> None:
+    message = MailMessage(
+        message_id="<v@x>",
+        from_address="no-reply@greenhouse-mail.io",
+        subject="Verify your email",
+        received_at=AT,
+        text="Click: https://boards.greenhouse.io/verify?token=abcdefghijklmnopqrstuvwxyz0123",
+    )
+    verdict = classify_by_rules(message)
+    assert verdict.classification is MessageClass.OTP
+    assert verdict.noise
