@@ -1,0 +1,28 @@
+{% extends "application.html" %}
+{% import "_macros.html" as m %}
+{% block step %}
+{% if otp_kind == "link" %}
+<p class="otp-sent" data-otp-kind="link">We sent a verification link to {{ masked_email }}. Open the link in that email to confirm your address. It expires in {{ ttl_minutes }} minutes.</p>
+<form id="application-form" method="post" action="{{ action }}">
+  {{ m.token(form_token) }}
+  {{ m.step_button("Continue") }}
+</form>
+<form class="resend-form" method="post" action="{{ resend_action }}">
+  {{ m.token(form_token) }}
+  {{ m.step_button("Resend link") }}
+</form>
+{% else %}
+{% if otp_sent %}
+<p class="otp-sent" data-otp-kind="code">We sent a 6-digit verification code to {{ masked_email }}. It expires in {{ ttl_minutes }} minutes.</p>
+{% endif %}
+<form id="application-form" method="post" action="{{ action }}">
+  {{ m.token(form_token) }}
+  {{ m.text_field("verification_code", otp_label, {}, errors, required=True, autocomplete="one-time-code", extra='inputmode="numeric" maxlength="6"') }}
+  {{ m.step_button("Verify code") }}
+</form>
+<form class="resend-form" method="post" action="{{ resend_action }}">
+  {{ m.token(form_token) }}
+  {{ m.step_button("Resend code") }}
+</form>
+{% endif %}
+{% endblock %}

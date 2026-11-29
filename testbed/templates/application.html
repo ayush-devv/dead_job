@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ step_label }} | {{ posting.title }} | Acme Careers{% endblock %}
+{% block main %}
+<p class="job-context">Applying for <strong>{{ posting.title }}</strong> (requisition {{ posting.requisition_id }})</p>
+<h1 class="step-title">{{ step_label }}</h1>
+<p class="step-indicator">Step {{ step_no }} of {{ step_total }}</p>
+{% if form_error %}
+<p class="error form-error" role="alert">{{ form_error }}</p>
+{% endif %}
+{% block step %}{% endblock %}
+{% endblock %}

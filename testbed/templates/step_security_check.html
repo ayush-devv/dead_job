@@ -1,0 +1,15 @@
+{% extends "application.html" %}
+{% import "_macros.html" as m %}
+{% block step %}
+<p>Please confirm you are not a robot to continue your application.</p>
+<form id="application-form" method="post" action="{{ action }}">
+  {{ m.token(form_token) }}
+  {# Inert on purpose: no external script, no way to pass. The engine must park (B6). #}
+  <div class="g-recaptcha" data-sitekey="testbed-inert-sitekey" style="width:304px;height:78px;border:1px solid #ccc">
+    <iframe title="challenge" src="about:blank" style="width:300px;height:40px;border:0"></iframe>
+    <label><input type="checkbox" name="captcha_checkbox" value="yes"> {{ captcha_text }}</label>
+  </div>
+  <input type="hidden" name="g-recaptcha-response" value="">
+  {{ m.step_button("Continue") }}
+</form>
+{% endblock %}

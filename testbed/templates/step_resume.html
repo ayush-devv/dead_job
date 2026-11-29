@@ -1,0 +1,24 @@
+{% extends "application.html" %}
+{% import "_macros.html" as m %}
+{% block step %}
+<form id="application-form" method="post" action="{{ action }}" enctype="multipart/form-data">
+  {{ m.token(form_token) }}
+  <div class="field">
+    <label for="resume">Resume (PDF or DOCX) *</label>
+    <input id="resume" name="resume" type="file" accept=".pdf,.docx"{% if not app.resume %} required{% endif %}{% if errors.get("resume") %} aria-invalid="true" aria-describedby="resume-error"{% endif %}>
+{% if app.resume %}
+    <p class="uploaded" data-file="resume">Uploaded: {{ app.resume.filename }} ({{ app.resume.size }} bytes)</p>
+{% endif %}
+    {{ m.error(errors, "resume") }}
+  </div>
+  <div class="field">
+    <label for="cover_letter">Cover letter (optional)</label>
+    <input id="cover_letter" name="cover_letter" type="file" accept=".pdf,.docx"{% if errors.get("cover_letter") %} aria-invalid="true" aria-describedby="cover_letter-error"{% endif %}>
+{% if app.cover_letter %}
+    <p class="uploaded" data-file="cover_letter">Uploaded: {{ app.cover_letter.filename }} ({{ app.cover_letter.size }} bytes)</p>
+{% endif %}
+    {{ m.error(errors, "cover_letter") }}
+  </div>
+  {{ m.step_button("Next") }}
+</form>
+{% endblock %}

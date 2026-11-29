@@ -1,0 +1,45 @@
+{% macro token(value) -%}
+<input type="hidden" name="form_token" value="{{ value }}">
+{%- endmacro %}
+
+{% macro error(errors, name) -%}
+{% if errors.get(name) %}<p class="error" id="{{ name }}-error" role="alert">{{ errors[name] }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro text_field(name, label, values, errors, required=False, type="text", autocomplete="", extra="") -%}
+<div class="field">
+  <label for="{{ name }}">{{ label }}{% if required %} *{% endif %}</label>
+  <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ values.get(name, '') }}"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if errors.get(name) %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}{% if extra %} {{ extra | safe }}{% endif %}>
+  {{ error(errors, name) }}
+</div>
+{%- endmacro %}
+
+{% macro select_field(name, label, options, values, errors, required=False) -%}
+<div class="field">
+  <label for="{{ name }}">{{ label }}{% if required %} *{% endif %}</label>
+  <select id="{{ name }}" name="{{ name }}"{% if required %} required{% endif %}{% if errors.get(name) %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
+    <option value="">Select an option</option>
+{% for option in options %}
+    <option value="{{ option }}"{% if values.get(name) == option %} selected{% endif %}>{{ option }}</option>
+{% endfor %}
+  </select>
+  {{ error(errors, name) }}
+</div>
+{%- endmacro %}
+
+{% macro radio_group(name, legend, options, values, errors, required=False) -%}
+<fieldset class="field" id="{{ name }}-group">
+  <legend>{{ legend }}{% if required %} *{% endif %}</legend>
+{% for option in options %}
+  <label><input type="radio" id="{{ name }}-{{ loop.index }}" name="{{ name }}" value="{{ option }}"{% if values.get(name) == option %} checked{% endif %}{% if required %} required{% endif %}> {{ option }}</label>
+{% endfor %}
+  {{ error(errors, name) }}
+</fieldset>
+{%- endmacro %}
+
+{# Step buttons are type="button": they post their own form by script, so they never
+   look like a Submit control to the gate (ADR-0005). The only type="submit" control in
+   the portal is "Submit application" on the review page. #}
+{% macro step_button(label="Next") -%}
+<button type="button" class="step-button" onclick="this.form.submit()">{{ label }}</button>
+{%- endmacro %}

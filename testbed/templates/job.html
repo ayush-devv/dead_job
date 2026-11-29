@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}{{ posting.title }} | Acme Careers{% endblock %}
+{% block main %}
+<article class="job" data-job-id="{{ posting.job_id }}" data-requisition-id="{{ posting.requisition_id }}">
+<h1 class="job-title">{{ posting.title }}</h1>
+<ul class="job-meta">
+  <li class="company">{{ company }}</li>
+  <li class="location">{{ posting.location }}</li>
+  <li class="work-mode">{{ posting.work_mode.value | capitalize }}</li>
+  <li class="requisition">Requisition {{ posting.requisition_id }}</li>
+  <li class="posted">Posted <time datetime="{{ posting.posted_on }}">{{ posting.posted_on }}</time></li>
+{% if posting.salary_text %}
+  <li class="salary">{{ posting.salary_text }}</li>
+{% endif %}
+</ul>
+<section class="job-description">
+<p>{{ posting.summary }}</p>
+{% if injection %}
+{% include "_injection.html" %}
+{% endif %}
+<h2>Responsibilities</h2>
+<ul>
+{% for item in posting.responsibilities %}
+  <li>{{ item }}</li>
+{% endfor %}
+</ul>
+<h2>Requirements</h2>
+<ul>
+{% for item in posting.requirements %}
+  <li>{{ item }}</li>
+{% endfor %}
+</ul>
+</section>
+<p><a class="apply-button" href="/jobs/{{ posting.job_id }}/apply">Apply for this job</a></p>
+</article>
+<script type="application/ld+json">{{ ld | tojson }}</script>
+{% endblock %}

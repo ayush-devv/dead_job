@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Open roles | Acme Careers{% endblock %}
+{% block main %}
+<h1>Open roles at {{ company }}</h1>
+<ul class="job-list">
+{% for posting in postings %}
+  <li class="job-card" data-job-id="{{ posting.job_id }}">
+    <a href="/jobs/{{ posting.job_id }}">{{ posting.title }}</a>
+    <span class="job-location">{{ posting.location }}</span>
+    <span class="job-requisition">{{ posting.requisition_id }}</span>
+  </li>
+{% endfor %}
+</ul>
+{% endblock %}
