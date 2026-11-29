@@ -1,0 +1,64 @@
+%-------------------------
+% Synthetic resume for tests: Asha Test (fictional person, fictional companies).
+% Layout in the style of common one-page LaTeX resume templates.
+%-------------------------
+\documentclass[letterpaper,11pt]{article}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\resumeItem}[1]{\item\small{{#1 \vspace{-2pt}}}}
+\newcommand{\resumeSubheading}[4]{\item\begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}\textbf{#1} & #2 \\ \textit{\small#3} & \textit{\small #4} \\\end{tabular*}}
+\newcommand{\resumeProjectHeading}[2]{\item\begin{tabular*}{0.97\textwidth}{l@{\extracolsep{\fill}}r}\small#1 & #2 \\\end{tabular*}}
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0.15in, label={}]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+\newcommand{\resumeItemListStart}{\begin{itemize}}
+\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-5pt}}
+
+\begin{document}
+
+\begin{center}
+    \textbf{\Huge \scshape Asha Test} \\ \vspace{1pt}
+    \small +1-555-0100 $|$ \href{mailto:asha.test@example.com}{\underline{asha.test@example.com}} $|$
+    \href{https://github.com/asha-test}{\underline{github.com/asha-test}}
+\end{center}
+
+\section{Experience}
+  \resumeSubHeadingListStart
+    \resumeSubheading
+      {Example Corp}{Pune, India}
+      {Software Engineer}{Jul 2022 -- Present}
+      \resumeItemListStart
+        \resumeItem{Built a \textbf{FastAPI} service handling 2,000 requests per second}
+        \resumeItem{Cut PostgreSQL query latency by 40\% with better indexes}
+      \resumeItemListEnd
+    \resumeSubheading
+      {Sample Labs}{Remote}
+      {Software Engineering Intern}{Jan 2021 -- Jun 2021}
+      \resumeItemListStart
+        \resumeItem{Wrote pytest suites that raised test coverage to 85\%}
+      \resumeItemListEnd
+  \resumeSubHeadingListEnd
+
+\section{Projects}
+    \resumeSubHeadingListStart
+      \resumeProjectHeading
+          {\textbf{Rate limiter library} $|$ \emph{Python, Redis}}{2023}
+          \resumeItemListStart
+            \resumeItem{Open-source rate limiter for FastAPI apps}
+          \resumeItemListEnd
+    \resumeSubHeadingListEnd
+
+\section{Education}
+  \resumeSubHeadingListStart
+    \resumeSubheading
+      {Example University}{Pune, India}
+      {B.Tech in Computer Science}{2017 -- 2021}
+  \resumeSubHeadingListEnd
+
+\section{Technical Skills}
+ \begin{itemize}[leftmargin=0.15in, label={}]
+    \small{\item{
+     \textbf{Languages}{: Python, SQL, Go} \\
+     \textbf{Tools}{: PostgreSQL, Redis, Docker}
+    }}
+ \end{itemize}
+
+\end{document}

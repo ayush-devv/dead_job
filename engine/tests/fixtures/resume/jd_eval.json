@@ -1,0 +1,172 @@
+[
+  {
+    "id": "backend-2",
+    "title": "Backend Engineer II",
+    "company": "Acme Careers Testbed",
+    "location": "Pune, India",
+    "description": "About the role\nYou will build APIs for our payments platform.\n\nRequirements:\n- 3-5 years of backend experience\n- Strong Python and FastAPI skills\n- PostgreSQL and Redis in production\n- Experience with Docker\n\nNice to have:\n- Kubernetes\n- Kafka\n\nThis is a hybrid role, 3 days a week in our Pune office.",
+    "expected": {
+      "years_min": 3,
+      "years_max": 5,
+      "level": "sde_2",
+      "work_mode": "hybrid",
+      "required_skills": ["python", "fastapi", "postgresql", "redis", "docker"],
+      "nice_to_have_skills": ["kubernetes", "kafka"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "senior-go",
+    "title": "Senior Software Engineer, Platform",
+    "company": "Northwind Example Ltd",
+    "location": "Remote, United Kingdom",
+    "description": "We are a remote-first company.\n\nWhat you need:\n- At least 6 years building distributed systems\n- Go and gRPC\n- AWS and Terraform\n\nBonus:\n- Rust\n\nBenefits:\n- Python learning budget and a Kubernetes conference ticket every year",
+    "expected": {
+      "years_min": 6,
+      "years_max": null,
+      "level": "senior",
+      "work_mode": "remote",
+      "required_skills": ["go", "aws", "terraform"],
+      "nice_to_have_skills": ["rust"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "new-grad",
+    "title": "Software Engineer, New Grad 2027",
+    "company": "Contoso Example Labs",
+    "location": "Hyderabad, India",
+    "description": "Join our graduate programme.\n\nQualifications:\n- A degree in computer science\n- Comfortable with Java or C++\n- Data structures and algorithms\n\nPreferred:\n- Exposure to SQL\n\nThis role is on-site in Hyderabad.",
+    "expected": {
+      "years_min": null,
+      "years_max": null,
+      "level": "new_grad",
+      "work_mode": "onsite",
+      "required_skills": ["java", "c++"],
+      "nice_to_have_skills": ["sql"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "frontend",
+    "title": "Frontend Developer",
+    "company": "Fabrikam Example GmbH",
+    "location": "Berlin, Germany",
+    "description": "Your profile:\n- 2+ years with React and TypeScript\n- Solid HTML and CSS\n- Fluent in German and English\n\nGood to have:\n- Next.js\n- GraphQL\n\nWe work hybrid from our Berlin office.",
+    "expected": {
+      "years_min": 2,
+      "years_max": null,
+      "level": null,
+      "work_mode": "hybrid",
+      "required_skills": ["react", "typescript", "html", "css"],
+      "nice_to_have_skills": ["next.js"],
+      "clearance_required": false,
+      "required_spoken_languages": ["de", "en"]
+    }
+  },
+  {
+    "id": "staff-data",
+    "title": "Staff Data Engineer",
+    "company": "Tailspin Example Inc",
+    "location": "Austin, TX",
+    "description": "Requirements:\n- 8+ years in data engineering\n- Spark, Airflow and Snowflake\n- Python and SQL\n- An active security clearance is required\n\nPreferred qualifications:\n- dbt and BigQuery\n\nOn-site in Austin.",
+    "expected": {
+      "years_min": 8,
+      "years_max": null,
+      "level": "staff",
+      "work_mode": "onsite",
+      "required_skills": ["spark", "airflow", "snowflake", "python", "sql"],
+      "nice_to_have_skills": ["bigquery"],
+      "clearance_required": true,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "ml-1",
+    "title": "Machine Learning Engineer I",
+    "company": "Wingtip Example AI",
+    "location": "Bengaluru, India",
+    "description": "Must have:\n- 1-3 years of experience\n- Python, PyTorch and scikit-learn\n- Machine learning fundamentals\n\nNice to have:\n- Docker\n- AWS\n\nRemote within India is possible.",
+    "expected": {
+      "years_min": 1,
+      "years_max": 3,
+      "level": "sde_1",
+      "work_mode": "remote",
+      "required_skills": ["python", "pytorch", "scikit-learn"],
+      "nice_to_have_skills": ["docker", "aws"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "fullstack-intern",
+    "title": "Full Stack Intern",
+    "company": "Litware Example",
+    "location": "Remote",
+    "description": "Requirements:\n- JavaScript and Node.js\n- MongoDB basics\n- Git\n\nPlus:\n- Vue\n\nThis internship is fully remote.",
+    "expected": {
+      "years_min": null,
+      "years_max": null,
+      "level": "intern",
+      "work_mode": "remote",
+      "required_skills": ["javascript", "node.js", "mongodb", "git"],
+      "nice_to_have_skills": ["vue"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "sde3-java",
+    "title": "SDE III - Search",
+    "company": "Adventure Example Works",
+    "location": "Hyderabad, India",
+    "description": "Minimum qualifications:\n- Minimum of 7 years of professional software development\n- Java and Spring Boot\n- Elasticsearch and Kafka\n- System design\n\nPreferred qualifications:\n- Kubernetes\n\nWork from office five days a week.",
+    "expected": {
+      "years_min": 7,
+      "years_max": null,
+      "level": "sde_3",
+      "work_mode": "onsite",
+      "required_skills": ["java", "spring boot", "elasticsearch", "kafka"],
+      "nice_to_have_skills": ["kubernetes"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "devops",
+    "title": "DevOps Engineer",
+    "company": "Proseware Example",
+    "location": "Pune, India",
+    "description": "Skills:\n- 4 to 6 years of DevOps experience\n- Kubernetes, Helm and Terraform\n- Jenkins or GitHub Actions\n- Linux and Bash\n\nNice-to-have:\n- Prometheus and Grafana\n\nHybrid working.",
+    "expected": {
+      "years_min": 4,
+      "years_max": 6,
+      "level": null,
+      "work_mode": "hybrid",
+      "required_skills": ["kubernetes", "helm", "terraform", "jenkins", "github actions", "linux", "bash"],
+      "nice_to_have_skills": ["prometheus", "grafana"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  },
+  {
+    "id": "mobile",
+    "title": "iOS Engineer",
+    "company": "Lucerne Example Apps",
+    "location": "London, United Kingdom",
+    "description": "You have:\n- 3+ years of iOS development\n- Swift and Objective-C\n\nBonus points:\n- Flutter\n\nThis is an on-site role in London.",
+    "expected": {
+      "years_min": 3,
+      "years_max": null,
+      "level": null,
+      "work_mode": "onsite",
+      "required_skills": ["ios", "swift", "objective-c"],
+      "nice_to_have_skills": ["flutter"],
+      "clearance_required": false,
+      "required_spoken_languages": []
+    }
+  }
+]

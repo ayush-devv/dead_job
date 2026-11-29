@@ -1,0 +1,368 @@
+"""Answering screening questions from the member's own data (ON3, ON4, ON8, BF10-BF13).
+
+:class:`ProfileAnswerProvider` implements
+:class:`~snoozehire.contracts.resume.AnswerProvider` for one member. It tries, in order:
+
+1. a standing answer saved on the profile under the question's key (ON3);
+2. work authorisation, sponsorship first (BF13);
+3. voluntary EEO questions -> the member's choice, default "prefer not to say" (ON3);
+4. country-pack fields: notice period, current and expected pay (converted between
+   lakhs, intervals and currencies, BF12), relocation, years of experience (from the
+   fact bank, never estimated), current city;
+5. the Q&A bank (BF10).
+
+Every answer is then fitted to the field: a select or radio answer must match one of
+the offered options, a number must be numeric, a text must fit ``max_length``. If
+anything is uncertain the provider returns **None** and the caller parks the job as
+``needs_answer``; it never guesses (BF11). :meth:`learn` saves a new answer so the
+question is asked only once (ON8).
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
+
+from rapidfuzz import fuzz
+
+from snoozehire.contracts.errors import MemberScopeViolation
+from snoozehire.contracts.jobs import Salary, SalaryInterval
+from snoozehire.contracts.resume import (
+    Answer,
+    AnswerSource,
+    AnswerValue,
+    FactBank,
+    FactKind,
+    FieldType,
+    Profile,
+    QaEntry,
+    ScreeningQuestion,
+)
+from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
+
+from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
+from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
+from .qa_bank import QaBank, question_key
+from .work_auth import answer_authorization, classify, country_in
+
+__all__ = ["ProfileAnswerProvider", "fit_answer"]
+
+_YES = ("yes", "y", "true", "i am", "i do", "i will", "agree", "i agree", "accept")
+_NO = ("no", "n", "false", "i am not", "i do not", "i don't", "i will not", "decline")
+_DECLINE = (
+    "prefer not to say",
+    "prefer not to answer",
+    "decline to self identify",
+    "decline to self-identify",
+    "i don't wish to answer",
+    "i do not wish to answer",
+    "i do not want to answer",
+    "choose not to disclose",
+    "not specified",
+    "decline to answer",
+)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def _option_for(value: AnswerValue, options: Sequence[str]) -> str | None:
+    """The single option that means ``value``, or None."""
+    if isinstance(value, bool):
+        words = _YES if value else _NO
+        hits = [
+            o
+            for o in options
+            if _norm(o) in {_norm(w) for w in words} or _norm(o).startswith(words[0] + " ")
+        ]
+        return hits[0] if len(hits) == 1 else None
+    if isinstance(value, list):
+        return None
+    text = _norm(str(value) if not isinstance(value, float) else f"{value:g}")
+    exact = [o for o in options if _norm(o) == text]
+    if len(exact) == 1:
+        return exact[0]
+    if text in {_norm(d) for d in _DECLINE}:
+        declines = [o for o in options if any(_norm(d) in _norm(o) for d in _DECLINE)]
+        return declines[0] if len(declines) == 1 else None
+    scored = sorted(((fuzz.ratio(text, _norm(o)), o) for o in options), reverse=True)
+    if scored and scored[0][0] >= 92 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
+        return scored[0][1]
+    return None
+
+
+def fit_answer(value: AnswerValue, question: ScreeningQuestion) -> AnswerValue | None:
+    """``value`` shaped for ``question``'s field, or None when it does not fit (BF11)."""
+    kind = question.field_type
+    if kind in {FieldType.SELECT, FieldType.RADIO}:
+        if not question.options:
+            return value if isinstance(value, str) else None
+        return _option_for(value, question.options)
+    if kind is FieldType.MULTISELECT:
+        items = value if isinstance(value, list) else [str(value)]
+        if not question.options:
+            return items
+        mapped = [_option_for(i, question.options) for i in items]
+        return None if any(m is None for m in mapped) else [m for m in mapped if m is not None]
+    if kind is FieldType.CHECKBOX:
+        if isinstance(value, bool):
+            return value
+        text = _norm(str(value))
+        if text in {_norm(w) for w in _YES}:
+            return True
+        if text in {_norm(w) for w in _NO}:
+            return False
+        return None
+    if kind is FieldType.NUMBER:
+        if isinstance(value, bool | list):
+            return None
+        if isinstance(value, float | int):
+            return float(value)
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", value)
+        return float(match.group(1)) if match else None
+    if kind is FieldType.FILE:
+        return None
+    if isinstance(value, bool):
+        text = "Yes" if value else "No"
+    elif isinstance(value, list):
+        text = ", ".join(value)
+    elif isinstance(value, float | int):
+        text = f"{value:g}"
+    else:
+        text = value
+    if question.max_length is not None and len(text) > question.max_length:
+        return None
+    return text
+
+
+class ProfileAnswerProvider:
+    """One member's :class:`~snoozehire.contracts.resume.AnswerProvider` (ON8, BF11).
+
+    ``converter`` holds the currency rates the member configured (none by default:
+    a different-currency pay question is then parked). ``reference_date`` is "today"
+    for experience totals of current roles.
+    """
+
+    def __init__(
+        self,
+        profile: Profile,
+        qa_bank: QaBank,
+        *,
+        fact_bank: FactBank | None = None,
+        converter: CurrencyConverter | None = None,
+        reference_date: date | None = None,
+    ) -> None:
+        if qa_bank.member_id != profile.member_id or (
+            fact_bank is not None and fact_bank.member_id != profile.member_id
+        ):
+            msg = "profile, Q&A bank and fact bank must belong to the same member"
+            raise MemberScopeViolation(msg)
+        self.profile = profile
+        self.qa_bank = qa_bank
+        self.fact_bank = fact_bank
+        self.converter = converter or CurrencyConverter()
+        self.reference_date = reference_date
+
+    # ------------------------------------------------------------------ protocol
+
+    async def answer(
+        self, question: ScreeningQuestion, *, country: str | None = None
+    ) -> Answer | None:
+        """Return the answer, or None to park as ``needs_answer`` (BF11)."""
+        key = question.key or question_key(question.text)
+        country = (country or self.profile.contact.country or "").upper() or None
+        candidate = self._candidate(question, key, country)
+        if candidate is None:
+            return None
+        source, value = candidate
+        # When the best source does not fit the field, ask: never fall through to a
+        # weaker source or pick an option at random (BF11).
+        fitted = fit_answer(value, question)
+        return None if fitted is None else Answer(value=fitted, source=source, question_key=key)
+
+    def learn(
+        self,
+        question: ScreeningQuestion,
+        value: AnswerValue,
+        *,
+        country: str | None = None,
+        overwrite: bool = False,
+    ) -> QaEntry:
+        """Save a member-given answer so the question is asked only once (ON8, BF10)."""
+        key = question.key or question_key(question.text)
+        return self.qa_bank.add(question.text, value, country=country, overwrite=overwrite, key=key)
+
+    # ------------------------------------------------------------------ sources
+
+    def _candidate(
+        self, question: ScreeningQuestion, key: str, country: str | None
+    ) -> tuple[AnswerSource, AnswerValue] | None:
+        text = question.text
+        standing = self.profile.standing_answers.get(key)
+        if standing is not None:
+            return AnswerSource.STANDING_ANSWER, standing
+        if classify(text) is not None:
+            auth = answer_authorization(self.profile, text, country)
+            return None if auth is None else (AnswerSource.PROFILE, auth)
+        field = match_field(text, country_in(text) or country)
+        if field is FieldKey.EEO:
+            chosen = self._eeo_standing(text)
+            if chosen is not None:
+                return AnswerSource.STANDING_ANSWER, chosen
+            return AnswerSource.DEFAULT, EEO_DEFAULT
+        if field is FieldKey.GDPR_CONSENT:
+            consent = self.profile.standing_answers.get("gdpr_consent")
+            return None if consent is None else (AnswerSource.STANDING_ANSWER, consent)
+        if field is not None:
+            value = self._field_value(field, question, country)
+            if value is not None:
+                return value
+        entry = self.qa_bank.find(text, country=country)
+        if entry is None:
+            return None
+        return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
+
+    def _eeo_standing(self, text: str) -> str | None:
+        for name in ("gender", "race", "ethnicity", "veteran", "disability", "orientation"):
+            if name in text.casefold() or (name == "race" and "racial" in text.casefold()):
+                value = self.profile.standing_answers.get(f"eeo_{name}")
+                if value is not None:
+                    return value
+        return self.profile.standing_answers.get("eeo_default")
+
+    def _field_value(
+        self, field: FieldKey, question: ScreeningQuestion, country: str | None
+    ) -> tuple[AnswerSource, AnswerValue] | None:
+        text = question.text
+        profile = self.profile
+        if field is FieldKey.NOTICE_PERIOD:
+            days = profile.notice_period_days
+            if days is None:
+                return None
+            lowered = text.casefold()
+            if "month" in lowered:
+                return AnswerSource.CONVERTED, round(days_to_months(days), 1)
+            if "week" in lowered:
+                return AnswerSource.CONVERTED, round(days_to_weeks(days), 1)
+            if question.field_type is FieldType.NUMBER or "day" in lowered:
+                return AnswerSource.PROFILE, float(days)
+            return AnswerSource.PROFILE, f"{days} days"
+        if field is FieldKey.RELOCATION:
+            return AnswerSource.PROFILE, profile.willing_to_relocate
+        if field is FieldKey.CURRENT_CITY:
+            return (
+                None
+                if profile.contact.city is None
+                else (AnswerSource.PROFILE, profile.contact.city)
+            )
+        if field in {FieldKey.CURRENT_PAY, FieldKey.EXPECTED_PAY}:
+            salary = profile.current_pay if field is FieldKey.CURRENT_PAY else profile.expected_pay
+            return None if salary is None else self._pay(salary, question, country)
+        if field is FieldKey.TOTAL_EXPERIENCE:
+            years = self._total_years()
+            return None if years is None else (AnswerSource.FACT_BANK, years)
+        if field is FieldKey.SKILL_EXPERIENCE:
+            years = self._skill_years(text)
+            return None if years is None else (AnswerSource.FACT_BANK, years)
+        return None
+
+    def _pay(
+        self, salary: Salary, question: ScreeningQuestion, country: str | None
+    ) -> tuple[AnswerSource, AnswerValue] | None:
+        text = question.text.casefold()
+        pack = pack_for(country)
+        wants_lakhs = bool(re.search(r"\b(lakh|lakhs|lpa|lacs?)\b", text)) or (
+            pack is not None and pack.salary_style is SalaryStyle.LAKHS and "ctc" in text
+        )
+        interval = (
+            SalaryInterval.MONTH
+            if re.search(r"\b(month|monthly|per month|pm)\b", text)
+            else SalaryInterval.YEAR
+        )
+        currency = (
+            "INR" if wants_lakhs else _currency_in(text) or currency_for(country) or salary.currency
+        )
+        converted = self.converter.salary_in(salary, currency, interval)
+        if converted is None:
+            return None
+        low, high = converted
+        value = low if low is not None else high
+        if value is None:
+            return None
+        source = (
+            AnswerSource.CONVERTED
+            if (currency != salary.currency or interval is not salary.interval or wants_lakhs)
+            else AnswerSource.PROFILE
+        )
+        if wants_lakhs:
+            lakhs = format_lakhs(value)
+            return source, float(lakhs) if question.field_type is FieldType.NUMBER else lakhs
+        rounded = float(round(value))
+        if question.field_type is FieldType.NUMBER:
+            return source, rounded
+        return source, f"{rounded:,.0f} {currency}"
+
+    def _today(self) -> date:
+        return self.reference_date or datetime.now(UTC).date()
+
+    def _total_years(self) -> float | None:
+        if self.fact_bank is None:
+            return None
+        months: set[tuple[int, int]] = set()
+        today = self._today()
+        for item in self.fact_bank.items:
+            if item.kind is not FactKind.ROLE or item.start is None:
+                continue
+            if "intern" in item.text.casefold():
+                continue
+            sy, sm = int(item.start[:4]), int(item.start[5:7]) if len(item.start) == 7 else 1
+            end = item.end or "present"
+            ey, em = (
+                (today.year, today.month)
+                if end == "present"
+                else (int(end[:4]), int(end[5:7]) if len(end) == 7 else 12)
+            )
+            y, m = sy, sm
+            while (y, m) <= (ey, em):
+                months.add((y, m))
+                y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        if not months:
+            return None
+        return float(math.floor(len(months) / 12))
+
+    def _skill_years(self, text: str) -> float | None:
+        """Years with a named skill: only when the fact bank records them (ON9)."""
+        if self.fact_bank is None:
+            return None
+        known = {
+            canonical_skill(i.text): i.years
+            for i in self.fact_bank.items
+            if i.kind is FactKind.SKILL and i.years is not None
+        }
+        if not known:
+            return None
+        mentioned = find_terms(
+            text,
+            Vocabulary.from_names(
+                [i.text for i in self.fact_bank.items if i.kind is FactKind.SKILL]
+            ),
+        )
+        if len(mentioned) != 1:
+            return None
+        years = known.get(next(iter(mentioned)))
+        return None if years is None else float(years)
+
+
+def _currency_in(text: str) -> str | None:
+    for code, pattern in (
+        ("INR", r"\b(inr|rupees?)\b|\u20b9"),
+        ("USD", r"\b(usd|dollars?)\b|\$"),
+        ("GBP", r"\b(gbp|pounds?)\b|\u00a3"),
+        ("EUR", r"\b(eur|euros?)\b|\u20ac"),
+    ):
+        if re.search(pattern, text, re.I):
+            return code
+    return None
