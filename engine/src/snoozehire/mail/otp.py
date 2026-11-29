@@ -1,0 +1,178 @@
+"""OTP and verification-link extraction by rules (B4, BF4, SEC1).
+
+The engine extracts the code itself; no model ever sees the email (ADR-0006). Codes are
+taken only near an OTP phrase, and links only when their host is one of the request's
+sender domains (or a subdomain), so a scoped fetch can never widen to arbitrary links.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from snoozehire.contracts.connectors import MailMessage
+from snoozehire.contracts.jobs import PortalKind
+
+from .parse import domain_matches, html_to_text
+
+__all__ = [
+    "DEFAULT_READ_SCHEDULE",
+    "OTP_PHRASES",
+    "PORTAL_OTP_SENDERS",
+    "OtpReadSchedule",
+    "extract_code",
+    "extract_link",
+    "looks_like_otp_mail",
+    "otp_sender_domains",
+    "redact_codes",
+]
+
+OTP_PHRASES = re.compile(
+    r"verification code|one[- ]time (?:pass ?code|password|code)|security code|"
+    r"\bpass ?code\b|\botp\b|confirmation code|login code|sign[- ]in code|access code|"
+    r"your code is|code below|enter (?:this|the following) code|authentication code",
+    re.IGNORECASE,
+)
+"""Phrases that mark an email (or a line) as carrying an OTP."""
+
+_EDGE_BEFORE = r"(?<![\w/.\-])"
+_EDGE_AFTER = r"(?![\w/\-]|[.:]\w)"
+_CODE = re.compile(_EDGE_BEFORE + r"(\d{3}[- ]\d{3}|[A-Z0-9]{4,8})" + _EDGE_AFTER)
+_YEAR = re.compile(r"^(19|20)\d{2}$")
+_LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+_HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_LINK_HINT = re.compile(
+    r"verif|confirm|activat|validate|magic|sign[-_]?in|login|token|otp", re.IGNORECASE
+)
+_LOOKAHEAD_CHARS = 160
+
+
+@dataclass(frozen=True, slots=True)
+class OtpReadSchedule:
+    """When the (at most two) reads happen, in seconds after the request (BF4, sizing §6).
+
+    Tests and the testbed pass ``(0, 0)`` so nothing waits.
+    """
+
+    offsets: tuple[float, ...] = (20.0, 60.0)
+
+    def __post_init__(self) -> None:
+        if not self.offsets or len(self.offsets) > 2:
+            msg = "an OTP read schedule has one or two reads (BF4)"
+            raise ValueError(msg)
+        if any(b < a for a, b in zip(self.offsets, self.offsets[1:], strict=False)):
+            msg = "read offsets must not decrease"
+            raise ValueError(msg)
+
+
+DEFAULT_READ_SCHEDULE = OtpReadSchedule()
+
+
+PORTAL_OTP_SENDERS: dict[PortalKind, tuple[str, ...]] = {
+    PortalKind.WORKDAY: ("myworkday.com", "workday.com"),
+    PortalKind.GREENHOUSE: ("greenhouse-mail.io", "greenhouse.io"),
+    PortalKind.LEVER: ("hire.lever.co", "lever.co"),
+    PortalKind.ASHBY: ("ashbyhq.com",),
+    PortalKind.SMARTRECRUITERS: ("smartrecruiters.com",),
+    PortalKind.ICIMS: ("icims.com",),
+    PortalKind.TALEO: ("taleo.net",),
+    PortalKind.WORKABLE: ("workablemail.com", "workable.com"),
+    PortalKind.LINKEDIN: ("linkedin.com",),
+    PortalKind.NAUKRI: ("naukri.com",),
+}
+"""Known OTP sender domains per portal. Mail and link domains are both listed, because
+links are only accepted on these domains."""
+
+
+def _registrable(host: str) -> str:
+    parts = host.lower().strip(".").split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host.lower()
+
+
+def otp_sender_domains(portal: PortalKind, apply_host: str | None = None) -> list[str]:
+    """The sender domains to scope an OTP fetch to: the portal's known senders plus the
+    registrable domain of the apply host (for company-run portals and the testbed)."""
+    domains = list(PORTAL_OTP_SENDERS.get(portal, ()))
+    if apply_host:
+        host = apply_host.split(":")[0].strip().lower()
+        if host and not re.fullmatch(r"[\d.]+", host):
+            domains.append(_registrable(host))
+    seen: dict[str, None] = dict.fromkeys(d for d in domains if d)
+    return list(seen)
+
+
+def _texts(message: MailMessage) -> list[str]:
+    texts = [message.subject, message.text]
+    if message.html:
+        texts.append(html_to_text(message.html))
+    return [t for t in texts if t]
+
+
+def looks_like_otp_mail(subject: str, text: str) -> bool:
+    """True when an email carries a login or verification code (never a to-do, never
+    shown to a model)."""
+    return bool(OTP_PHRASES.search(subject) or OTP_PHRASES.search(text[:3000]))
+
+
+def _is_code(token: str) -> bool:
+    compact = token.replace("-", "").replace(" ", "")
+    if _YEAR.fullmatch(compact):
+        return False
+    has_digit = any(ch.isdigit() for ch in compact)
+    # All-letter tokens ("CODE", "HELLO") are words, not codes.
+    return has_digit and 4 <= len(compact) <= 8
+
+
+def _code_after_phrases(text: str) -> str | None:
+    for phrase in OTP_PHRASES.finditer(text):
+        window = text[phrase.end() : phrase.end() + _LOOKAHEAD_CHARS]
+        for match in _CODE.finditer(window):
+            token = match.group(1)
+            if _is_code(token):
+                return token.replace(" ", "").replace("-", "")
+    return None
+
+
+def extract_code(message: MailMessage) -> str | None:
+    """Return the OTP code in ``message``, found right after an OTP phrase, or None."""
+    for text in _texts(message):
+        code = _code_after_phrases(text)
+        if code is not None:
+            return code
+    return None
+
+
+def _candidate_links(message: MailMessage) -> Iterable[str]:
+    if message.html:
+        yield from _HREF.findall(message.html)
+    yield from _LINK.findall(message.text)
+
+
+def extract_link(message: MailMessage, allowed_domains: Sequence[str]) -> str | None:
+    """Return a verification link whose host is one of ``allowed_domains`` (or a
+    subdomain), or None. There is no fallback to other hosts (B4)."""
+    for raw in _candidate_links(message):
+        link = raw.strip().rstrip(".,;")
+        try:
+            parts = urlsplit(link)
+        except ValueError:
+            continue
+        host = (parts.hostname or "").lower()
+        if parts.scheme not in {"http", "https"} or not host:
+            continue
+        if not any(domain_matches(host, d) for d in allowed_domains):
+            continue
+        if _LINK_HINT.search(parts.path + "?" + parts.query):
+            return link
+    return None
+
+
+_TOKEN = re.compile(_EDGE_BEFORE + r"(\d{3}[- ]\d{3}|[A-Za-z0-9]{4,8})" + _EDGE_AFTER)
+
+
+def redact_codes(text: str) -> str:
+    """Mask code-like tokens (4-8 characters with a digit) in ``text`` so a snippet can
+    never leak an OTP into a model run or the database (SEC1, B4)."""
+    return _TOKEN.sub(lambda m: "#" * len(m.group(0)) if _is_code(m.group(0)) else m.group(0), text)
