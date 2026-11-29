@@ -42,3 +42,20 @@ The requirements involved: TM1 (a one-command server install), TM8 and IN1–IN5
   - Adding a member means a compose change and a restart of that worker.
   - Images need maintaining (Chromium and Claude Code updates).
 - **Revisit when:** the team grows past about 10 members. Then move workers on demand under a small supervisor.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **The `adapters/` folder.** ADR-0011's `adapters/` folder is realised as `engine/src/snoozehire/adapters/`, so tier-1 adapters import as `snoozehire.adapters`. Learning-loop (X6) proposals target `snoozehire/adapters/proposed/<name>.py`, as diffs written to a proposals directory; nothing is applied automatically.
+- **Update order.**
+  - `snoozehire server update` pulls and pins image digests while the old stack keeps running, then stops it, backs up (recorded as `pre_update_backup`), migrates and restarts. A failed pull therefore changes nothing.
+  - `rollback` always restores `pre_update_backup`, even after later nightly backups.
+  - Re-running `update` after a failed migration (instead of `rollback`) would overwrite that backup; a guard is a follow-up.
+- **Command paths.** Member management is `snoozehire server member add|remove|list`, and install/update are `snoozehire server install|update`. Module CLI groups are discovered by package name, and deploy owns `server/`.
+- **Marketplace manifest.** `.claude-plugin/marketplace.json` lives at the repository root, because the repo doubles as the plugin marketplace.
+- **Packaging (integration).** The wheel force-includes `engine/alembic` (as `snoozehire/store/_alembic`) and the repo's `skills/` (as `snoozehire/_skills`), so `uvx snoozehire` and `uv tool install snoozehire` get the migrations and playbooks. The dependency floors are `dbos>=3.7`, `mcp>=2.3` and `mcp-types>=2.3`, with `starlette` direct.
+- **Open gaps.**
+  - The plugin's `.mcp.json -> uvx snoozehire mcp` needs a stdio `snoozehire mcp` entry, which is not built yet.
+  - The spine scheduler does not yet call `KeepAwakeController.update` (H10).
+  - Server-mode tier-2 runs still use the local subprocess runner. Routing each member's `claude -p` to their worker through `SupervisorProcessRunner` (`workers.json`) is not wired, so tier-2 (unknown-portal) runs need the claude CLI in the engine image until it is.
+- **Members (integration).** The console in the engine container reads members from deploy's `data/server.yaml` (`SNOOZEHIRE_SERVER_CONFIG`), which `snoozehire server member add` writes; those entries win over console edits on every start. The tool server binds where the compose file says (`SNOOZEHIRE_MCP_HOST/PORT/ALLOWED_HOSTS`).
+  - The kill switch does not yet call `SupervisorProcessRunner.cancel_all()` on the worker endpoints.

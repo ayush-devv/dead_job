@@ -57,11 +57,19 @@ jobs:
       - name: Type-check (pyright strict)
         run: uv run pyright
 
+      # Unit, module and end-to-end tests (engine/tests/e2e: testbed portal, fake Gmail,
+      # headless Chromium, FakeDriver; no real accounts, models or internet).
       - name: Tests
         run: uv run pytest
 
       - name: CLI smoke test
         run: uv run snoozehire --version
+
+      - name: Wheel ships the migrations and skills
+        shell: bash
+        run: |
+          uv build --wheel --package snoozehire -o dist
+          uv run python -c "import glob, zipfile; n = zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); assert 'snoozehire/store/_alembic/env.py' in n, 'migrations missing'; assert any(x.startswith('snoozehire/_skills/') for x in n), 'skills missing'; print('wheel ok')"
 
   dco:
     name: DCO sign-off

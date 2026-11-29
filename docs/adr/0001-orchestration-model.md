@@ -110,3 +110,23 @@ flowchart LR
 - **"A job can bypass the engine with Bash or a raw browser click."** Not with a minimal tool list (no Bash or web) and engine-owned browser tools without a raw submit path (ADR-0005).
 - **"Why not LangGraph or CrewAI?"** They need an API key per user, but the owner wants each member on their own Claude Code token. D stays a fallback driver.
 - **"Why not skills only?"** It fails R1, S3 and T7, and the prototype already hit two of those failures.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+These are deviations reported by the module builds or made at integration. The decision above still stands.
+
+- **One active workflow per opportunity.** DBOS 3.7 rejects deduplication on partitioned queues. `DbosSpine.submit_job` therefore looks for an ENQUEUED, PENDING or DELAYED workflow with the ID prefix `job:<member>:<opp>:` while holding a process-wide lock. This assumes the engine process is the only enqueuer. R1 still rests on the policy idempotency key and the apply step re-reading the state.
+- **Pinned application version.** DBOS's application version is pinned to `SPINE_WORKFLOW_VERSION` (`snoozehire-spine-1`) rather than the source hash. Otherwise every engine update would strand unfinished jobs. Bump it only when the step sequence of `JobWorkflow` changes incompatibly.
+- **Non-durable tick enqueues.** Scheduled apply ticks choose due jobs inside a DBOS step, then enqueue them from a detached task, because DBOS asserts when a step enqueues. A crash between the two loses only that tick's enqueues, and the next tick picks them up.
+- **Queue layout.** There is one job queue with `global_concurrency` = the server limit (3) and `partition_concurrency` = 1. LinkedIn jobs share the partition `<member>:linkedin`; every other job gets its own partition. The sizing doc's "other portals: up to 2 at once per member" is not enforced; only the server limit applies.
+- **Domain failures as data.** Steps return domain failures (park, kill switch, pause, skip, retry) as tagged JSON, which the workflow body raises again. Contract exceptions do not survive DBOS replay pickling.
+- **T7 and T4.** A refused `policy.record_usage` parks the job. The per-run T4 stop pauses APPLY with `BUDGET_STOP` and returns `stopped`. A transient model failure leaves the job eligible (`RetryLater`, BF9).
+- **Driver contract.** `ProcessRunner` and `ProcessResult` now live in `contracts/driver.py`. The laptop uses `AsyncioProcessRunner`. Server mode uses deploy's `SupervisorProcessRunner`, whose `RemoteRunResult` is a `ProcessResult`. `live_driver_for_tests()` gives `pytest -m live` a real driver.
+- **Composition root and runtime.** `snoozehire.app.build_engine` wires the real modules into `JobServices`. `snoozehire.app.runtime.EngineRuntime` is started for the lifetime of `snoozehire console serve`, which is also the engine container's command in server mode. It starts the MCP tool server, launches `DbosSpine` on the engine's database with the engine's job-token service, and applies every active member's schedules.
+  - The console's "run now" and "resume parked" queue jobs on the spine while it runs, and run `JobWorkflow` inline otherwise (tests, CLI).
+  - `engine/tests/e2e/test_runtime.py` applies a testbed job durably through DBOS: one submit, a resubmit skipped, then halt.
+- **Gap: scheduled runners for the other modules.** Only the apply tick is wired. No `ModuleRunner` is registered yet for discovery, the collector, the mail monitor, the LinkedIn inbox or follow-ups, so their schedules fire and do nothing.
+- **Gap: halt from the console.** The console's kill switch engages the policy switch only. Every workflow step, the metered driver and the gate check that switch, so nothing more happens. `EngineRuntime.halt` (which also revokes job tokens and cancels queued workflows) is not yet called from the console route.
+- **Integration fixes found by the end-to-end tests:**
+  - The `plan` step treats a `dry_run` refusal as a dry run when the member's config says `dry_run`. The SQL policy refuses submit in dry run (H4), and the job used to be deferred instead of prepared and filled.
+  - `mark_prepared` links the chosen resume to the opportunity with `OpportunityStore.record_preparation` (C10), which the browser's ATS gate requires.

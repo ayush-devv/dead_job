@@ -141,3 +141,28 @@ flowchart TB
 - Browser layers: [Stagehand vs Browser Use vs Playwright (dev.to)](https://dev.to/alexcloudstar/ai-browser-agents-in-2026-stagehand-vs-browser-use-vs-playwright-38ob), [Browser Use vs Stagehand vs Skyvern (Massive)](https://www.joinmassive.com/blog/browser-use-vs-stagehand-vs-skyvern-choosing-an-agent-browser-framework)
 - Claude-native: [Claude Code features overview](https://code.claude.com/docs/en/features-overview), [Skills explained](https://claude.com/blog/skills-explained); Managed Agents capabilities per the Claude API reference
 - Vendor-written comparisons are treated as claims, not benchmarks.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **The MCP tool registry is complete.** `snoozehire.app.build_engine` registers a handler for every `ToolName`:
+  - spine: `get_job`, `park_job`;
+  - browser: `observe`, `act`, `extract`, `fill_credential`, `fill_otp`, `submit_application`, through `RunSessionProvider` over `ActiveRuns`, so a handler reaches only its own run's gated session (TM9);
+  - resume: `lookup_answer`;
+  - outreach: `send_email`, through `MemberSendEmail`, one sender per member, with the mailbox chosen by the token's member.
+
+  `engine/tests/e2e/test_wiring.py` proves the registry covers every tool name and that tokens scope it.
+- **Tier 1 records outcomes the way tier 2 does.** `AdapterApplyExecutor` now wraps the gated session in `RecordingSession`. A BF2 backstop hit, or the adapters' `SubmittedDuringFill`, decides the outcome (`submitted_unplanned`), whatever the adapter reports afterwards.
+- **Session factory.** The browser session factory (`snoozehire.app.sessions.BrowserSessionFactory`) opens each job's gated page on its apply URL. Tier-1 adapters and tier-2 runs both start there, because a model run has no navigation tool.
+- **Gap: no stdio MCP server yet.** `snoozehire mcp` has only the `tools` and `schema` commands. The plugin's `.mcp.json -> uvx snoozehire mcp` will not start until a stdio entry exists. Because the interactive conductor has no job token, that entry may only expose read-only tools.
+- **Module notes not tied to another ADR:**
+  - **LOC5:** an unknown location is stored as `screened_skipped` with park info `location_unknown`, not as eligible-and-parked. Resuming it re-screens it.
+  - **A2:** both core's config loader and `discovery.pages.suggest_pages` implement the page suggestion. Run time uses discovery's; the loader's is advisory only.
+  - **ON10:** imported history walks the lifecycle with `transition(..., at=<applied date>)`, so `applied_at` is the real date.
+  - **BF13 without a profile:** work authorisation is not checked, and a remote job with no known country passes. A country with no recorded authorisation is skipped.
+  - **Resume PDF bullets:** the built-in PDF template uses `-` as its bullet character. reportlab's `•` came back from pdfminer as an unmapped glyph and failed the C8 parse check.
+  - **Core config dialect (G2):** YAML 1.2-style scalars:
+    - only `true`/`false` are booleans, so the country code `NO` stays a string;
+    - an unquoted `22:00` stays a string;
+    - there are no leading-zero octals;
+    - a key written twice is an error.
+  - **Run window (H10):** enforced by default for the APPLY module only (`run_window_modules`). The LinkedIn inbox (9/13/18/22 h) and follow-up (10:00) schedules run outside an overnight window.

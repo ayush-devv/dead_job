@@ -129,3 +129,39 @@ async def test_console_runs_on_the_real_store_and_policy(tmp_path: Path) -> None
         assert any(h.name == "store" and h.ok for h in health)
     finally:
         await console.engine.close()
+
+
+async def test_server_mode_reads_members_and_tool_settings_from_deploy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``snoozehire server member add`` writes ``data/server.yaml``; the console in the
+    engine container must see those members (TM5, TM6) and bind the tool server where
+    the compose file says (ADR-0011)."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "server.yaml").write_text(
+        "server_concurrency: 3\n"
+        "members:\n"
+        "- {id: asha, display_name: Asha Test, role: admin, tailscale_login: asha@example.com}\n"
+        "- {id: ravi, display_name: Ravi Test, role: member, active: false}\n",
+        "utf-8",
+    )
+    monkeypatch.setenv("SNOOZEHIRE_SERVER_CONFIG", str(data_dir / "server.yaml"))
+    monkeypatch.setenv("SNOOZEHIRE_MCP_HOST", "0.0.0.0")  # noqa: S104 - internal networks
+    monkeypatch.setenv("SNOOZEHIRE_MCP_PORT", "8766")
+    monkeypatch.setenv("SNOOZEHIRE_MCP_ALLOWED_HOSTS", "10.89.1.2:8766,10.89.2.2:8766")
+    settings = ConsoleSettings(
+        mode=RunMode.SERVER, data_dir=data_dir, session_secret=SecretStr(SECRET)
+    )
+    console = build_console(settings, secrets=MemorySecretStore())
+    try:
+        members = await console.deps.members.list_members()
+        assert [m.id for m in members] == ["asha", "ravi"]
+        login = await console.deps.members.by_login("asha@example.com")
+        assert login is not None
+        assert login.id == "asha"
+        engine_settings = console.engine.settings
+        assert (engine_settings.tool_host, engine_settings.tool_port) == ("0.0.0.0", 8766)  # noqa: S104
+        assert engine_settings.tool_allowed_hosts == ["10.89.1.2:8766", "10.89.2.2:8766"]
+    finally:
+        await console.engine.close()

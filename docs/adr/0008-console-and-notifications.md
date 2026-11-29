@@ -35,3 +35,20 @@ The requirements involved: TM5, E6, E7, H7, H8, Q9 (a sheet + WhatsApp), ADR-000
   - An HTMX UI is plainer than a single-page app.
 - **Revisit when:**
   - Members want a rich mobile UI. Then add a separate frontend on the same API.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **HTMX not vendored yet.** Every page works as plain POST/redirect forms. The `hx-*` attributes and partial responses switch on once `console/static/htmx.min.js` (pinned, with its hash recorded) is added.
+- **Self-email alerts.** Email alerts and the digest authorise `SEND_EMAIL` with `ModuleName.MONITOR` and no budget charge, sent only to the member's own address. The kill switch or a monitor pause therefore also blocks them.
+- **WhatsApp and sheet sync.** WhatsApp alerts go through `NotificationDispatcher`. Sheets sync is kill-switch gated with RAW writes. The webhook is a separate small ASGI app for the Funnel port. WhatsApp "resume" never releases the kill switch.
+- **Admin page.** It shows aggregate counts only, and reads the global switch with `KillSwitch.state(None)` (integration).
+- **Laptop member.** A laptop member missing from the directory is treated as the admin.
+- **Wiring (integration).** `snoozehire.app.console.build_console_deps` is the default factory of `snoozehire console serve`. It runs on the real SQL store, policy, audit log and vault, with:
+  - `FileMemberDirectory` (`<data_dir>/members.json`);
+  - `FileConfigStore`;
+  - `EngineRunController`, which runs the apply workflow in the console process;
+  - `EngineResumeImporter`;
+  - `EngineHealthProbe`.
+
+  The schema must exist first (`snoozehire store migrate`). `ConsoleSettings.data_dir` carries `--data-dir`.
+- **Not persisted yet.** `NotificationLog`, `DigestQueue` and `SeenMessages` are still in memory (deferred change request).

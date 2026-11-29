@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import cast
 
@@ -48,6 +50,9 @@ class ConsoleDeps:
     sign_in: SignInLauncher | None = None
     sheet_sync: SheetSync | None = None
     whatsapp_webhook: WhatsAppWebhook | None = None
+    lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None
+    """Runs for the app's lifetime: the composition root starts the engine's tool
+    server, the durable spine and the schedules here (ADR-0011)."""
 
 
 @dataclass(frozen=True, slots=True)

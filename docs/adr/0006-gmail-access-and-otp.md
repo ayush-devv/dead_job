@@ -22,3 +22,23 @@ The requirements involved: Gmail only (Q7), B4/BF4 (OTP), E3 (email monitor), O4
 - **Revisit when:**
   - Google removes app passwords for personal accounts. Then build a Gmail OAuth connector (X3) with one verified project for the team.
   - A member needs a Workspace account that blocks app passwords.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **The caller authorises sends.** `ImapSmtpConnector.send` does not call the policy layer. Outreach's sender runs authorise → send → complete. The connector refuses any Message-ID that is not `deterministic_message_id(key, domain)` and never resends a pending (uncertain) message. `SideEffectRequest.recipient` (integration) carries the address, so suppression and the allowlist are checked without parsing the key.
+- **Two OTP gates.** The browser's `fill_otp` authorises a `FETCH_OTP` side effect, and the connector's own `PolicyOtpGate` authorises each IMAP read again. They use separate per-form counters (form URL key, and `<opportunity>:<form>`), each capped by `caps.otp_reads_per_form`, so a form still gets at most two reads. This double gate is deliberate defence in depth.
+- **Verification links.** A link is accepted only on (a subdomain of) one of the request's sender domains. The testbed's sender `acme-careers.test` was added to `PORTAL_OTP_SENDERS`.
+- **Received time.** Received time comes from IMAP INTERNALDATE, not the sender-controlled Date header.
+- **Classification.** Rules decide the clear cases, OTP mail never reaches a model, and only open cases go to the tool-less cheap step.
+- **M3 separate sender mailbox.** `MailConfig.sender_app_password_secret` names that mailbox's own app password. Without it, `sender_address` must be a Gmail send-as alias.
+- **Recipient checks (O6).** Suppression is always checked for known contacts (address or whole domain). The allowlist check (`strict_recipients`) is off by default in the policy service, because outreach enforces its own allowlist (verified address plus the genuineness check).
+- **S6 bounce auto-pause.** Outreach pauses when bounces / max(sends, 20) over a 7-day local window exceeds `caps.bounce_pause_rate`, so one early bounce does not pause it.
+- **Outreach module notes:**
+  - **O2 genuineness:** the poster's current company comes from an optional, budgeted LinkedIn profile lookup, falling back to the post's headline. The email domain must match the company; domains taken from the post itself are never accepted.
+  - **"Email me" jobs:** move PREPARED → SUBMITTED when the connector accepts the first email; there is no BF2-style confirmation page for email.
+  - **Personal DMs:** non-job LinkedIn DMs are not stored as inbox events (privacy); only thread read state is kept.
+  - **Inbox dedup:** the inbox reader deduplicates by thread. `external_id` = `linkedin:<thread>:<digest of the latest message>`, so a new message is a new event.
+  - **LinkedIn warning pages:** pause APPLY, DISCOVERY, COLLECTOR and INBOX individually, the modules that use the account, not OUTREACH or MONITOR.
+  - **Merged posts:** a post that merges into an opportunity found through another source never parks or skips that opportunity.
+  - **Classification:** posts use rules plus a tool-less cheap step, replies are rules first, and LinkedIn DMs use rules only.
+- **Outreach send failures.** A connector FAILED status is retried once with the same Message-ID, then completed NOT_PERFORMED and never resent automatically. An exception is completed UNCERTAIN and never retried blindly.

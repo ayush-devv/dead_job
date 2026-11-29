@@ -8,6 +8,7 @@ enhancement: every form also works as a plain POST and redirect.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -69,7 +70,20 @@ def _csp(settings: ConsoleSettings) -> str:
 
 def create_app(deps: ConsoleDeps, settings: ConsoleSettings) -> FastAPI:
     """Create the console app for ``deps`` and ``settings``."""
-    app = FastAPI(title="SnoozeHire console", docs_url=None, redoc_url=None, openapi_url=None)
+    lifespan = deps.lifespan
+
+    def _lifespan(app: FastAPI) -> AbstractAsyncContextManager[None]:
+        del app
+        assert lifespan is not None  # noqa: S101 - only installed when set
+        return lifespan()
+
+    app = FastAPI(
+        title="SnoozeHire console",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=_lifespan if lifespan is not None else None,
+    )
     app.state.console = ConsoleContext(
         deps=deps,
         settings=settings,

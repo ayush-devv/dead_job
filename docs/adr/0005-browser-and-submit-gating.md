@@ -64,3 +64,28 @@ ADR-0003 needs every side effect to go through engine tools, and the browser to 
 - **Revisit when:**
   - Tier-2 success on unknown portals stays below about 60% for a month. Then add tier-1 adapters for the most common portals.
   - An unplanned submit happens more than once a month. Then tighten the detection rules.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **Step-advance submits are allowed (decision 4 relaxed).** `BrowserSettings.allow_step_advance_submit` is True by default. `act` may press a `type=submit` control clearly named as a step button (Next, Continue, Save and continue, Back/Edit, Verify code, Resend code) outside a review step, because classic multi-page forms post every step. These are still refused:
+  - names with submit, apply, send, finish or complete;
+  - every forward button on a review step.
+
+  The BF2 backstop runs after every `act`. Set the option to False for the literal rule.
+- **Stricter than the ADR:**
+  - CHECK and UNCHECK are gated like CLICK.
+  - Labels pointing at a submit control count as submit-like.
+  - Strong names ("Submit", "Submit application") are refused anywhere.
+  - Weak names (apply, send, done, confirm) count inside a form or dialog.
+  - OTP send and verify buttons are exempt.
+- **BF2 key consumption.** At integration the backstop switched to `PolicyService.record_performed`. It consumes the submit key and counts the budgets even when the kill switch, a pause, autonomy, dry run or a cap would refuse a new submit (R1). The earlier authorise-and-complete approach could be refused by autonomy or the run window under the SQL policy.
+- **Incomplete forms.** `submit_application` refuses a form that HTML5 validation would block before it authorises anything, with the new `GateRefusalCode.FORM_INCOMPLETE`. `GateRefusalCode.STUCK` was added for the BF6 repeat guard.
+- **Pre-submit evidence.** BF3 pre-submit evidence is captured automatically when it is missing (`auto_capture_pre_submit_evidence`).
+- **Domain pinning covers forms (integration).** Typing into a field whose form posts off the pinned hosts is refused with `off_domain_typing`, like typing on an off-domain page (S3). The end-to-end injection test walks the testbed's injected partner form and checks that the gate refuses the link, the typing and the Send button, and that the evil sink records nothing.
+- **Adapter location.** Tier-1 adapters live in `engine/src/snoozehire/adapters/` (BUILD_BRIEF section 3; see the ADR-0011 note). The testbed adapter class is `LocalTestbedAdapter`. It recognises `acme-careers.(test|localhost)`, so end-to-end tests serve the testbed as `acme-careers.localhost`, and the testbed's apply route now points at `/jobs/{id}/apply`.
+- **Session factory.** `snoozehire.app.sessions.BrowserSessionFactory` keeps one `BrowserRuntime` per member (TM9) and one gated page per job. That page starts on the apply URL, so the wall checks (bot wall, CAPTCHA, sign-in) run at the first `goto` (BF5).
+- **One owner for LinkedIn charges.** The module that performs a LinkedIn navigation charges `linkedin_actions_per_day` for it:
+  - the gated session for apply navigations;
+  - discovery's `PlaywrightPageFetcher` and the collector and inbox readers' `BudgetedLinkedIn` for their own reads.
+
+  Never hand those readers a gated-session page, or every load is counted twice. All of them use the member's one persistent profile (CDP attach in server mode).

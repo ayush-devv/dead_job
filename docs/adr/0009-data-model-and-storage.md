@@ -38,3 +38,23 @@ Sizing: the database grows under 100 MB a year. Evidence is about 3 GB per membe
 - **Revisit when:**
   - The spike shows DBOS + SQLite problems. Then use Postgres on the server and keep SQLite for laptops.
   - The team grows past about 10 members.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **Migrations.**
+  - The Alembic version table is `snoozehire_alembic_version`, because DBOS shares the database file, and autogenerate ignores non-SnoozeHire tables.
+  - Migrations live in `engine/alembic` and now ship in the wheel as `snoozehire/store/_alembic` (hatch force-include).
+  - The Postgres paths (asyncpg, now the `snoozehire[postgres]` extra) are coded but run only in the nightly Postgres CI.
+- **Shared adapter status.** `adapter_status` (the Adapter entity) is shared across members (`member_id` NULL). A failure report never moves degraded back to ok.
+- **A8 company cap.** It is a counter window that resets after `reapply_cooldown_days`; screening remains the primary A8 check.
+- **Resume stores are file-backed.** Profile, fact bank and Q&A bank are versioned JSON files under `<data_dir>/members/<id>/` (atomic writes, file lock), behind the `ProfileProvider` / `FactBankProvider` protocols, instead of SQL tables. The resume artifacts, the JD snapshots and the provenance records (`FileProvenanceStore`) also live there. `OpportunityStore.record_preparation` links the chosen resume (score, SHA-256, fact-bank version) to the opportunity row (C10).
+- **Store additions (integration).**
+  - `record_signal` sets `last_signal_at` and `next_action` (E7, BF23).
+  - `transition(..., at=)` back-dates imported history (ON10).
+- **Deferred change requests, still open:**
+  - durable SQL tables for outreach's contacts, messages and suppressions, the collector's post log, the inbox events (one shared `InboxEventStore` protocol now exists in contracts) and the notification log;
+  - `IdentityKey.platform_ids`;
+  - an `upsert_posting` merge policy that fills empty JD fields and keeps EMAIL routes and poster extras;
+  - `Opportunity.last_signal`.
+
+  Until then outreach runs on `InMemoryOutreachStore`. R1 for email still holds through the policy key and the connector's sent log.

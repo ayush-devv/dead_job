@@ -21,7 +21,8 @@ production).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import os
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -93,9 +94,37 @@ class EngineSettings(BaseModel):
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     tool_host: str = "127.0.0.1"
     tool_port: int = Field(default=0, ge=0, le=65535)
+    tool_allowed_hosts: list[str] | None = Field(
+        default=None,
+        description="Host headers the tool server accepts on a non-loopback bind (rebinding).",
+    )
+    runs_dir: Path | None = Field(
+        default=None, description="Per-run Claude Code directories; None: <data_dir>/runs."
+    )
     skills_root: Path | None = Field(
         default=None, description="Where tier-2 apply runs find the portal playbooks."
     )
+
+    @classmethod
+    def from_env(
+        cls, data_dir: Path, *, mode: RunMode, environ: Mapping[str, str] | None = None
+    ) -> EngineSettings:
+        """Settings for ``data_dir`` plus the variables the server compose file sets
+        (``SNOOZEHIRE_MCP_HOST/PORT/ALLOWED_HOSTS``, ``SNOOZEHIRE_RUNS_DIR``,
+        ``SNOOZEHIRE_SKILLS_DIR``; ADR-0011)."""
+        env = os.environ if environ is None else environ
+        hosts = [h for h in env.get("SNOOZEHIRE_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        runs = env.get("SNOOZEHIRE_RUNS_DIR")
+        skills = env.get("SNOOZEHIRE_SKILLS_DIR")
+        return cls(
+            data_dir=data_dir,
+            mode=mode,
+            tool_host=env.get("SNOOZEHIRE_MCP_HOST", "127.0.0.1"),
+            tool_port=int(env.get("SNOOZEHIRE_MCP_PORT", "0") or 0),
+            tool_allowed_hosts=[h.strip() for h in hosts] or None,
+            runs_dir=Path(runs) if runs else None,
+            skills_root=Path(skills) if skills else None,
+        )
 
     @property
     def members_root(self) -> Path:
@@ -137,6 +166,10 @@ class Engine:
     mail: MailFactory
     """Each member's mail connector (None when mail is not set up)."""
 
+    async def start(self) -> str:
+        """Start the MCP tool server tier-2 runs connect to; returns its URL."""
+        return await self.tool_server.start()
+
     async def prepare(self, *, migrate: bool = True) -> None:
         """Create the schema: Alembic migrations (IN4), or ``create_all`` for tests."""
         if migrate:
@@ -155,8 +188,10 @@ class Engine:
         return self.registry.names()
 
     async def close(self) -> None:
-        """Stop the browsers and dispose of the database engine."""
+        """Stop the tool server and the browsers, and dispose of the database engine."""
         try:
+            if self.tool_server.running:
+                await self.tool_server.stop()
             await self.sessions.close()
         finally:
             await self.db.dispose()
@@ -265,7 +300,11 @@ def build_engine(
         ),
     )
     tool_server = EngineToolServer(
-        registry, tokens, host=settings.tool_host, port=settings.tool_port
+        registry,
+        tokens,
+        host=settings.tool_host,
+        port=settings.tool_port,
+        allowed_hosts=settings.tool_allowed_hosts,
     )
     access = EngineToolAccess(tokens, runs, lambda: tool_server.url)
 
@@ -274,7 +313,9 @@ def build_engine(
             msg = "the Claude Code driver needs the vault (secrets) for the member's token"
             raise ValueError(msg)
         driver = ClaudeCodeDriver(
-            ClaudeCodeSettings(runs_root=data_dir / "runs", skills_root=settings.skills_root),
+            ClaudeCodeSettings(
+                runs_root=settings.runs_dir or data_dir / "runs", skills_root=settings.skills_root
+            ),
             secrets,
             tool_access=access,
         )

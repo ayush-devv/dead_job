@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
-from collections.abc import Coroutine, Mapping
+from collections.abc import AsyncGenerator, Coroutine, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import yaml
 from filelock import FileLock
 from sqlalchemy import text
 
@@ -35,7 +38,13 @@ from snoozehire.console.ports import ResumeImportSummary
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.console.wiring import default_data_dir
 from snoozehire.contracts._base import MemberId, OpportunityId
-from snoozehire.contracts.config import MemberInfo, MemberRole, RunMode, SnoozeHireConfig
+from snoozehire.contracts.config import (
+    MemberInfo,
+    MemberRole,
+    RunMode,
+    ServerConfig,
+    SnoozeHireConfig,
+)
 from snoozehire.contracts.connectors import ConnectorHealth, SecretStore, is_reserved_member_id
 from snoozehire.contracts.jobs import LifecycleState
 from snoozehire.contracts.policy import ModuleName
@@ -44,10 +53,12 @@ from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.log import InMemoryNotificationLog
 from snoozehire.profile import import_resume
+from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.vault import open_secret_store
 
 from .engine import Engine, EngineSettings, build_engine
+from .runtime import EngineRuntime
 
 __all__ = [
     "ConsoleEngine",
@@ -60,6 +71,7 @@ __all__ = [
     "build_console_deps",
     "install",
     "open_database",
+    "server_members",
 ]
 
 _APPLY_STATES = (LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED)
@@ -74,11 +86,26 @@ _SUFFIX = {
 class FileMemberDirectory:
     """Members in one JSON file, written atomically under a file lock (TM6)."""
 
-    def __init__(self, path: Path, *, seed: MemberInfo | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        seed: MemberInfo | None = None,
+        authoritative: Sequence[MemberInfo] = (),
+    ) -> None:
+        """``seed`` is written only into a new file (the laptop's single member);
+        ``authoritative`` members (deploy's ``server.yaml``, written by ``snoozehire
+        server member add``) replace the stored entries with the same ID every start."""
         self._path = path
         self._lock = FileLock(str(path) + ".lock")
-        if seed is not None and not path.exists():
-            self._write({seed.id: seed})
+        with self._lock:
+            members = self._read()
+            if seed is not None and not path.exists():
+                members[seed.id] = seed
+            for member in authoritative:
+                members[member.id] = member
+            if members or seed is not None:
+                self._write(members)
 
     def _read(self) -> dict[str, MemberInfo]:
         if not self._path.exists():
@@ -143,10 +170,12 @@ class FileConfigStore:
 
 
 class EngineRunController:
-    """Runs jobs in this process for "run now" and "resume parked" (H8, H9)."""
+    """ "Run now" and "resume parked" (H8, H9): queued on the durable spine while the
+    runtime runs (``console serve``), else run inline in this process."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, runtime: EngineRuntime | None = None) -> None:
         self._engine = engine
+        self._runtime = runtime
         self._tasks: set[asyncio.Task[object]] = set()
 
     def _spawn(self, coro: Coroutine[object, object, object]) -> None:
@@ -154,11 +183,26 @@ class EngineRunController:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    @property
+    def durable(self) -> bool:
+        """True when jobs go to the DBOS spine (H3)."""
+        return self._runtime is not None and self._runtime.running
+
+    async def _run_one(self, member_id: MemberId, opportunity_id: OpportunityId) -> bool:
+        """Queue or run one job; False when the run stopped (kill switch, pause)."""
+        if self._runtime is not None and self._runtime.running:
+            await self._runtime.submit(member_id, opportunity_id)
+            return True
+        if not self._engine.tool_server.running:
+            await self._engine.start()  # tier-2 runs need the tool server
+        report = await self._engine.run_job(member_id, opportunity_id)
+        return report.status is not JobRunStatus.STOPPED
+
     async def _apply_all(self, member_id: MemberId, run_id: str) -> None:
+        del run_id
         store = self._engine.store
         for opp in await store.list_for_member(member_id, states=_APPLY_STATES, parked=False):
-            report = await self._engine.run_job(member_id, opp.id, run_id=run_id)
-            if report.status.value == "stopped":
+            if not await self._run_one(member_id, opp.id):
                 return
 
     async def run_now(self, member_id: MemberId, module: ModuleName | None) -> str:
@@ -178,7 +222,7 @@ class EngineRunController:
     ) -> None:
         """Continue the resolved job; the workflow skips finished steps (H9)."""
         del step, inputs  # the workflow re-plans from the stored state
-        self._spawn(self._engine.run_job(member_id, opportunity_id))
+        self._spawn(self._run_one(member_id, opportunity_id))
 
     async def drain(self) -> None:
         """Wait for every queued run (tests, shutdown)."""
@@ -268,10 +312,22 @@ def open_database(settings: EngineSettings) -> Database:
 
 @dataclass(frozen=True, slots=True)
 class ConsoleEngine:
-    """The console's dependencies and the engine behind them (close it on shutdown)."""
+    """The console's dependencies, the engine behind them and its runtime (started by
+    the console app's lifespan; close the engine directly when it never started)."""
 
     deps: ConsoleDeps
     engine: Engine
+    runtime: EngineRuntime
+
+
+def server_members(data_dir: Path, environ: Mapping[str, str] | None = None) -> list[MemberInfo]:
+    """Members from deploy's ``server.yaml`` (``SNOOZEHIRE_SERVER_CONFIG``), if present."""
+    env = os.environ if environ is None else environ
+    path = Path(env.get("SNOOZEHIRE_SERVER_CONFIG") or data_dir / "server.yaml")
+    if not path.is_file():
+        return []
+    raw: object = yaml.safe_load(path.read_text("utf-8")) or {}
+    return list(ServerConfig.model_validate(raw).members)
 
 
 def build_console_deps(settings: ConsoleSettings) -> ConsoleDeps:
@@ -289,7 +345,7 @@ def build_console(
     data_dir = settings.data_dir or default_data_dir()
     mode = settings.mode
     provider = FileConfigProvider(data_dir, mode=mode)
-    engine_settings = EngineSettings(data_dir=data_dir, mode=mode)
+    engine_settings = EngineSettings.from_env(data_dir, mode=mode)
     db = open_database(engine_settings)
     vault = secrets or open_secret_store(mode, db=db, kek_file=kek_path(data_dir))
     engine = build_engine(engine_settings, configs=provider, secrets=vault, db=db)
@@ -303,22 +359,42 @@ def build_console(
         else None
     )
     log = InMemoryNotificationLog()
+    members = FileMemberDirectory(
+        data_dir / "members.json",
+        seed=seed,
+        authoritative=server_members(data_dir) if mode is RunMode.SERVER else (),
+    )
+
+    async def active_members() -> list[MemberId]:
+        return [m.id for m in await members.list_members() if m.active]
+
+    runtime = EngineRuntime(engine, members=active_members)
+
+    @asynccontextmanager
+    async def lifespan() -> AsyncGenerator[None]:
+        await runtime.start()
+        try:
+            yield
+        finally:
+            await runtime.stop()
+
     deps = ConsoleDeps(
         store=engine.store,
         policy=engine.policy,
         audit=engine.audit,
         secrets=vault,
-        members=FileMemberDirectory(data_dir / "members.json", seed=seed),
+        members=members,
         configs=FileConfigStore(provider),
-        runner=EngineRunController(engine),
+        runner=EngineRunController(engine, runtime),
         resumes=EngineResumeImporter(engine),
         health=EngineHealthProbe(engine),
         notifications=log,
         dispatcher=NotificationDispatcher(
             log=log, kill_switch=engine.policy.kill_switch, audit=engine.audit
         ),
+        lifespan=lifespan,
     )
-    return ConsoleEngine(deps=deps, engine=engine)
+    return ConsoleEngine(deps=deps, engine=engine, runtime=runtime)
 
 
 def install() -> None:

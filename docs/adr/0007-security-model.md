@@ -53,3 +53,10 @@ The requirements involved: S3 (prompt injection), SEC1–SEC4, TM6, TM9, PV1–P
   - The root-access limit on TM6 has to be documented.
 - **Revisit when:**
   - The team includes people who don't trust the admin. Then use member-held keys (a passphrase unlock), at the cost of fully unattended runs.
+
+## Build notes (multi-agent build, integration on 29 November 2026)
+
+- **SEC1 on laptops.** With no OS keychain backend (for example headless Linux), `open_secret_store()` falls back to the encrypted database store, with a key-encryption key file at `<data_dir>/keys/kek.key` (mode 0600, permissions checked on POSIX only).
+- **Reserved IDs.** `snoozehire-server` (owner of the server-wide secrets) and `snoozehire-global-probe` are reserved. At integration they moved to `contracts.connectors.RESERVED_MEMBER_IDS`, so every module can refuse them. The admin page now reads the global kill switch with the new `KillSwitch.state(None)`.
+- **Notification gating.** WhatsApp alerts are gated by `NotificationDispatcher` (dedupe, kill switch with an exemption for safety kinds, daily cap, audit), not by `PolicyService`. The contracts have no notification side-effect kind yet; that is a deferred change request. Google Sheets sync checks the kill switch directly.
+- **S3 domain pinning.** It also covers forms that post off the pinned hosts (see ADR-0005 build notes).
