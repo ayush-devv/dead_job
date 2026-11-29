@@ -16,8 +16,10 @@ usage.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol, Self, cast, runtime_checkable
 
 from jsonschema import Draft202012Validator
@@ -32,6 +34,8 @@ __all__ = [
     "BrainDriver",
     "FakeDriver",
     "ModelTier",
+    "ProcessResult",
+    "ProcessRunner",
     "Responder",
     "ScriptExhausted",
     "ScriptItem",
@@ -191,6 +195,34 @@ class StepResult(ContractModel):
         except ValidationError as exc:
             msg = f"step {self.name or self.kind} output does not match {model.__name__}: {exc}"
             raise InvalidStepOutput(msg) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessResult:
+    """What a finished (or killed) ``claude -p`` child process produced (ADR-0001)."""
+
+    returncode: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+
+
+@runtime_checkable
+class ProcessRunner(Protocol):
+    """Runs one child process for the driver: a local subprocess on a laptop, the
+    member's worker supervisor in server mode (ADR-0011); tests substitute a fake."""
+
+    async def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        cwd: Path,
+        stdin: str,
+        timeout_s: float,
+    ) -> ProcessResult:
+        """Run ``argv`` to completion or until ``timeout_s``, then kill it."""
+        ...
 
 
 @runtime_checkable

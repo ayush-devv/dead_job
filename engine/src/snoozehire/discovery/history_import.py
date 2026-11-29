@@ -25,7 +25,7 @@ import re
 from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 
 from snoozehire.contracts.jobs import (
     LIFECYCLE_TRANSITIONS,
@@ -322,8 +322,17 @@ async def import_prior_history(
         result = await store.upsert_posting(member_id, posting)
         opp = result.opportunity
         path = lifecycle_path(opp.state, record.status)
+        # The real application date, so applied_at and the event times are not the
+        # import time (ON10, A8 cooldown); midnight UTC of that day.
+        applied_at = (
+            datetime.combine(record.applied_on, time(0, 0), tzinfo=UTC)
+            if record.applied_on
+            else None
+        )
         for state in path:
-            await store.transition(member_id, opp.id, state, reason=REASON, actor=actor)
+            await store.transition(
+                member_id, opp.id, state, reason=REASON, actor=actor, at=applied_at
+            )
         if result.created:
             report.created += 1
         elif path:

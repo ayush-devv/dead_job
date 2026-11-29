@@ -184,7 +184,7 @@ class OutreachPipeline:
             status = contact.verification.status.value if contact.verification else "unchecked"
             return await self._park(
                 opp,
-                ParkReason.LOW_CONFIDENCE,
+                ParkReason.UNVERIFIED_CONTACT,
                 f"the address {contact.email} is unverified ({status})",
                 "Approve the address to send, or skip this job",
                 contact,
@@ -246,7 +246,7 @@ class OutreachPipeline:
             }.get(found.outcome, found.detail or "no verified address found")
             return await self._park(
                 opp,
-                ParkReason.OTHER,
+                ParkReason.CONTACT_NOT_FOUND,
                 f"contact not found: {reason}",
                 "Find the poster's email yourself",
             )

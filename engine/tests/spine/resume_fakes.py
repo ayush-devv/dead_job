@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from snoozehire.contracts.driver import BrainDriver, StepKind, StepResult, StepSpec, Usage
@@ -218,7 +218,14 @@ class StubParseChecker:
     def __init__(self, *, passed: bool = True) -> None:
         self._passed = passed
 
-    def check(self, path: Path, *, expected_contact: ContactInfo | None = None) -> ParseCheck:
+    def check(
+        self,
+        path: Path,
+        *,
+        expected_contact: ContactInfo | None = None,
+        expected_headings: Sequence[str] | None = None,
+    ) -> ParseCheck:
+        del expected_headings
         return ParseCheck(
             extractable=self._passed,
             reading_order_ok=True,

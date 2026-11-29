@@ -1,0 +1,13 @@
+SnoozeHire
+Copyright The SnoozeHire contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Attributions
+------------
+
+The weighting idea behind the deterministic ATS scorer (snoozehire.scoring: keywords,
+skills, title, sections and dates, each with its own weight) follows the approach of
+Resume-Matcher (https://github.com/srbhr/Resume-Matcher), which is licensed under the
+Apache License, Version 2.0. SnoozeHire's scorer is an independent implementation; no
+Resume-Matcher code is copied.

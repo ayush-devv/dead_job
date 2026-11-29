@@ -303,7 +303,10 @@ async def test_live_model_meets_qa4(tmp_path: Path) -> None:
     factory = getattr(driver_module, "live_driver_for_tests", None)
     if factory is None:
         pytest.skip("snoozehire.driver exposes no live_driver_for_tests() yet")
-    driver = factory(tmp_path)
+    try:
+        driver = factory(tmp_path)
+    except LookupError as exc:
+        pytest.skip(str(exc))
     extractor = LlmJdExtractor()
     results: list[tuple[dict[str, Any], JdExtraction]] = []
     for case in load_eval():

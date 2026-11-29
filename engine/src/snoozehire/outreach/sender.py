@@ -333,6 +333,7 @@ class OutreachSender:
             autonomy=AutonomyAction.OUTREACH_SEND,
             dry_run=self._settings.dry_run,
             reason=request.reason or f"outreach email seq {plan.sequence}",
+            recipient=plan.contact.email,
         )
         try:
             auth = await self._policy.authorize(side_effect)

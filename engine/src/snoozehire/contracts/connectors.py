@@ -25,12 +25,16 @@ from .policy import IdempotencyKey
 from .tools import OtpKind, SendStatus
 
 __all__ = [
+    "GLOBAL_PROBE_MEMBER",
+    "RESERVED_MEMBER_IDS",
+    "SERVER_SECRETS_OWNER",
     "SHEET_COLUMNS",
     "ActionItem",
     "ActionItemKind",
     "ConnectorHealth",
     "InboxChannel",
     "InboxEvent",
+    "InboxEventStore",
     "MailConnector",
     "MailFilter",
     "MailMessage",
@@ -51,10 +55,28 @@ __all__ = [
     "SheetSync",
     "SyncResult",
     "deterministic_message_id",
+    "is_reserved_member_id",
 ]
 
 
 # --------------------------------------------------------------------------- secrets (SEC1)
+
+
+SERVER_SECRETS_OWNER = "snoozehire-server"
+"""The vault owner of server-wide secrets (WhatsApp business token and app secret,
+Google service-account key). Never a member ID."""
+
+GLOBAL_PROBE_MEMBER = "snoozehire-global-probe"
+"""Kept reserved for older admin code that probed the global kill switch with it;
+use :meth:`snoozehire.contracts.policy.KillSwitch.state` instead."""
+
+RESERVED_MEMBER_IDS: frozenset[str] = frozenset({SERVER_SECRETS_OWNER, GLOBAL_PROBE_MEMBER})
+"""IDs the engine uses itself; every module refuses them as member IDs (TM6, TM9, SEC1)."""
+
+
+def is_reserved_member_id(member_id: str) -> bool:
+    """True for an ID reserved by the engine (case-insensitive)."""
+    return member_id.strip().lower() in RESERVED_MEMBER_IDS
 
 
 class SecretRef(FrozenContractModel, frozen=True):
@@ -151,7 +173,13 @@ class OtpResult(ContractModel):
 
 
 class MailFilter(ContractModel):
-    """Which job-related mail the monitor fetches (E3, M4)."""
+    """Which job-related mail the monitor fetches (E3, M4).
+
+    The match lists are alternatives (OR): a message is fetched when its sender is one
+    of ``sender_addresses``, or its sender's domain is (a subdomain of) one of
+    ``sender_domains``, or its subject contains one of ``subject_keywords``. Empty lists
+    add nothing; ``since`` and ``max_messages`` always apply.
+    """
 
     since: AwareDatetime
     sender_addresses: list[str] = Field(default_factory=list[str])
@@ -423,4 +451,19 @@ class SheetSync(Protocol):
 
     async def sync(self, member_id: MemberId, rows: Sequence[SheetRow]) -> SyncResult:
         """Replace the destination's rows for ``member_id`` with ``rows``."""
+        ...
+
+
+@runtime_checkable
+class InboxEventStore(Protocol):
+    """Where inbox events are kept, deduplicated by ``(member_id, external_id)`` (E3,
+    E4). Shared by the mail monitor and the LinkedIn inbox reader; the durable version
+    belongs in the core store."""
+
+    async def seen(self, member_id: MemberId, external_id: str) -> bool:
+        """True when an event with ``external_id`` exists for ``member_id``."""
+        ...
+
+    async def add(self, event: InboxEvent) -> InboxEvent:
+        """Store ``event`` (idempotent on ``external_id``) and return the stored one."""
         ...

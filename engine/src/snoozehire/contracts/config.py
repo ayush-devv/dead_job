@@ -136,10 +136,21 @@ class SearchConfig(ContractModel):
         description="Result pages per run; None uses the suggestion from the caps (A2).",
     )
     companies: list[str] = Field(default_factory=list[str], description="BF22 target companies.")
+    sites: list[str] = Field(
+        default_factory=list[str],
+        description=(
+            "JobSpy boards for a jobspy search (for example indeed, naukri, glassdoor); "
+            "empty uses the country pack's defaults. LinkedIn is never a JobSpy site (S1)."
+        ),
+    )
     enabled: bool = True
 
     @model_validator(mode="after")
     def _has_target(self) -> Self:
+        # A job-alert search reads the alert emails LinkedIn already filtered: it has no
+        # keywords of its own.
+        if self.source is SourceKind.JOB_ALERT_EMAIL:
+            return self
         if not self.keywords and not self.companies:
             msg = f"search {self.name!r} needs keywords or companies"
             raise ValueError(msg)
@@ -361,6 +372,13 @@ class MailConfig(ContractModel):
     )
     sender_address: EmailStr | None = Field(
         default=None, description="Optional separate sender mailbox (M3)."
+    )
+    sender_app_password_secret: str | None = Field(
+        default=None,
+        description=(
+            "Vault secret name of the separate sender mailbox's app password (M3). Unset "
+            "means ``sender_address`` is a Gmail send-as alias of ``address``."
+        ),
     )
 
     @model_validator(mode="after")

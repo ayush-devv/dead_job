@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
+from snoozehire.contracts.connectors import SERVER_SECRETS_OWNER as _SERVER_SECRETS_OWNER
 from snoozehire.contracts.connectors import (
     Notification,
     NotificationKind,
@@ -50,7 +51,7 @@ __all__ = [
     "normalize_number",
 ]
 
-SERVER_SECRETS_OWNER = "snoozehire-server"
+SERVER_SECRETS_OWNER = _SERVER_SECRETS_OWNER
 """Vault owner of server-wide secrets (the business number's token, app secret, verify
 token). It is not a member: no member route can read it (TM6)."""
 

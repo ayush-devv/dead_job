@@ -76,6 +76,11 @@ class MailServerSettings(ContractModel):
     smtp_port: int = Field(default=465, ge=1, le=65535)
     smtp_security: TransportSecurity = TransportSecurity.TLS
     app_password_secret: str = Field(default="mail/app_password", min_length=1)
+    sender_app_password_secret: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Vault secret of a separate sender mailbox (M3); None means send-as alias.",
+    )
     inbox_folder: str = Field(default="INBOX", min_length=1)
     monitor_folder: str = Field(
         default="INBOX", min_length=1, description="Folder the job-mail monitor reads."
@@ -94,7 +99,17 @@ class MailServerSettings(ContractModel):
                     f"{proto}: unencrypted connections are only allowed to localhost, not {host!r}"
                 )
                 raise ValueError(msg)
+        if self.sender_app_password_secret is not None and self.sender_address is None:
+            msg = "sender_app_password_secret needs a sender_address (M3)"
+            raise ValueError(msg)
         return self
+
+    def for_sending(self) -> MailServerSettings:
+        """Settings for the SMTP login: the separate sender mailbox when it has its own
+        app password, else the member's mailbox (send-as alias, M3)."""
+        if self.sender_app_password_secret is None or self.sender_address is None:
+            return self
+        return self.model_copy(update={"address": self.sender_address})
 
     @property
     def from_address(self) -> str:
@@ -122,4 +137,5 @@ class MailServerSettings(ContractModel):
             smtp_port=config.smtp_port,
             smtp_security=_security_for_port(config.smtp_port, 465),
             app_password_secret=config.app_password_secret,
+            sender_app_password_secret=config.sender_app_password_secret,
         )

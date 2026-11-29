@@ -23,7 +23,7 @@ An apply adapter implements `ApplyAdapter`:
 ```python
 class MyPortalAdapter:
     name = "myportal"
-    portal = PortalKind.UNKNOWN          # or a new PortalKind value
+    portal = PortalKind.UNKNOWN  # or a new PortalKind value
     contract_version = CONTRACT_VERSION
 
     def detect(self, url: str, html: str | None = None) -> float: ...

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 
+from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.config import AutonomyConfig
 from snoozehire.contracts.driver import Usage
 from snoozehire.contracts.errors import (
@@ -149,6 +151,7 @@ class InMemoryOpportunityStore:
         *,
         reason: str,
         actor: str,
+        at: datetime | None = None,
     ) -> LifecycleEvent:
         opp = self._require(member_id, opportunity_id)
         if not can_transition(opp.state, to_state):
@@ -160,6 +163,7 @@ class InMemoryOpportunityStore:
             to_state=to_state,
             reason=reason,
             actor=actor,
+            at=at or utc_now(),
         )
         update: dict[str, object] = {"state": to_state, "updated_at": event.at}
         if to_state in SUBMITTED_STATES and opp.applied_at is None:
@@ -190,6 +194,37 @@ class InMemoryOpportunityStore:
             update["parked"] = decision.park
         return self._save(opp.model_copy(update=update))
 
+    async def record_preparation(
+        self,
+        member_id: str,
+        opportunity_id: str,
+        *,
+        ats_score: float,
+        resume_sha256: str,
+        fact_bank_version: int,
+    ) -> Opportunity:
+        opp = self._require(member_id, opportunity_id)
+        update = {
+            "ats_score": ats_score,
+            "resume_sha256": resume_sha256,
+            "fact_bank_version": fact_bank_version,
+        }
+        return self._save(Opportunity.model_validate({**opp.model_dump(), **update}))
+
+    async def record_signal(
+        self,
+        member_id: str,
+        opportunity_id: str,
+        *,
+        at: datetime,
+        next_action: str | None = None,
+    ) -> Opportunity:
+        opp = self._require(member_id, opportunity_id)
+        update: dict[str, object] = {"last_signal_at": at}
+        if next_action is not None:
+            update["next_action"] = next_action
+        return self._save(opp.model_copy(update=update))
+
     async def history(self, member_id: str, opportunity_id: str) -> list[LifecycleEvent]:
         self._require(member_id, opportunity_id)
         return list(self._events.get((member_id, opportunity_id), []))
@@ -217,6 +252,9 @@ class InMemoryKillSwitch:
     async def is_engaged(self, member_id: str) -> bool:
         return any(s.engaged for key, s in self._states.items() if key is None or key == member_id)
 
+    async def state(self, member_id: str | None) -> KillSwitchState:
+        return self._states.get(member_id) or KillSwitchState(engaged=False, member_id=member_id)
+
 
 _T7_TURNS_KNOWN = 15.0
 _T7_TURNS_UNKNOWN = 40.0
@@ -242,6 +280,7 @@ class InMemoryPolicy:
         self.keys: dict[str, SideEffectOutcome | None] = {}
         self.usage: dict[tuple[str, str], Usage] = {}
         self.completed: list[tuple[Authorization, SideEffectOutcome]] = []
+        self.performed: list[SideEffectRequest] = []
         self._pauses: dict[tuple[str, ModuleName | None], PauseReason] = {}
         self._kill = InMemoryKillSwitch()
         self._auth_ids = itertools.count(1)
@@ -305,6 +344,18 @@ class InMemoryPolicy:
         elif request.idempotency_key is not None:
             self.keys[request.idempotency_key.value] = outcome
 
+    async def record_performed(self, request: SideEffectRequest) -> bool:
+        key = request.idempotency_key
+        if key is None:
+            msg = "record_performed needs an idempotency key (R1)"
+            raise ValueError(msg)
+        if key.value in self.keys:
+            return False
+        self._apply(request.member_id, request.charges, 1.0)
+        self.keys[key.value] = SideEffectOutcome.DONE
+        self.performed.append(request)
+        return True
+
     async def charge(
         self, member_id: str, module: ModuleName, charges: Sequence[BudgetCharge]
     ) -> PolicyDecision:
@@ -339,9 +390,16 @@ class InMemoryPolicy:
         return PolicyDecision(allowed=True)
 
     async def pause(
-        self, member_id: str, module: ModuleName | None, reason: PauseReason, detail: str = ""
+        self,
+        member_id: str,
+        module: ModuleName | None,
+        reason: PauseReason,
+        detail: str = "",
+        *,
+        until: datetime | None = None,
+        actor: str = "engine",
     ) -> None:
-        del detail
+        del detail, until, actor  # pauses here never lift by themselves
         self._pauses[(member_id, module)] = reason
 
     async def resume(self, member_id: str, module: ModuleName | None) -> None:

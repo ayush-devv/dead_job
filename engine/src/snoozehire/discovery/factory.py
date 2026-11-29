@@ -56,7 +56,16 @@ def build_registry(
             for code in query.extras.get(COUNTRIES_EXTRA, "").split(",")
             if code
         }
-        for site in jobspy_sites or default_sites(sorted(countries)):
+        chosen = sorted(
+            {
+                site.strip().lower()
+                for search in config.searches
+                if search.enabled and search.source is SourceKind.JOBSPY
+                for site in search.sites
+                if site.strip() and site.strip().lower() != "linkedin"  # never via JobSpy (S1)
+            }
+        )
+        for site in jobspy_sites or chosen or default_sites(sorted(countries)):
             registry.register(
                 JobSpyBoardSource(site, scraper=jobspy_scraper or run_jobspy, resolver=resolver)
             )

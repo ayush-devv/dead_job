@@ -142,10 +142,15 @@ class TestbedServer(ThreadedServer):
         clock: Clock | None = None,
         host: str = "127.0.0.1",
         port: int = 0,
+        url_host: str | None = None,
     ) -> None:
-        """Build a testbed (see :func:`~testbed.app.create_testbed`) to serve."""
+        """Build a testbed (see :func:`~testbed.app.create_testbed`) to serve.
+
+        ``url_host`` names the portal in its URLs, for example ``acme-careers.localhost``
+        (a loopback name the tier-1 ``testbed`` adapter recognises and Chromium resolves
+        to 127.0.0.1); the server still binds ``host``."""
         self.testbed: Testbed = create_testbed(settings, state=state, mailer=mailer, clock=clock)
-        super().__init__(self.testbed.app, host=host, port=port)
+        super().__init__(self.testbed.app, host=host, port=port, url_host=url_host)
 
     @property
     def state(self) -> PortalState:

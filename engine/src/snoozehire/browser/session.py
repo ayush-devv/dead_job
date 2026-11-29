@@ -939,29 +939,20 @@ class GatedSession:
         )
 
     async def _consume_key(self, reason: str) -> bool:
-        """Consume the submit key for a submit that already happened (best effort).
+        """Consume the submit key for a submit that already happened (BF2, R1).
 
-        The policy contract has no "record a performed side effect" call, so this
-        authorises a request and completes it as DONE; a cap refusal retries without
-        charges. A kill switch or pause can still refuse: the store transition to
-        ``submitted_unplanned`` then remains the record that the key is used (R1).
+        ``PolicyService.record_performed`` is never refused by the kill switch, a
+        pause, autonomy or a cap, so an unplanned submit always uses the key; False
+        means the key was already used (or the store is unreachable: the
+        ``submitted_unplanned`` lifecycle state then remains the record).
         """
-        policy = self._deps.policy
-        for charges in (True, False):
-            try:
-                auth = await policy.authorize(
-                    self._submit_request(charges=charges, reason=reason, autonomy=False)
-                )
-            except IdempotencyConflict:
-                return True
-            except BudgetExceeded:
-                continue
-            except SnoozeHireError as exc:
-                _log.warning("could not consume the submit key: %s", exc.code)
-                return False
-            await policy.complete(auth, SideEffectOutcome.DONE)
-            return True
-        return False
+        request = self._submit_request(charges=True, reason=reason, autonomy=False)
+        try:
+            await self._deps.policy.record_performed(request)
+        except SnoozeHireError as exc:
+            _log.warning("could not consume the submit key: %s", exc.code)
+            return False
+        return True  # used now, or already used before: either way no resubmit (R1)
 
     async def _safe_evidence(self, kind: EvidenceKind, label: str) -> EvidenceRef | None:
         try:
@@ -1051,7 +1042,7 @@ class GatedSession:
             if isinstance(invalid, list) and invalid:
                 names = ", ".join(str(n) for n in cast("list[object]", invalid)[:5])
                 return self._submit_refused(
-                    GateRefusalCode.UNKNOWN_TARGET.value,
+                    GateRefusalCode.FORM_INCOMPLETE.value,
                     f"the form is not complete; fill these fields first: {names}",
                 )
             if self._job.dry_run:

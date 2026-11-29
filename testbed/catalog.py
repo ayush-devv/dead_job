@@ -324,7 +324,11 @@ def allowed_hosts(base_url: str) -> list[str]:
 
 
 def job_posting(job_id: str, base_url: str) -> JobPosting:
-    """The contract :class:`JobPosting` for a catalog job served at ``base_url`` (X1)."""
+    """The contract :class:`JobPosting` for a catalog job served at ``base_url`` (X1).
+
+    The source reference is the posting page; the apply route is the page that starts
+    an application (``/jobs/{id}/apply``), where a tier-1 adapter begins: the posting
+    page's "Apply for this job" is a plain link, not a form step."""
     posting = CATALOG[job_id]
     url = job_url(job_id, base_url)
     salary = None
@@ -349,7 +353,9 @@ def job_posting(job_id: str, base_url: str) -> JobPosting:
         description=posting.description,
         description_language="en",
         apply_route=ApplyRoute(
-            kind=ApplyRouteKind.EXTERNAL_PORTAL, url=url, portal=PortalKind.TESTBED
+            kind=ApplyRouteKind.EXTERNAL_PORTAL,
+            url=apply_url(job_id, base_url),
+            portal=PortalKind.TESTBED,
         ),
         source_refs=[SourceRef(source=SourceKind.TESTBED, source_job_id=job_id, url=url)],
         requisition_id=posting.requisition_id,

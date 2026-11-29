@@ -13,10 +13,11 @@ fixtures and tests (X4).
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol, Self, runtime_checkable
+from typing import Final, Protocol, Self, runtime_checkable
 
 from pydantic import AwareDatetime, Field, model_validator
 
@@ -39,6 +40,7 @@ from .tools import (
     ObserveOutput,
     SubmitApplicationInput,
     SubmitApplicationOutput,
+    ToolContext,
     ToolOk,
 )
 
@@ -56,8 +58,12 @@ __all__ = [
     "DiscoveryResult",
     "DiscoveryStatus",
     "FillReport",
+    "JdEnricher",
+    "PostingExtra",
     "ProposalStatus",
+    "RunContexts",
     "SearchQuery",
+    "SessionFactory",
     "SourceAdapter",
     "SourceContext",
 ]
@@ -299,7 +305,12 @@ class ApplyContext:
 
 @runtime_checkable
 class ApplyAdapter(Protocol):
-    """A tier-1 deterministic portal adapter: detect -> fill -> submit -> verify (X2)."""
+    """A tier-1 deterministic portal adapter: detect -> fill -> submit -> verify (X2).
+
+    ``name``, ``portal`` and ``contract_version`` are read-only properties, so an
+    implementation cannot satisfy them with ``ClassVar`` attributes directly. The
+    shipped adapters keep ``adapter_name`` / ``portal_kind`` ClassVars and expose them
+    through properties (``snoozehire.adapters.base``); new adapters should do the same."""
 
     @property
     def name(self) -> str:
@@ -379,3 +390,59 @@ class AdapterProposal(ContractModel):
     trace: list[str] = Field(default_factory=list[str], description="Masked action trace.")
     status: ProposalStatus = ProposalStatus.PROPOSED
     created_at: AwareDatetime = Field(default_factory=utc_now)
+
+
+# --------------------------------------------------------------------------- integration seams
+
+
+class PostingExtra:
+    """Shared :attr:`JobPosting.extras` keys, so discovery, browser, spine and outreach
+    agree on their names (X1, X8). Values are JSON scalars."""
+
+    LINKEDIN_JOB_ID: Final = "linkedin_job_id"
+    JD_FETCHED: Final = "jd_fetched"
+    EASY_APPLY: Final = "easy_apply"
+    CLOSED: Final = "closed"
+    REPOSTED: Final = "reposted"
+    PRIOR_APPLIED_AT: Final = "prior_applied_at"
+    CONTACT_EMAIL: Final = "contact_email"
+    COMPANY_DOMAIN: Final = "company_domain"
+    POSTER_NAME: Final = "poster_name"
+    POSTER_COMPANY: Final = "poster_company"
+
+
+@runtime_checkable
+class JdEnricher(Protocol):
+    """A source that can fetch the full JD of a posting it recognises (A3, BF21)."""
+
+    def can_enrich(self, posting: JobPosting) -> bool:
+        """True when this source can open ``posting``'s job page."""
+        ...
+
+    async def enrich(self, posting: JobPosting, ctx: SourceContext) -> JobPosting:
+        """Return ``posting`` with its JD and apply route filled in. Budgeted sources
+        charge the policy layer first and raise when it refuses (S1)."""
+        ...
+
+
+@runtime_checkable
+class SessionFactory(Protocol):
+    """Opens the gated browser session for one job (browser module, ADR-0005)."""
+
+    def open(self, job: ApplyJob) -> AbstractAsyncContextManager[ApplySession]:
+        """Return a context manager yielding the session; closing it frees the page."""
+        ...
+
+
+@runtime_checkable
+class RunContexts(Protocol):
+    """Finds the calling run's gated session from a verified :class:`ToolContext`, so
+    browser, mail and resume tool handlers act only on that run's job (TM9).
+
+    Handlers must get the session through this lookup, never from member or
+    opportunity arguments in the tool input."""
+
+    def session(self, ctx: ToolContext) -> ApplySession:
+        """Return the run's session; raises ``ToolAuthError`` when the token has no
+        active run or the run has no session."""
+        ...

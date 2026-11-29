@@ -12,12 +12,12 @@ finds the one that handles a posting.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Protocol, cast, runtime_checkable
+from typing import cast
 
 from snoozehire.contracts.adapters import (
     CONTRACT_VERSION,
+    JdEnricher,
     SourceAdapter,
-    SourceContext,
 )
 from snoozehire.contracts.errors import SnoozeHireError
 from snoozehire.contracts.jobs import JobPosting, SourceKind
@@ -29,20 +29,6 @@ class RegistryError(SnoozeHireError):
     """A source adapter could not be registered (duplicate name, wrong contract)."""
 
     code = "source_registry"
-
-
-@runtime_checkable
-class JdEnricher(Protocol):
-    """A source that can fetch the full JD of a posting it recognises (A3, BF21)."""
-
-    def can_enrich(self, posting: JobPosting) -> bool:
-        """True when this source can open ``posting``'s job page."""
-        ...
-
-    async def enrich(self, posting: JobPosting, ctx: SourceContext) -> JobPosting:
-        """Return ``posting`` with its JD and apply route filled in. Budgeted sources
-        charge the policy layer first and raise when it refuses (S1)."""
-        ...
 
 
 def _major(version: str) -> str:

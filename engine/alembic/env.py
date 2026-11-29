@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import os
 
+from alembic import context
 from sqlalchemy import Connection, create_engine, pool
 
-from alembic import context
 from snoozehire.store.db import sync_url
 from snoozehire.store.migrations import VERSION_TABLE
 from snoozehire.store.models import Base

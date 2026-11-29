@@ -312,7 +312,7 @@ async def test_catch_all_address_is_parked_until_the_member_approves(world: Worl
     opp = await world.opportunities.get(MEMBER, acme_id)
     assert opp is not None
     assert opp.parked is not None
-    assert opp.parked.reason is ParkReason.LOW_CONFIDENCE
+    assert opp.parked.reason is ParkReason.UNVERIFIED_CONTACT
     assert world.mail.attempts == []
 
     # The member approves the address in the console and resolves the park (H9).

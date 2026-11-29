@@ -26,7 +26,7 @@ def test_testbed_server_serves_and_stops() -> None:
         assert server.job_url("backend-1") == f"{server.base_url}/jobs/backend-1"
         assert server.apply_url("backend-1").endswith("/jobs/backend-1/apply")
         assert server.allowed_hosts() == ["127.0.0.1"]
-        assert server.job_posting("backend-1").apply_route.url == server.job_url("backend-1")
+        assert server.job_posting("backend-1").apply_route.url == server.apply_url("backend-1")
         assert server.settings.seed == 1
         assert server.mailer is server.testbed.mailer
         port = server.port

@@ -127,5 +127,5 @@ def test_build_request_needs_a_sender_domain() -> None:
         apply_url="http://127.0.0.1:8000/x",
         extra_sender_domains=("acme-careers.example",),
     )
-    assert request.sender_domains == ["acme-careers.example"]
+    assert request.sender_domains == ["acme-careers.test", "acme-careers.example"]
     assert request.max_reads == 2

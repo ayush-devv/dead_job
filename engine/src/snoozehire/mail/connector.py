@@ -135,8 +135,8 @@ class ImapSmtpConnector:
             msg = "mail connector called for another member"
             raise MemberScopeViolation(msg)
 
-    async def _password(self) -> SecretStr:
-        ref = SecretRef(member_id=self._member_id, name=self._settings.app_password_secret)
+    async def _password(self, name: str | None = None) -> SecretStr:
+        ref = SecretRef(member_id=self._member_id, name=name or self._settings.app_password_secret)
         return await self._secrets.get(ref)
 
     # ------------------------------------------------------------------ OTP (B4, BF4)
@@ -273,9 +273,12 @@ class ImapSmtpConnector:
             return SendResult(
                 status=SendStatus.REFUSED, message_id=message.message_id, detail=str(exc)
             )
-        password = await self._password()
+        sender = self._settings.sender_app_password_secret
+        password = await self._password(sender) if sender else await self._password()
         await self._record(message, SentState.PENDING)
-        result = await asyncio.to_thread(self._smtp.send, self._settings, password, email)
+        result = await asyncio.to_thread(
+            self._smtp.send, self._settings.for_sending(), password, email
+        )
         return await self._finish(message, result.outcome, result.detail)
 
     async def _record(self, message: OutgoingEmail, state: SentState, detail: str = "") -> None:

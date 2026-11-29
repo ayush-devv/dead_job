@@ -23,6 +23,7 @@ from typing import cast
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from snoozehire.contracts.driver import ProcessResult
 from snoozehire.contracts.errors import DriverError
 
 from .keys import read_text_secret
@@ -73,13 +74,10 @@ def load_workers(path: Path) -> dict[str, WorkerEndpoint]:
 
 
 @dataclass(frozen=True, slots=True)
-class RemoteRunResult:
-    """What the remote process produced; field names match the driver's ProcessResult."""
+class RemoteRunResult(ProcessResult):
+    """What the remote process produced: the driver's :class:`ProcessResult`, plus
+    whether the supervisor cancelled the run (kill switch, H7)."""
 
-    returncode: int | None
-    stdout: str
-    stderr: str
-    timed_out: bool = False
     cancelled: bool = False
 
 

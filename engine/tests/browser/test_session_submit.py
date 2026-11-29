@@ -37,6 +37,7 @@ async def test_incomplete_form_is_refused_before_authorising(harness: Harness) -
     session = await harness.open("pages/form.html")
     out = await session.submit_application(SUBMIT)
     assert out.status is SubmitStatus.REFUSED
+    assert out.refusal == GateRefusalCode.FORM_INCOMPLETE.value
     assert "First name" in out.detail
     assert harness.policy.keys == {}
     assert harness.site.state.posts("/submit") == []

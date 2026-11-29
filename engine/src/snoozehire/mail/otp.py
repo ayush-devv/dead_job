@@ -83,6 +83,7 @@ PORTAL_OTP_SENDERS: dict[PortalKind, tuple[str, ...]] = {
     PortalKind.WORKABLE: ("workablemail.com", "workable.com"),
     PortalKind.LINKEDIN: ("linkedin.com",),
     PortalKind.NAUKRI: ("naukri.com",),
+    PortalKind.TESTBED: ("acme-careers.test",),
 }
 """Known OTP sender domains per portal. Mail and link domains are both listed, because
 links are only accepted on these domains."""

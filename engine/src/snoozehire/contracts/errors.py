@@ -69,6 +69,11 @@ class GateRefusalCode(StrEnum):
     ALREADY_SUBMITTED = "already_submitted"
     UNKNOWN_TARGET = "unknown_target"
     UPLOAD_NOT_ALLOWED = "upload_not_allowed"
+    FORM_INCOMPLETE = "form_incomplete"
+    """Browser validation would block Submit; refused before authorising, so the
+    idempotency key is never spent on a no-op click."""
+    STUCK = "stuck"
+    """The same action was repeated without any page change (BF6)."""
 
 
 class SnoozeHireError(Exception):

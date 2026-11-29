@@ -21,12 +21,20 @@ from .claude_code import (
     extract_json_object,
     parse_cli_output,
 )
-from .factory import DRIVER_ENV, DriverKind, create_driver, driver_kind_from_env
+from .factory import (
+    DRIVER_ENV,
+    LIVE_TOKEN_ENV,
+    DriverKind,
+    create_driver,
+    driver_kind_from_env,
+    live_driver_for_tests,
+)
 from .metered import MeteredDriver
 from .prompt import UNTRUSTED_RULE, RenderedPrompt, neutralise, render_prompt
 
 __all__ = [
     "DRIVER_ENV",
+    "LIVE_TOKEN_ENV",
     "TOKEN_INVALID",
     "UNTRUSTED_RULE",
     "AsyncioProcessRunner",
@@ -42,6 +50,7 @@ __all__ = [
     "create_driver",
     "driver_kind_from_env",
     "extract_json_object",
+    "live_driver_for_tests",
     "neutralise",
     "parse_cli_output",
     "render_prompt",

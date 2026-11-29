@@ -23,7 +23,7 @@ from snoozehire.contracts.policy import ModuleName
 from ..audit import audit
 from ..auth import AdminUser, verify_csrf
 from ..context import get_console
-from ..reserved import GLOBAL_PROBE_MEMBER, is_reserved
+from ..reserved import is_reserved
 from ..sheet import member_opportunities
 from ..web import flash, form_bool, form_str, render, see_other
 
@@ -76,7 +76,7 @@ async def admin_page(request: Request, principal: AdminUser) -> Response:
             "rows": rows,
             "totals": totals,
             "health": await deps.health.check(None),
-            "global_killed": await deps.policy.kill_switch.is_engaged(GLOBAL_PROBE_MEMBER),
+            "global_killed": (await deps.policy.kill_switch.state(None)).engaged,
             "roles": list(MemberRole),
             "version": snoozehire.__version__,
         },

@@ -14,7 +14,7 @@ calls: :class:`JdExtractor`, :class:`Tailorer`, :class:`Scorer` (deterministic, 
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, Self, runtime_checkable
@@ -49,12 +49,17 @@ __all__ = [
     "JdExtractor",
     "Level",
     "LoopStopReason",
+    "MemberProfiles",
     "OutputFormat",
     "ParseCheck",
     "ParseChecker",
     "Profile",
+    "ProfileProvider",
+    "ProfileSource",
     "Provenance",
+    "ProvenanceStore",
     "QaEntry",
+    "QuestionKey",
     "Renderer",
     "ResumeArtifact",
     "ResumeSection",
@@ -362,7 +367,15 @@ class TailoredResume(ContractModel):
     fact_bank_version: int = Field(ge=1)
     iteration: int = Field(ge=1, le=10)
     sections: list[ResumeSection] = Field(default_factory=list[ResumeSection])
-    target_keywords: list[str] = Field(default_factory=list[str])
+    target_keywords: list[str] = Field(
+        default_factory=list[str],
+        description=(
+            "Every JD term the round targeted: required and nice-to-have skills, keywords "
+            "and the retry targets. The fabrication checker scans the resume for these "
+            "terms and blocks any the fact bank lacks, including short ambiguous ones "
+            "such as Go or R (C3)."
+        ),
+    )
 
     def lines(self) -> Iterator[TailoredLine]:
         """Iterate over every line in section order."""
@@ -660,8 +673,15 @@ class Renderer(Protocol):
 class ParseChecker(Protocol):
     """Parses a rendered file back to verify it is ATS-friendly (C8, BF19)."""
 
-    def check(self, path: Path, *, expected_contact: ContactInfo | None = None) -> ParseCheck:
-        """Return the parse check result."""
+    def check(
+        self,
+        path: Path,
+        *,
+        expected_contact: ContactInfo | None = None,
+        expected_headings: Sequence[str] | None = None,
+    ) -> ParseCheck:
+        """Return the parse check result. ``expected_headings`` (the rendered section
+        order) lets the reading-order check verify that order (BF19)."""
         ...
 
 
@@ -676,3 +696,87 @@ class AnswerProvider(Protocol):
     ) -> Answer | None:
         """Return the answer, or None to park as ``needs_answer``."""
         ...
+
+
+@runtime_checkable
+class ProfileSource(Protocol):
+    """The member's latest profile (ON3, ON11): contact details for rendering and
+    answers. Read-only view used by the spine and outreach."""
+
+    async def latest(self, member_id: MemberId) -> Profile | None:
+        """Return the newest profile, or None before setup."""
+        ...
+
+
+@runtime_checkable
+class ProfileProvider(ProfileSource, Protocol):
+    """Versioned, member-scoped profile storage (ON3, ON11); mirrors
+    :class:`FactBankProvider`. Implemented by the resume module (file store) today."""
+
+    async def get(self, member_id: MemberId, version: int) -> Profile | None:
+        """Return one specific version."""
+        ...
+
+    async def save(self, profile: Profile) -> Profile:
+        """Store a new version; returns it with its assigned version number."""
+        ...
+
+
+@runtime_checkable
+class MemberProfiles(Protocol):
+    """The member's own contact details, e.g. for an outreach signature (O3)."""
+
+    async def contact_info(self, member_id: MemberId) -> ContactInfo | None:
+        """Return the member's contact details, or None before setup."""
+        ...
+
+
+@runtime_checkable
+class ProvenanceStore(Protocol):
+    """Which resume went to which company, and why (C10)."""
+
+    async def save(self, provenance: Provenance, jd_text: str) -> Provenance:
+        """Store ``provenance`` and the JD snapshot; returns it with ``jd_path`` set."""
+        ...
+
+    async def get(self, member_id: MemberId, opportunity_id: OpportunityId) -> Provenance | None:
+        """Return the latest provenance of one opportunity."""
+        ...
+
+
+class QuestionKey(StrEnum):
+    """Canonical keys of common application questions (BF10, BF11).
+
+    Tier-1 adapters (``snoozehire.adapters.fields.question_key``) emit these for
+    recognised labels, and answer providers look answers up by them. Unknown labels
+    fall back to a slug of the label text.
+    """
+
+    FIRST_NAME = "first_name"
+    LAST_NAME = "last_name"
+    FULL_NAME = "full_name"
+    PREFERRED_NAME = "preferred_name"
+    EMAIL = "email"
+    PHONE = "phone"
+    PHONE_COUNTRY_CODE = "phone_country_code"
+    CITY = "city"
+    CURRENT_COMPANY = "current_company"
+    CURRENT_TITLE = "current_title"
+    LINKEDIN_URL = "linkedin_url"
+    GITHUB_URL = "github_url"
+    PORTFOLIO_URL = "portfolio_url"
+    RESUME = "resume"
+    COVER_LETTER = "cover_letter"
+    NOTICE_PERIOD = "notice_period"
+    CURRENT_CTC = "current_ctc"
+    EXPECTED_CTC = "expected_ctc"
+    SPONSORSHIP = "sponsorship"
+    WORK_AUTHORIZATION = "work_authorization"
+    RELOCATION = "relocation"
+    YEARS_EXPERIENCE = "years_experience"
+    HOW_HEARD = "how_heard"
+    PREVIOUSLY_EMPLOYED = "previously_employed"
+    EEO_GENDER = "eeo_gender"
+    EEO_RACE = "eeo_race"
+    EEO_VETERAN = "eeo_veteran"
+    EEO_DISABILITY = "eeo_disability"

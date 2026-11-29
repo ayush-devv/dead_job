@@ -34,7 +34,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Literal, cast
 
 from jsonschema import Draft202012Validator
 from jsonschema import validate as validate_json_schema
@@ -44,6 +44,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from snoozehire.contracts.connectors import ConnectorHealth, SecretRef, SecretStore
 from snoozehire.contracts.driver import (
     ModelTier,
+    ProcessResult,
+    ProcessRunner,
     StepKind,
     StepResult,
     StepSpec,
@@ -164,32 +166,6 @@ class ClaudeCodeSettings(BaseModel):
 
 
 # --------------------------------------------------------------------------- process
-
-
-@dataclass(frozen=True, slots=True)
-class ProcessResult:
-    """What a finished (or killed) child process produced."""
-
-    returncode: int | None
-    stdout: str
-    stderr: str
-    timed_out: bool = False
-
-
-class ProcessRunner(Protocol):
-    """Runs one child process; tests substitute a fake."""
-
-    async def run(
-        self,
-        argv: Sequence[str],
-        *,
-        env: Mapping[str, str],
-        cwd: Path,
-        stdin: str,
-        timeout_s: float,
-    ) -> ProcessResult:
-        """Run ``argv`` to completion or until ``timeout_s``, then kill it."""
-        ...
 
 
 class AsyncioProcessRunner:

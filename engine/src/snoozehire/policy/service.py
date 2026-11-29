@@ -220,27 +220,39 @@ class SqlPolicyService:
         return PauseReason(active[0].reason) if active else None
 
     async def _recipient(self, session: AsyncSession, request: SideEffectRequest) -> None:
+        """Suppression (always) and allowlist (when strict) checks of a send (O6).
+
+        The address comes from ``request.recipient`` when the caller sets it, else from
+        the contact named by an ``IdempotencyKey.for_email`` key."""
         key = request.idempotency_key
         if request.kind is not SideEffectKind.SEND_EMAIL or key is None:
             return
-        if len(key.parts) < 2 or key.parts[0] != "contact":
+        address = (request.recipient or "").strip().lower() or None
+        if address is not None:
+            stmt = select(ContactRow).where(
+                ContactRow.member_id == request.member_id,
+                func.lower(ContactRow.email) == address,
+            )
+        elif len(key.parts) >= 2 and key.parts[0] == "contact":
+            stmt = select(ContactRow).where(
+                ContactRow.member_id == request.member_id, ContactRow.id == key.parts[1]
+            )
+        else:
             return
-        stmt = select(ContactRow).where(
-            ContactRow.member_id == request.member_id, ContactRow.id == key.parts[1]
-        )
-        contact = (await session.execute(stmt)).scalar_one_or_none()
-        if contact is None:
+        contact = (await session.execute(stmt)).scalars().first()
+        if contact is None and address is None:
             if self._strict_recipients:
                 raise PolicyRefused(PolicyRefusal.NOT_ALLOWLISTED, "unknown contact")
             return
-        address = contact.email.strip().lower()
-        candidates = [address, address.rsplit("@", 1)[-1]]
+        address = address or (contact.email.strip().lower() if contact is not None else "")
+        domain = address.rsplit("@", 1)[-1]
+        candidates = [address, domain, f"@{domain}"]
         suppressed = select(SuppressionRow.id).where(
             SuppressionRow.member_id == request.member_id, SuppressionRow.address.in_(candidates)
         )
         if (await session.execute(suppressed)).first() is not None:
             raise PolicyRefused(PolicyRefusal.SUPPRESSED, "the recipient opted out")
-        if self._strict_recipients and not contact.allowlisted:
+        if self._strict_recipients and (contact is None or not contact.allowlisted):
             raise PolicyRefused(PolicyRefusal.NOT_ALLOWLISTED, "contact is not allowlisted")
 
     async def _evaluate(
@@ -360,8 +372,11 @@ class SqlPolicyService:
         authorization_id: str | None,
         *,
         known_portal: bool | None = None,
+        enforce_limits: bool = True,
     ) -> dict[BudgetKind, float]:
-        """Charge every budget or raise :class:`BudgetExceeded` (caller rolls back)."""
+        """Charge every budget or raise :class:`BudgetExceeded` (caller rolls back).
+
+        ``enforce_limits=False`` records charges for actions that already happened."""
         remaining: dict[BudgetKind, float] = {}
         for charge in charges:
             await self._ensure_counter(session, member_id, charge, now)
@@ -374,7 +389,7 @@ class SqlPolicyService:
                 .values(used=BudgetCounterRow.used + charge.amount, updated_at=now)
                 .execution_options(synchronize_session=False)
             )
-            if limit is not None:
+            if limit is not None and enforce_limits:
                 stmt = stmt.where(BudgetCounterRow.used + charge.amount <= limit + _EPSILON)
             if rowcount(await session.execute(stmt)) != 1:
                 used = await self._used(session, member_id, charge)
@@ -509,6 +524,70 @@ class SqlPolicyService:
         local = self._clock().astimezone(zone)
         tomorrow = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return tomorrow
+
+    # ------------------------------------------------------------------ performed (BF2)
+
+    async def record_performed(self, request: SideEffectRequest) -> bool:
+        """Consume the key of a side effect that already happened (BF2 backstop, R1).
+
+        No guard applies (kill switch, pause, autonomy, dry run, window, caps): the
+        action is done, so the key is used and the budgets count it, even over their
+        limit. Returns False when the key was already reserved or used."""
+        key = request.idempotency_key
+        if key is None:
+            msg = "record_performed needs an idempotency key (R1)"
+            raise ValueError(msg)
+        config = self._configs.get(request.member_id)
+        now = self._clock()
+        authorization_id = new_id("auth")
+        async with self._db.transaction() as session:
+            await lock_member(session, request.member_id)
+            if await session.get(IdempotencyKeyRow, key.value) is not None:
+                return False
+            session.add(
+                IdempotencyKeyRow(
+                    key=key.value,
+                    member_id=request.member_id,
+                    kind=request.kind.value,
+                    status=_KEY_DONE,
+                    authorization_id=authorization_id,
+                    opportunity_id=request.opportunity_id,
+                    created_at=now,
+                    completed_at=now,
+                )
+            )
+            charges = self._resolve(
+                request.charges,
+                side_effect=request.kind,
+                opportunity_id=request.opportunity_id,
+                config=config,
+                now=now,
+            )
+            await self._apply_charges(
+                session,
+                request.member_id,
+                charges,
+                config,
+                now,
+                authorization_id,
+                enforce_limits=False,
+            )
+            session.add(
+                AuthorizationRow(
+                    id=authorization_id,
+                    member_id=request.member_id,
+                    kind=request.kind.value,
+                    module=request.module.value,
+                    opportunity_id=request.opportunity_id,
+                    idempotency_key=key.value,
+                    request=request.model_dump(mode="json"),
+                    granted_at=now,
+                    outcome=SideEffectOutcome.DONE.value,
+                    completed_at=now,
+                )
+            )
+        await self._record(self._request_event(request, "policy.record_performed", "done"))
+        return True
 
     # ------------------------------------------------------------------ complete
 
@@ -652,7 +731,8 @@ class SqlPolicyService:
         known_portal: bool,
     ) -> PolicyDecision:
         """Add model usage to the opportunity's T7 budget. Usage that already happened
-        is always recorded; a refusal means the job must be parked (T7)."""
+        is always recorded; a refusal means the job must be parked (T7). ``Usage()``
+        is a read-only probe: nothing is written, the current decision is returned."""
         config = self._configs.get(member_id)
         now = self._clock()
         amounts = {
@@ -660,23 +740,25 @@ class SqlPolicyService:
             BudgetKind.INPUT_TOKENS_PER_APPLICATION: float(usage.total_input_tokens),
             BudgetKind.OUTPUT_TOKENS_PER_APPLICATION: float(usage.output_tokens),
         }
+        probe = usage == Usage()
         over: list[str] = []
         async with self._db.transaction() as session:
             await lock_member(session, member_id)
-            session.add(
-                UsageRecordRow(
-                    member_id=member_id,
-                    opportunity_id=opportunity_id,
-                    turns=usage.turns,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    cache_read_input_tokens=usage.cache_read_input_tokens,
-                    cache_creation_input_tokens=usage.cache_creation_input_tokens,
-                    cost_usd=usage.cost_usd,
-                    duration_ms=usage.duration_ms,
-                    at=now,
+            if not probe:
+                session.add(
+                    UsageRecordRow(
+                        member_id=member_id,
+                        opportunity_id=opportunity_id,
+                        turns=usage.turns,
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens,
+                        cache_read_input_tokens=usage.cache_read_input_tokens,
+                        cache_creation_input_tokens=usage.cache_creation_input_tokens,
+                        cost_usd=usage.cost_usd,
+                        duration_ms=usage.duration_ms,
+                        at=now,
+                    )
                 )
-            )
             remaining: dict[BudgetKind, float] = {}
             for kind, amount in amounts.items():
                 charge = ResolvedCharge(kind, BudgetScope.APPLICATION, NONE, opportunity_id, amount)

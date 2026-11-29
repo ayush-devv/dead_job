@@ -68,6 +68,11 @@ ignore = [
     "N818", # domain exception names (Parked, Blocked, GateRefused...) read better without "Error"
 ]
 
+[tool.ruff.lint.isort]
+# ruff `src` includes `engine`, so without this the alembic *library* would be taken
+# for the first-party engine/alembic folder. Never add an __init__.py to engine/alembic.
+known-third-party = ["alembic"]
+
 [tool.ruff.lint.per-file-ignores]
 "engine/tests/**" = ["S101", "S105", "S106", "S108"]
 "testbed/**" = ["S101", "S105", "S106"]

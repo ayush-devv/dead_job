@@ -46,8 +46,13 @@ dependencies = [
     "cryptography>=43.0",
     "filelock>=3.16",
     # spine: durable workflows, MCP tool server (ADR-0001, ADR-0003)
-    "dbos>=1.0",
-    "mcp>=1.2",
+    # dbos 3.7: partitioned queues, register_queue_async, apply_schedules_async with
+    # cron_timezone, list_workflow_steps_async (spine). mcp 2.3: the 2.x lowlevel
+    # Server API and streamable_http_app(transport_security=...) (EngineToolServer).
+    "dbos>=3.7",
+    "mcp>=2.3",
+    "mcp-types>=2.3",
+    "starlette>=0.40",
     "anyio>=4.6",
     # http, browser (ADR-0005, BF1)
     "httpx>=0.28",
@@ -78,6 +83,10 @@ dependencies = [
     "google-auth>=2.36",
 ]
 
+[project.optional-dependencies]
+# ADR-0009: the optional Postgres store (Database.open maps postgresql:// to asyncpg).
+postgres = ["asyncpg>=0.30"]
+
 [project.scripts]
 snoozehire = "snoozehire.cli:main"
 
@@ -87,3 +96,10 @@ Issues = "https://github.com/ayush-devv/dead_job/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/snoozehire"]
+
+[tool.hatch.build.targets.wheel.force-include]
+# Ship the Alembic migrations (core: snoozehire.store.migrations.alembic_dir) and the
+# skills/playbooks (deploy: snoozehire.server.skills.skills_root) inside the wheel, so
+# `uvx snoozehire` and `uv tool install snoozehire` work without a source checkout.
+"alembic" = "snoozehire/store/_alembic"
+"../skills" = "snoozehire/_skills"

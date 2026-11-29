@@ -57,7 +57,8 @@ def test_backend_job_matches_the_shared_sample_posting() -> None:
     assert posting.description.startswith("We need Python, FastAPI and PostgreSQL. 2+ years.")
     assert posting.apply_route.kind is ApplyRouteKind.EXTERNAL_PORTAL
     assert posting.apply_route.portal is PortalKind.TESTBED
-    assert posting.apply_route.url == "http://127.0.0.1:8000/jobs/backend-1"
+    assert posting.apply_route.url == "http://127.0.0.1:8000/jobs/backend-1/apply"
+    assert posting.source_refs[0].url == "http://127.0.0.1:8000/jobs/backend-1"
     assert posting.source_refs[0].source is SourceKind.TESTBED
     assert posting.source_refs[0].source_key == "testbed:backend-1"
     assert posting.salary is not None
@@ -68,7 +69,8 @@ def test_backend_job_matches_the_shared_sample_posting() -> None:
 @pytest.mark.parametrize("job_id", list(CATALOG))
 def test_every_job_converts_to_a_contract_posting(job_id: str) -> None:
     posting = job_posting(job_id, BASE + "/")
-    assert posting.apply_route.url == job_url(job_id, BASE)
+    assert posting.apply_route.url == apply_url(job_id, BASE)
+    assert posting.source_refs[0].url == job_url(job_id, BASE)
     assert posting.identity().source_ids == frozenset({"testbed:" + job_id})
     assert posting.description_language == "en"
 

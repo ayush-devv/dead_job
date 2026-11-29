@@ -347,15 +347,17 @@ class SqlOpportunityStore:
         *,
         reason: str,
         actor: str,
+        at: datetime | None = None,
     ) -> LifecycleEvent:
         """Move to ``to_state`` if allowed, else raise :class:`InvalidTransition` (E2, R3).
 
         The update is conditional on the state read, so two concurrent transitions can
-        never both apply from the same starting state.
+        never both apply from the same starting state. ``at`` back-dates the event and
+        ``applied_at`` (imported history, ON10).
         """
         async with self._db.transaction() as session:
             return await self._transition(
-                session, member_id, opportunity_id, to_state, reason, actor
+                session, member_id, opportunity_id, to_state, reason, actor, at=at
             )
 
     async def _transition(
@@ -366,15 +368,18 @@ class SqlOpportunityStore:
         to_state: LifecycleState,
         reason: str,
         actor: str,
+        *,
+        at: datetime | None = None,
     ) -> LifecycleEvent:
         row = await self._require(session, member_id, opportunity_id)
         current = LifecycleState(row.state)
         if not can_transition(current, to_state):
             raise InvalidTransition(current, to_state)
         now = utc_now()
+        happened = at or now
         values: dict[str, Any] = {"state": to_state.value, "updated_at": now}
         if to_state in SUBMITTED_STATES and row.applied_at is None:
-            values["applied_at"] = now
+            values["applied_at"] = happened
         stmt = (
             update(OpportunityRow)
             .where(
@@ -395,7 +400,7 @@ class SqlOpportunityStore:
             to_state=to_state.value,
             reason=reason,
             actor=actor,
-            at=now,
+            at=happened,
         )
         session.add(event)
         await session.flush()
@@ -437,6 +442,38 @@ class SqlOpportunityStore:
             row.updated_at = utc_now()
             await session.flush()
             return _to_opportunity(row)
+
+    async def record_preparation(
+        self,
+        member_id: str,
+        opportunity_id: str,
+        *,
+        ats_score: float,
+        resume_sha256: str,
+        fact_bank_version: int,
+    ) -> Opportunity:
+        """Link the chosen tailored resume to the opportunity (C10, ADR-0005 ATS gate)."""
+        return await self.annotate(
+            member_id,
+            opportunity_id,
+            ats_score=ats_score,
+            resume_sha256=resume_sha256,
+            fact_bank_version=fact_bank_version,
+        )
+
+    async def record_signal(
+        self,
+        member_id: str,
+        opportunity_id: str,
+        *,
+        at: datetime,
+        next_action: str | None = None,
+    ) -> Opportunity:
+        """Set ``last_signal_at`` (and ``next_action``) from an inbox signal (E7, BF23)."""
+        fields: dict[str, float | int | str | datetime | None] = {"last_signal_at": at}
+        if next_action is not None:
+            fields["next_action"] = next_action
+        return await self.annotate(member_id, opportunity_id, **fields)
 
     async def annotate(
         self, member_id: str, opportunity_id: str, **fields: float | int | str | datetime | None

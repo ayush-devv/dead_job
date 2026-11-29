@@ -268,6 +268,10 @@ class ParkReason(StrEnum):
     UNCONFIRMED_SUBMIT = "unconfirmed_submit"
     ADAPTER_FAILED = "adapter_failed"
     TOKEN_INVALID = "token_invalid"  # noqa: S105 - an enum label, not a secret
+    UNVERIFIED_CONTACT = "unverified_contact"
+    """Outreach: the recipient's address could not be verified (O1, BF24)."""
+    CONTACT_NOT_FOUND = "contact_not_found"
+    """Outreach: no address for the poster was found (O1)."""
     OTHER = "other"
 
 
@@ -696,9 +700,13 @@ class OpportunityStore(Protocol):
         *,
         reason: str,
         actor: str,
+        at: AwareDatetime | None = None,
     ) -> LifecycleEvent:
         """Move to ``to_state`` if :func:`can_transition` allows it, else raise
-        :class:`snoozehire.contracts.errors.InvalidTransition` (E2, R3)."""
+        :class:`snoozehire.contracts.errors.InvalidTransition` (E2, R3).
+
+        ``at`` back-dates the event (and ``applied_at`` for a submitted state), for
+        imported history such as ON10 prior applications; it defaults to now."""
         ...
 
     async def park(
@@ -717,6 +725,34 @@ class OpportunityStore(Protocol):
         self, member_id: MemberId, opportunity_id: OpportunityId, decision: ScreeningDecision
     ) -> Opportunity:
         """Store the screening decision and move to its outcome state (A4)."""
+        ...
+
+    async def record_preparation(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        *,
+        ats_score: float,
+        resume_sha256: str,
+        fact_bank_version: int,
+    ) -> Opportunity:
+        """Link the chosen tailored resume to the opportunity (C10): its combined ATS
+        score, the artifact's SHA-256 and the fact-bank version it was built from.
+
+        The browser's ATS gate compares these with the resume about to be uploaded
+        before ``submit_application`` may press Submit (ADR-0005)."""
+        ...
+
+    async def record_signal(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        *,
+        at: AwareDatetime,
+        next_action: str | None = None,
+    ) -> Opportunity:
+        """Set ``last_signal_at`` (and ``next_action`` when given) from an inbox or reply
+        signal (E7 sheet columns, BF23). The lifecycle state is not changed."""
         ...
 
     async def history(

@@ -237,7 +237,9 @@ def test_redact_codes() -> None:
 def test_otp_sender_domains() -> None:
     assert otp_sender_domains(PortalKind.GREENHOUSE) == ["greenhouse-mail.io", "greenhouse.io"]
     assert otp_sender_domains(PortalKind.UNKNOWN, "careers.initech.example") == ["initech.example"]
-    assert otp_sender_domains(PortalKind.TESTBED, "127.0.0.1:8000") == []
+    # The testbed mails from acme-careers.test; numeric hosts add no domain.
+    assert otp_sender_domains(PortalKind.TESTBED, "127.0.0.1:8000") == ["acme-careers.test"]
+    assert otp_sender_domains(PortalKind.UNKNOWN, "127.0.0.1:8000") == []
     assert "myworkday.com" in otp_sender_domains(PortalKind.WORKDAY, "acme.wd5.myworkday.com")
 
 

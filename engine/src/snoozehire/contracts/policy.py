@@ -263,6 +263,14 @@ class SideEffectRequest(ContractModel):
     autonomy: AutonomyAction | None = None
     dry_run: bool = False
     reason: str = Field(default="", description="Why, for the audit log (PR-6).")
+    recipient: str | None = Field(
+        default=None,
+        max_length=320,
+        description=(
+            "The email address of a send_email side effect, so the suppression and "
+            "allowlist checks (O6, ADR-0006) need not parse the idempotency key."
+        ),
+    )
 
     @model_validator(mode="after")
     def _keyed(self) -> Self:
@@ -348,6 +356,11 @@ class KillSwitch(Protocol):
         """True when the global switch or ``member_id``'s switch is engaged."""
         ...
 
+    async def state(self, member_id: MemberId | None) -> KillSwitchState:
+        """The switch at exactly one scope: global (``member_id`` None) or one member's
+        own switch, without folding in the other scope (admin page, H7)."""
+        ...
+
 
 @runtime_checkable
 class PolicyService(Protocol):
@@ -381,13 +394,27 @@ class PolicyService(Protocol):
         """Record how the side effect ended (consume or release the key)."""
         ...
 
+    async def record_performed(self, request: SideEffectRequest) -> bool:
+        """Consume ``request``'s idempotency key for a side effect that **already
+        happened** without an authorisation, e.g. an unplanned submit caught by the BF2
+        backstop (ADR-0005, R1).
+
+        Never refused by the kill switch, a pause, autonomy, dry run, the run window or a
+        cap: the action is done, so the key must be used and the budgets must count it
+        (they may go over their limit). Returns False when the key was already reserved
+        or used. Audited as ``policy.record_performed``.
+        """
+        ...
+
     async def charge(
         self, member_id: MemberId, module: ModuleName, charges: Sequence[BudgetCharge]
     ) -> PolicyDecision:
         """Charge budgets for a non-keyed action, e.g. one LinkedIn page action (S1).
 
         Refuses (without charging) when the kill switch is on, the module is paused or
-        any budget would be exceeded.
+        any budget would be exceeded. The T4 run budget is charged here as
+        ``BudgetCharge(kind=INPUT_TOKENS_PER_RUN, subject=<run id>)`` and enforced against
+        ``ModelBudgetConfig.max_input_tokens_per_run`` (None means unlimited).
         """
         ...
 
@@ -399,17 +426,33 @@ class PolicyService(Protocol):
         *,
         known_portal: bool,
     ) -> PolicyDecision:
-        """Add model usage to the opportunity's T7 budget; refused means park the job."""
+        """Add model usage to the opportunity's T7 budget; refused means park the job.
+
+        ``Usage()`` (all zeros) is a read-only probe: it changes no counter and returns
+        the current T7 decision, so a resumed job learns whether it is already over
+        budget before it spends anything (spine ``plan`` step, ``MeteredDriver.sync``).
+        """
         ...
 
     async def pause(
-        self, member_id: MemberId, module: ModuleName | None, reason: PauseReason, detail: str = ""
+        self,
+        member_id: MemberId,
+        module: ModuleName | None,
+        reason: PauseReason,
+        detail: str = "",
+        *,
+        until: AwareDatetime | None = None,
+        actor: str = "engine",
     ) -> None:
-        """Pause one module (or all, ``module`` None) for a member, and notify (H7, E6)."""
+        """Pause one module (or all, ``module`` None) for a member, and notify (H7, E6).
+
+        ``until`` makes the pause lift itself (the T4 budget stop pauses until the
+        member's next local midnight); ``actor`` is recorded in the audit log."""
         ...
 
     async def resume(self, member_id: MemberId, module: ModuleName | None) -> None:
-        """Lift a pause."""
+        """Lift a pause at exactly that scope: ``module`` None lifts only the all-modules
+        pause, never a pause of one module."""
         ...
 
     async def paused_reason(self, member_id: MemberId, module: ModuleName) -> PauseReason | None:

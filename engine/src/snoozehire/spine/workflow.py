@@ -445,6 +445,19 @@ class JobWorkflow:
         jd_text: str,
     ) -> JsonDict:
         stored = await self._s.provenance.save(provenance, jd_text)
+        chosen = next(
+            (it for it in stored.iterations if it.iteration == stored.chosen_iteration), None
+        )
+        if chosen is not None:
+            # C10: link the chosen resume to the opportunity; the browser's ATS gate
+            # compares it with the file about to be uploaded (ADR-0005).
+            await self._s.store.record_preparation(
+                member_id,
+                opportunity_id,
+                ats_score=chosen.combined_score,
+                resume_sha256=stored.artifact.sha256,
+                fact_bank_version=stored.fact_bank_version,
+            )
         await self._ensure_state(
             member_id, opportunity_id, LifecycleState.PREPARED, "tailored resume ready (C10)"
         )

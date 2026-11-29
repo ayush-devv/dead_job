@@ -13,12 +13,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from datetime import datetime, tzinfo
-from typing import Protocol, runtime_checkable
 
 from pydantic import Field
 
 from snoozehire.contracts._base import ContractModel, MemberId
-from snoozehire.contracts.connectors import InboxChannel, InboxEvent, MailConnector
+from snoozehire.contracts.connectors import (
+    InboxChannel,
+    InboxEvent,
+    InboxEventStore,
+    MailConnector,
+)
 from snoozehire.contracts.driver import Usage
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
 from snoozehire.contracts.jobs import LifecycleEvent, Opportunity, OpportunityStore
@@ -43,21 +47,10 @@ __all__ = [
 SNIPPET_CHARS = 240
 
 
-@runtime_checkable
-class InboxEventSink(Protocol):
-    """Where inbox events are kept, deduplicated by ``external_id`` (E3, E4).
-
-    Core should back this with the store (see the contract change request); the
-    LinkedIn inbox reader can share it.
-    """
-
-    async def seen(self, member_id: MemberId, external_id: str) -> bool:
-        """True when an event with ``external_id`` exists for ``member_id``."""
-        ...
-
-    async def add(self, event: InboxEvent) -> InboxEvent:
-        """Store ``event`` (idempotent on ``external_id``) and return it."""
-        ...
+InboxEventSink = InboxEventStore
+"""Where inbox events are kept, deduplicated by ``external_id`` (E3, E4). An alias of
+:class:`snoozehire.contracts.connectors.InboxEventStore`, which the LinkedIn inbox
+reader shares; the durable version belongs in the core store."""
 
 
 class InMemoryInboxEventSink:

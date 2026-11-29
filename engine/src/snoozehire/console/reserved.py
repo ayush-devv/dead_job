@@ -2,26 +2,24 @@
 
 * ``snoozehire-server`` owns the server-wide vault secrets (WhatsApp business token, app
   secret, Google service account key). A member with that ID would own them too.
-* ``snoozehire-global-probe`` is how the admin page reads the global kill switch.
+* ``snoozehire-global-probe`` was how the admin page read the global kill switch before
+  the contracts gained ``KillSwitch.state``; it stays reserved.
 
-Until the contracts get a non-member secret scope and a global kill-switch query
-(contract change requests), these IDs are refused everywhere a member is created or
-signs in.
+The set itself lives in :mod:`snoozehire.contracts.connectors` so every module can
+refuse these IDs; this module re-exports it for the console.
 """
 
 from __future__ import annotations
 
-from snoozehire.notify.whatsapp import SERVER_SECRETS_OWNER
+from snoozehire.contracts.connectors import (
+    GLOBAL_PROBE_MEMBER,
+    RESERVED_MEMBER_IDS,
+    is_reserved_member_id,
+)
 
 __all__ = ["GLOBAL_PROBE_MEMBER", "RESERVED_MEMBER_IDS", "is_reserved"]
-
-GLOBAL_PROBE_MEMBER = "snoozehire-global-probe"
-"""A member ID that never has its own switch, so ``is_engaged`` on it reports the global
-kill switch alone (the KillSwitch contract has no direct global query)."""
-
-RESERVED_MEMBER_IDS: frozenset[str] = frozenset({SERVER_SECRETS_OWNER, GLOBAL_PROBE_MEMBER})
 
 
 def is_reserved(member_id: str) -> bool:
     """True for IDs reserved by the engine (case-insensitive)."""
-    return member_id.strip().lower() in RESERVED_MEMBER_IDS
+    return is_reserved_member_id(member_id)
