@@ -26,8 +26,9 @@ This is the notice shown and confirmed on first run:
 | Guarantee | How |
 |---|---|
 | Never applies to the same job twice, never emails the same person twice (R1) | Deterministic idempotency keys behind database unique constraints; a confirmation check after every browser action |
-| Caps hold (S1, S6) | Daily caps per source, one shared LinkedIn action budget across every module, spacing between emails |
-| One command stops everything (H7) | The kill switch, plus automatic pauses on a LinkedIn warning, a bounce spike, a budget stop or repeated adapter failures |
+| Caps hold (S1, S6) | Daily caps per source: one shared LinkedIn action budget across every module, a daily request budget for each JobSpy board and each public ATS API, spacing between emails. LinkedIn-heavy schedules run at night in your time zone by default |
+| One command stops everything (H7) | The kill switch, plus automatic pauses on a LinkedIn warning, a bounce spike, a budget stop or repeated adapter failures. Each pause notifies you once, and again every time it comes back after you resume |
+| Other people's data is not kept for ever (PV3) | Recruiter contacts, outreach messages and inbox messages are deleted after `privacy.third_party_retention_days` (180 days by default); export and delete commands cover a member's data at any time |
 | Truthful resumes and answers (PR-1, QA1) | Tailoring may only reword, reorder and emphasise fact-bank items; a machine check rejects anything else. Unknown screening questions park the job |
 | Secrets stay secret (SEC1) | OS keychain on laptops, envelope encryption on the server. The engine types passwords and codes itself; the model never sees them |
 | Hostile pages can't take over (S3) | Model runs have no shell, no file access and no web fetch; navigation and typing are pinned to the job's domains; email goes only to verified contacts |
@@ -54,7 +55,11 @@ This is the notice shown and confirmed on first run:
   2-step verification. Revoke it any time in your Google account.
 - **Respect recipients.** When you email people, privacy law where you and they live
   (for example GDPR in the EU, the DPDP Act in India) applies to you. Opt-outs are
-  honoured permanently; keep it that way.
+  honoured permanently; keep it that way. Keep other people's data only as long as you
+  need it: SnoozeHire deletes recruiter contacts, outreach messages and inbox messages
+  after `privacy.third_party_retention_days` (180 days by default; lower it if you can),
+  once a day while it runs or with `snoozehire store prune`. `snoozehire store export`
+  and `snoozehire store delete` answer an access or erasure request for your workspace.
 - **Watch what reaches the model.** Job descriptions, your resume, form contents and
   emails that are classified pass through your Claude Code account to Anthropic.
   Passwords, codes and tokens don't. Your job search also passes through whatever

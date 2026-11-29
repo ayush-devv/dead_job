@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from snoozehire.contracts._base import utc_now
+from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplyOutcome, SessionFactory
 from snoozehire.contracts.config import ConfigProvider
 from snoozehire.contracts.connectors import Notifier
@@ -33,6 +33,7 @@ from .ats_loop import AtsLoopParts
 from .attempts import AttemptLedger, FileAttemptLedger
 
 __all__ = [
+    "AdapterHealth",
     "ApplyExecutor",
     "JobServices",
     "ProfileSource",
@@ -51,6 +52,18 @@ class ApplyExecutor(Protocol):
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
         """Fill and (unless dry run) submit through the gate; never raise for parks."""
+        ...
+
+
+@runtime_checkable
+class AdapterHealth(Protocol):
+    """Counts adapter results for R4 and the H7 auto-pause (core's ``AutoPause``)."""
+
+    async def record_adapter_result(
+        self, member_id: MemberId, adapter: str, *, ok: bool, portal: str = "unknown"
+    ) -> bool:
+        """Record one result of ``adapter``; True when apply was paused because it
+        failed too often in a row."""
         ...
 
 
@@ -76,6 +89,9 @@ class JobServices:
     attempts: AttemptLedger | None = None
     """Apply markers and retry state (R1, BF2, BF9); defaults to files under
     ``data_root`` (see :meth:`attempt_ledger`)."""
+    adapter_health: AdapterHealth | None = None
+    """Where each apply outcome is counted for its adapter (R4); repeated failures
+    pause apply (H7). None: not counted."""
 
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""

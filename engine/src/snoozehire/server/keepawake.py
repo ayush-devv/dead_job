@@ -10,8 +10,9 @@ The display may still turn off; only system sleep is prevented. Nothing here eva
 anything: it is the platform's own, documented power API. Process launching and the
 Windows call are injectable, so tests never start ``caffeinate`` or touch the OS.
 
-The spine calls :meth:`KeepAwakeController.update` on each scheduler tick with the
-member's run window, so the machine stays awake only while the window is open.
+The long-running engine (``snoozehire.app.runtime.EngineRuntime``, laptop mode) calls
+:meth:`KeepAwakeController.update_any` every minute with the active members' run
+windows, so the machine stays awake only while a window is open.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -195,7 +196,12 @@ class KeepAwakeController:
 
         No window, or a window with ``keep_awake: false``, never holds the machine.
         """
-        want = window is not None and window.keep_awake and window.contains(now)
+        return self.update_any([window], now)
+
+    def update_any(self, windows: Iterable[RunWindow | None], now: datetime) -> bool:
+        """Like :meth:`update` for several members on one machine: hold it awake while
+        **any** of their windows with ``keep_awake`` is open (H10, TM7)."""
+        want = any(w is not None and w.keep_awake and w.contains(now) for w in windows)
         if want and not self.holding:
             self._hold = self._acquire("SnoozeHire run window")
         elif not want and self._hold is not None:

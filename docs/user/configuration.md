@@ -107,7 +107,14 @@ every module** (search, opening jobs, applying, posts, inbox), not just applicat
 | `email_spacing_seconds_min` | `45` | Minimum gap between outreach emails |
 | `email_spacing_seconds_max` | `90` | Maximum gap between outreach emails |
 | `otp_reads_per_form` | `2` | Mailbox reads per verification code (BF4, at most 2) |
-| `adapter_failures_before_pause` | `3` | Repeated adapter failures that pause applying (R4, H7) |
+| `adapter_failures_before_pause` | `3` | Failures in a row of one adapter (across jobs) that mark it degraded and pause applying (R4, H7). A success starts the count again |
+| `source_requests_per_day` | `12` *[A]* | Daily requests to **each** non-LinkedIn discovery source: each JobSpy board (`jobspy_naukri`, `jobspy_indeed`...) and each public ATS API (S1). One JobSpy run of one board uses up to 6 |
+| `source_request_limits` | `ats_greenhouse: 200`, `ats_lever: 200`, `ats_ashby: 200` *[A]* | Per-source daily budgets that replace `source_requests_per_day`, keyed by source name. Your entries are added to these defaults |
+
+Every request to a source is charged to that source's own counter for your local day
+**before** it is made. When a source's budget is spent, discovery stops using it with
+`budget_exhausted` until your next local midnight, however many runs start ("run now"
+included); other sources carry on.
 
 ## `budgets` (T4, T5, T7)
 
@@ -132,7 +139,14 @@ every module** (search, opening jobs, applying, posts, inbox), not just applicat
 
 ## `run_window` (H10, S1)
 
-Optional. Without it, schedules run at any time.
+Optional. **Without a window, the `schedules` below are your active hours** (S1): by
+default the LinkedIn-heavy modules (collector 22:00, discovery 22:30, apply 23:00) run
+at night in your time zone, and only the mail monitor, the inbox reads and follow-ups run
+in the daytime. No window is set by default because a window holds back every
+scheduled module, the daytime mail monitor and follow-ups included.
+
+With a window, scheduled runs outside it are deferred, and applying is refused outside
+it by the policy layer.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -140,7 +154,7 @@ Optional. Without it, schedules run at any time.
 | `end` | required | `"06:00"`; an end before the start runs past midnight |
 | `timezone` | `UTC` | IANA zone of the window |
 | `days` | every day | Weekdays a window starts on, Monday = 0 |
-| `keep_awake` | `true` | Keep the laptop awake while the window is open |
+| `keep_awake` | `true` | Keep the laptop awake while the window is open: on a laptop the running engine (`snoozehire console serve`) takes the system's keep-awake hold (`caffeinate`, `systemd-inhibit` or `SetThreadExecutionState`) when the window opens and releases it when it closes (H10). The display may still turn off |
 
 ## `schedules` (H1)
 
@@ -214,6 +228,17 @@ always apply, whatever these say.
 | `keep_error_screenshots` | `true` | |
 | `compress_pages` | `true` | Saved pages are gzipped |
 | `trace_retention_days` | `30` *[A]* | Step traces are deleted after this |
+
+## `privacy` (PV3)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `third_party_retention_days` | `180` *[A]* | Other people's personal data older than this is deleted: recruiter contacts with no recent email, outreach messages, inbox events (emails and LinkedIn messages) and their action items, the recipient address kept with old send grants, and old sent-log entries |
+
+The running engine prunes once a day; `snoozehire store prune --member <id>` does it on
+demand (`--days` overrides the setting for that run). Opt-outs (the suppression list) are
+kept for good, so nobody who asked not to be contacted is emailed again, and the hashed
+idempotency keys stay, so nobody is emailed twice.
 
 ## `storage` (ADR-0009)
 

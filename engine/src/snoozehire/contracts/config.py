@@ -1,5 +1,5 @@
 """Configuration schema (G1, G2, A2, A4, A8, LOC1-LOC7, S1, S6, T4, T7, H1, H4, H6, H10,
-C5-C7, E6, E7, M1, M3, PV1, PV6, TM5-TM8).
+C5-C7, E6, E7, M1, M3, PV1, PV3, PV6, TM5-TM8).
 
 One persistent config per member (G1). The schema forbids unknown keys and validates on
 load so mistakes produce clear errors (G2); changes apply on the next run with no prompt
@@ -29,6 +29,7 @@ from .resume import Level
 
 __all__ = [
     "CONFIG_SCHEMA_VERSION",
+    "DEFAULT_SOURCE_REQUEST_LIMITS",
     "AtsLoopConfig",
     "AutonomyConfig",
     "CapsConfig",
@@ -42,6 +43,7 @@ __all__ = [
     "ModelBudgetConfig",
     "NotifyConfig",
     "OutreachConfig",
+    "PrivacyConfig",
     "RemoteMode",
     "RoleFamily",
     "RunMode",
@@ -54,6 +56,7 @@ __all__ = [
     "SnoozeHireConfig",
     "StorageConfig",
     "UnknownLocationPolicy",
+    "source_budget_key",
 ]
 
 CONFIG_SCHEMA_VERSION = 1
@@ -61,6 +64,23 @@ CONFIG_SCHEMA_VERSION = 1
 
 _CRON = re.compile(r"^\s*\S+(\s+\S+){4}\s*$")
 _ISO2 = re.compile(r"^[A-Z]{2}$")
+
+
+_MAX_SOURCE_REQUESTS = 5000
+
+DEFAULT_SOURCE_REQUEST_LIMITS: dict[str, int] = {
+    "ats_greenhouse": 200,
+    "ats_lever": 200,
+    "ats_ashby": 200,
+}
+"""Shipped per-source daily request budgets (S1, ``[A]``). Public ATS board APIs are read
+once per target company, so they get more than a scraped job board (the default
+``source_requests_per_day`` of 12 is two full JobSpy runs of one board)."""
+
+
+def source_budget_key(source: str) -> str:
+    """The normalised source name a per-source budget is keyed by (S1)."""
+    return source.strip().lower()
 
 
 def _check_timezone(name: str) -> str:
@@ -221,6 +241,37 @@ class CapsConfig(ContractModel):
     email_spacing_seconds_max: int = Field(default=90, ge=0)
     otp_reads_per_form: int = Field(default=2, ge=1, le=2)
     adapter_failures_before_pause: int = Field(default=3, ge=1, le=100)
+    source_requests_per_day: int = Field(
+        default=12,
+        ge=0,
+        le=_MAX_SOURCE_REQUESTS,
+        description=(
+            "[A] Daily requests to each discovery source that is not LinkedIn (each JobSpy "
+            "board, each public ATS API) unless source_request_limits names it (S1)."
+        ),
+    )
+    source_request_limits: dict[str, int] = Field(
+        default_factory=lambda: dict(DEFAULT_SOURCE_REQUEST_LIMITS),
+        description=(
+            "Daily request budgets of named sources (jobspy_naukri, ats_greenhouse...), "
+            "merged over the shipped defaults (S1)."
+        ),
+    )
+
+    @field_validator("source_request_limits")
+    @classmethod
+    def _source_limits(cls, value: dict[str, int]) -> dict[str, int]:
+        merged = dict(DEFAULT_SOURCE_REQUEST_LIMITS)
+        for raw, limit in value.items():
+            name = source_budget_key(raw)
+            if not name:
+                msg = "source_request_limits keys must be source names such as jobspy_naukri"
+                raise ValueError(msg)
+            if not 0 <= limit <= _MAX_SOURCE_REQUESTS:
+                msg = f"source_request_limits[{name!r}] must be 0-{_MAX_SOURCE_REQUESTS}"
+                raise ValueError(msg)
+            merged[name] = limit
+        return merged
 
     @model_validator(mode="after")
     def _spacing(self) -> Self:
@@ -228,6 +279,12 @@ class CapsConfig(ContractModel):
             msg = "email_spacing_seconds_min must not exceed email_spacing_seconds_max"
             raise ValueError(msg)
         return self
+
+    def source_request_limit(self, source: str | None) -> int:
+        """The daily request budget of one discovery source (S1); None gives the
+        default every unnamed source gets."""
+        name = source_budget_key(source or "")
+        return self.source_request_limits.get(name, self.source_requests_per_day)
 
 
 class ModelBudgetConfig(ContractModel):
@@ -432,6 +489,20 @@ class EvidenceConfig(ContractModel):
     trace_retention_days: int = Field(default=30, ge=1, le=3650)
 
 
+class PrivacyConfig(ContractModel):
+    """Retention of other people's personal data (PV3)."""
+
+    third_party_retention_days: int = Field(
+        default=180,
+        ge=1,
+        le=3650,
+        description=(
+            "[A] Recruiter contacts, outreach messages, inbox events and LinkedIn messages "
+            "older than this are deleted. Opt-outs (suppressions) are kept for good (O6)."
+        ),
+    )
+
+
 class StorageConfig(ContractModel):
     """Where data lives; None picks the per-OS user data directory (ADR-0009)."""
 
@@ -481,6 +552,7 @@ class SnoozeHireConfig(ContractModel):
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     sheet: SheetConfig = Field(default_factory=SheetConfig)
     evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     console: ConsoleConfig = Field(default_factory=ConsoleConfig)
 

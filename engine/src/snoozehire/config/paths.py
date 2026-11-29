@@ -32,6 +32,7 @@ __all__ = [
     "member_dir",
     "member_slug",
     "member_zone",
+    "sent_log_path",
 ]
 
 DATA_DIR_ENV = "SNOOZEHIRE_DATA_DIR"
@@ -65,6 +66,11 @@ def member_slug(member_id: str) -> str:
 def member_dir(data_dir: Path, member_id: str) -> Path:
     """The member's own directory for evidence, resumes and JDs (TM2, ADR-0009)."""
     return data_dir / "members" / member_slug(member_id)
+
+
+def sent_log_path(data_dir: Path, member_id: str) -> Path:
+    """Where a member's mail connector keeps its sent log (R1; pruned for PV3)."""
+    return member_dir(data_dir, member_id) / "mail" / "sent.jsonl"
 
 
 def config_path(data_dir: Path, member_id: str, mode: RunMode = RunMode.LAPTOP) -> Path:

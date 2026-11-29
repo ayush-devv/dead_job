@@ -3,7 +3,8 @@ into the spine (BUILD_BRIEF section 5, ADR-0001, ADR-0003, ADR-0005, ADR-0009).
 
 :func:`build_engine` builds, from a data directory and the members' configs:
 
-* core: the SQL store, audit log and policy service (every side effect goes through it);
+* core: the SQL store, audit log and policy service (every side effect goes through it),
+  and the H7 auto-pause triggers, fed every apply outcome per adapter (R4);
 * resume: file-backed fact banks, profiles and Q&A banks; JD extraction, tailoring,
   the fabrication check, the deterministic ATS scorer, the evaluator, rendering and the
   parse check (the ATS loop parts);
@@ -33,7 +34,7 @@ from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.settings import BrowserSettings
 from snoozehire.browser.tools import register_browser_tools
-from snoozehire.config.paths import DATABASE_FILE, member_dir
+from snoozehire.config.paths import DATABASE_FILE, member_dir, sent_log_path
 from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.adapters import ApplyAdapter
 from snoozehire.contracts.config import ConfigProvider, RunMode
@@ -51,7 +52,7 @@ from snoozehire.mcp.registry import HandlerRegistry
 from snoozehire.mcp.runs import ActiveRuns
 from snoozehire.mcp.server import EngineToolServer
 from snoozehire.mcp.tokens import JobTokenService
-from snoozehire.policy import SqlPolicyService
+from snoozehire.policy import AutoPause, SqlPolicyService
 from snoozehire.profile import FileFactBankProvider, FileProfileStore, FileQaBankStore
 from snoozehire.profile import register_tools as register_profile_tools
 from snoozehire.render import ResumeParseChecker, ResumeRenderer
@@ -149,6 +150,8 @@ class Engine:
     store: SqlOpportunityStore
     audit: SqlAuditSink
     policy: SqlPolicyService
+    auto_pause: AutoPause
+    """The H7 auto-pause triggers; apply outcomes are counted per adapter here (R4)."""
     fact_banks: FileFactBankProvider
     profiles: FileProfileStore
     qa_banks: FileQaBankStore
@@ -214,13 +217,12 @@ def _default_mail(
         config = configs.get(member_id).mail
         connector: MailConnector | None = None
         if secrets is not None and config.enabled and config.address is not None:
-            folder = member_dir(data_dir, member_id) / "mail"
             connector = ImapSmtpConnector(
                 member_id,
                 MailServerSettings.from_config(config),
                 secrets,
                 PolicyOtpGate(policy),
-                sent_log=JsonlSentLog(folder / "sent.jsonl"),
+                sent_log=JsonlSentLog(sent_log_path(data_dir, member_id)),
                 member_dir=members_root / member_id,
             )
         cache[member_id] = connector
@@ -258,6 +260,7 @@ def build_engine(
         )
     audit = SqlAuditSink(db)
     policy = SqlPolicyService(db, configs, audit=audit, notifier=notifier, clock=clock)
+    auto_pause = AutoPause(policy, db, configs, clock=clock)
     store = SqlOpportunityStore(db)
     fact_banks = FileFactBankProvider(members_root)
     profiles = FileProfileStore(members_root)
@@ -359,6 +362,7 @@ def build_engine(
         audit=audit,
         notifier=notifier,
         clock=clock,
+        adapter_health=auto_pause,
     )
     return Engine(
         settings=settings,
@@ -367,6 +371,7 @@ def build_engine(
         store=store,
         audit=audit,
         policy=policy,
+        auto_pause=auto_pause,
         fact_banks=fact_banks,
         profiles=profiles,
         qa_banks=qa_banks,

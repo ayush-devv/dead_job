@@ -26,7 +26,8 @@ truth (ADR-0001 design rule 1).
     Moves the lifecycle from the engine-observed outcome: ``submitted``,
     ``submitted_unplanned``, ``unknown`` (+ park for a re-check), parked, closed; then
     clears the marker. A retriable failure backs off and, after a few in a row, parks
-    (BF9).
+    (BF9). The outcome is also counted for the adapter that ran: repeated failures mark
+    it degraded and pause apply (R4, H7).
 
 Every model step goes through a :class:`MeteredDriver` (T7) whose guard re-checks the
 kill switch and pause before each step. The submit itself is authorised by the policy
@@ -83,7 +84,7 @@ from snoozehire.contracts.resume import (
 from snoozehire.driver.claude_code import TOKEN_INVALID
 from snoozehire.driver.metered import MeteredDriver
 
-from .apply import allowed_hosts
+from .apply import adapter_health, allowed_hosts
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
 from .services import JobServices
@@ -637,9 +638,11 @@ class JobWorkflow:
         plan: _Plan,
         provenance: Provenance | None,
     ) -> JsonDict:
-        """Store the outcome, then clear the apply marker. A retriable failure counts
-        towards the BF9 backoff; any other outcome starts the count again."""
+        """Store the outcome, count it for the adapter that ran (R4, H7), then clear the
+        apply marker. A retriable failure counts towards the BF9 backoff; any other
+        outcome starts the count again."""
         data = await self._record_outcome(member_id, opportunity_id, outcome, plan, provenance)
+        await self._count_adapter_result(member_id, opportunity_id, outcome)
         report = JobRunReport.model_validate(data)
         if report.status is JobRunStatus.FAILED:
             failed = await self._note_failure(
@@ -650,6 +653,25 @@ class JobWorkflow:
             AttemptRecord(member_id=member_id, opportunity_id=opportunity_id)
         )
         return data
+
+    async def _count_adapter_result(
+        self, member_id: MemberId, opportunity_id: OpportunityId, outcome: ApplyOutcome
+    ) -> None:
+        """R4/H7: count the outcome for the adapter that ran (the executor names it; the
+        portal stands in when it did not). ``adapter_failures_before_pause`` failures in
+        a row, of any jobs, mark the adapter degraded and pause apply. This runs inside
+        the checkpointed ``record`` step, so a replayed workflow never counts twice."""
+        health = self._s.adapter_health
+        ok = adapter_health(outcome)
+        if health is None or ok is None:
+            return
+        opp = await self._load(member_id, opportunity_id)
+        portal = opp.posting.apply_route.portal.value
+        name = outcome.adapter or f"portal:{portal}"
+        try:
+            await health.record_adapter_result(member_id, name, ok=ok, portal=portal)
+        except Exception:  # the stored outcome must stand; the next result counts again
+            _log.exception("could not record the result of adapter %s", name)
 
     async def _record_outcome(
         self,

@@ -34,8 +34,15 @@ __all__ = ["CAP_FIELDS", "router"]
 
 router = APIRouter(dependencies=[Depends(verify_csrf)])
 
-CAP_FIELDS: tuple[str, ...] = tuple(CapsConfig.model_fields)
-"""Every cap shown on the settings page (S1, S6, A8, O5, O7, R4)."""
+_DEFAULT_CAPS = CapsConfig()
+CAP_FIELDS: tuple[str, ...] = tuple(
+    name
+    for name in CapsConfig.model_fields
+    if isinstance(getattr(_DEFAULT_CAPS, name), int | float)
+)
+"""Every numeric cap shown on the settings page (S1, S6, A8, O5, O7, R4). Per-source
+overrides (``source_request_limits``) are a mapping: they stay in the config file, and
+saving this form keeps them as they are."""
 
 _AUTONOMY: tuple[str, ...] = tuple(AutonomyConfig.model_fields)
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

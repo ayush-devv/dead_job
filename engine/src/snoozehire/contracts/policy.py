@@ -113,6 +113,9 @@ class BudgetScope(StrEnum):
     """Per normalised company within the cooldown period (A8, O7)."""
     RUN = "run"
     """Per scheduled run (T4)."""
+    SOURCE_DAY = "source_day"
+    """Per member, per local calendar day, per source (S1): one counter for each JobSpy
+    board and each public ATS API, keyed by the normalised source name."""
 
 
 class BudgetKind(StrEnum):
@@ -131,6 +134,9 @@ class BudgetKind(StrEnum):
     ACTIVE_APPLICATIONS_PER_COMPANY = "active_applications_per_company"
     CONTACTS_PER_COMPANY = "contacts_per_company"
     INPUT_TOKENS_PER_RUN = "input_tokens_per_run"
+    SOURCE_REQUESTS_PER_DAY = "source_requests_per_day"
+    """Requests to one non-LinkedIn discovery source a day (S1); ``subject`` names the
+    source (``jobspy_naukri``, ``ats_greenhouse``...)."""
 
 
 BUDGET_SCOPES: dict[BudgetKind, BudgetScope] = {
@@ -147,6 +153,7 @@ BUDGET_SCOPES: dict[BudgetKind, BudgetScope] = {
     BudgetKind.ACTIVE_APPLICATIONS_PER_COMPANY: BudgetScope.COMPANY,
     BudgetKind.CONTACTS_PER_COMPANY: BudgetScope.COMPANY,
     BudgetKind.INPUT_TOKENS_PER_RUN: BudgetScope.RUN,
+    BudgetKind.SOURCE_REQUESTS_PER_DAY: BudgetScope.SOURCE_DAY,
 }
 """How each budget is keyed. Every :class:`BudgetKind` has exactly one scope."""
 
@@ -247,7 +254,10 @@ class BudgetCharge(ContractModel):
     amount: PositiveFloat = 1.0
     subject: str | None = Field(
         default=None,
-        description="Normalised company (COMPANY scope), form ID (FORM), run ID (RUN).",
+        description=(
+            "Normalised company (COMPANY scope), form ID (FORM), run ID (RUN), source "
+            "name (SOURCE_DAY)."
+        ),
     )
 
 

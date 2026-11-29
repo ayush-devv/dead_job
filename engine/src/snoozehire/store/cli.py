@@ -1,26 +1,32 @@
 """``snoozehire store ...``: migrate (with a backup first), back up, export and delete
-a member's data (IN4, PV4)."""
+a member's data (IN4, PV4), and prune third-party data past its retention (PV3)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from snoozehire.config.paths import sent_log_path
 from snoozehire.config.runtime import Runtime
 from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.config import RunMode
+from snoozehire.contracts.errors import ConfigError
+from snoozehire.mail.sent_log import JsonlSentLog
 
+from .audit import SqlAuditSink
 from .db import Database
 from .export import delete_member_data, export_member_data
 from .migrations import backup_sqlite, upgrade
+from .retention import PruneReport, prune_third_party_data
 
 __all__ = ["app"]
 
-app = typer.Typer(help="Database migrations, backups, export and delete (IN4, PV4).")
+app = typer.Typer(help="Database migrations, backups, export, delete and prune (IN4, PV3, PV4).")
 
 DataDir = Annotated[
     Path | None,
@@ -119,3 +125,41 @@ def delete(
     runtime = _runtime(data_dir, mode)
     counts = asyncio.run(_delete(runtime.database_url(), member))
     typer.echo(f"deleted {sum(counts.values())} rows of member {member!r}")
+
+
+async def _prune(url: str, member: str, days: int, now: datetime) -> PruneReport:
+    db = Database.open(url)
+    try:
+        await upgrade(db)
+        return await prune_third_party_data(
+            db, member, retention_days=days, now=now, audit=SqlAuditSink(db)
+        )
+    finally:
+        await db.dispose()
+
+
+@app.command()
+def prune(
+    member: Member = "local",
+    days: Annotated[
+        int | None,
+        typer.Option(min=1, help="Override privacy.third_party_retention_days for this run."),
+    ] = None,
+    data_dir: DataDir = None,
+    mode: Mode = RunMode.LAPTOP,
+) -> None:
+    """Delete recruiter contacts, outreach messages and inbox events older than the
+    member's retention limit (PV3). Opt-outs are kept. The engine also does this daily."""
+    runtime = _runtime(data_dir, mode)
+    try:
+        retention = days or runtime.config(member).privacy.third_party_retention_days
+    except ConfigError as exc:
+        typer.echo(f"error: {exc.message}; pass --days to prune without a config", err=True)
+        raise typer.Exit(code=1) from exc
+    report = asyncio.run(_prune(runtime.database_url(), member, retention, utc_now()))
+    log = JsonlSentLog(sent_log_path(runtime.data_dir, member))
+    records = asyncio.run(log.prune(report.cutoff))
+    typer.echo(
+        f"pruned {report.total} rows and {records} sent-log records of member {member!r} "
+        f"older than {retention} day(s)"
+    )

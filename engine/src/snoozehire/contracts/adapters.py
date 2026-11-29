@@ -200,6 +200,14 @@ class ApplyOutcome(ContractModel):
     evidence: list[EvidenceRef] = Field(default_factory=list[EvidenceRef])
     steps: int = Field(default=0, ge=0)
     finished_at: AwareDatetime = Field(default_factory=utc_now)
+    adapter: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "The tier-1 adapter that ran (or ``tier2`` for the generic model run), set by "
+            "the engine's apply executor for the R4 adapter health and H7 auto-pause."
+        ),
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:

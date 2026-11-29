@@ -51,10 +51,10 @@ from snoozehire.contracts.jobs import (
 from snoozehire.screening.locations import LocationResolver
 from snoozehire.screening.salary import parse_salary
 
-from ..guard import ensure_running
+from ..guard import SourceBudgetRefused, charge_source, ensure_running
 from ..normalize import host_matches, host_of, html_to_text, to_aware_datetime
 
-__all__ = ["AtsBoardSource", "AtsProvider", "BoardSpec", "parse_board_spec"]
+__all__ = ["AtsBoardSource", "AtsProvider", "BoardSpec", "parse_board_spec", "source_name"]
 
 
 class AtsProvider(StrEnum):
@@ -63,6 +63,11 @@ class AtsProvider(StrEnum):
     GREENHOUSE = "greenhouse"
     LEVER = "lever"
     ASHBY = "ashby"
+
+
+def source_name(provider: AtsProvider) -> str:
+    """The per-source budget key of one provider's API (S1): ``ats_<provider>``."""
+    return f"ats_{provider.value}"
 
 
 _PORTALS = {
@@ -175,7 +180,9 @@ class AtsBoardSource:
 
     # ----------------------------------------------------------------- http
 
-    async def _get_json(self, url: str) -> object:
+    async def _get_json(self, url: str, ctx: SourceContext, provider: AtsProvider) -> object:
+        """GET one API URL after charging it to the provider's daily budget (S1)."""
+        await charge_source(ctx, source_name(provider))
         try:
             response = await self._client.get(url, headers={"Accept": "application/json"})
         except httpx.HTTPError as exc:
@@ -191,30 +198,25 @@ class AtsBoardSource:
         except ValueError as exc:
             raise _BoardFailure("the board did not return JSON") from exc
 
-    async def _fetch(self, spec: BoardSpec) -> list[JsonObject]:
-        base = self._bases[spec.provider]
-        if spec.provider is AtsProvider.GREENHOUSE:
-            body = _obj(await self._get_json(f"{base}/v1/boards/{spec.token}/jobs?content=true"))
+    async def _fetch(self, spec: BoardSpec, ctx: SourceContext) -> list[JsonObject]:
+        base, provider = self._bases[spec.provider], spec.provider
+        if provider is AtsProvider.GREENHOUSE:
+            url = f"{base}/v1/boards/{spec.token}/jobs?content=true"
+            body = _obj(await self._get_json(url, ctx, provider))
             return [_obj(j) for j in _list(body.get("jobs"))]
-        if spec.provider is AtsProvider.LEVER:
-            return [
-                _obj(j)
-                for j in _list(await self._get_json(f"{base}/v0/postings/{spec.token}?mode=json"))
-            ]
-        body = _obj(
-            await self._get_json(
-                f"{base}/posting-api/job-board/{spec.token}?includeCompensation=true"
-            )
-        )
+        if provider is AtsProvider.LEVER:
+            url = f"{base}/v0/postings/{spec.token}?mode=json"
+            return [_obj(j) for j in _list(await self._get_json(url, ctx, provider))]
+        url = f"{base}/posting-api/job-board/{spec.token}?includeCompensation=true"
+        body = _obj(await self._get_json(url, ctx, provider))
         return [_obj(j) for j in _list(body.get("jobs"))]
 
-    async def _company_name(self, spec: BoardSpec) -> str:
+    async def _company_name(self, spec: BoardSpec, ctx: SourceContext) -> str:
         if spec.display_name or spec.provider is not AtsProvider.GREENHOUSE:
             return spec.company
+        url = f"{self._bases[spec.provider]}/v1/boards/{spec.token}"
         try:
-            body = _obj(
-                await self._get_json(f"{self._bases[spec.provider]}/v1/boards/{spec.token}")
-            )
+            body = _obj(await self._get_json(url, ctx, spec.provider))
         except _BoardFailure:
             return spec.company
         return _str(body.get("name")) or spec.company
@@ -233,25 +235,43 @@ class AtsBoardSource:
                 specs.append(spec)
         postings: list[JobPosting] = []
         blocked = errors = fetched = 0
-        for index, spec in enumerate(specs):
+        exhausted: set[AtsProvider] = set()
+        requested = False
+        for spec in specs:
             await ensure_running(ctx.policy, ctx.member_id)
-            if index:
+            if spec.provider in exhausted:
+                continue  # S1: this provider's budget for today is spent
+            if requested:
                 await self._sleep(self._pacing)
             label = f"{spec.provider.value}:{spec.token}"
+            requested = True
             try:
-                jobs = await self._fetch(spec)
-                company = await self._company_name(spec)
+                jobs = await self._fetch(spec, ctx)
+            except SourceBudgetRefused as exc:
+                exhausted.add(spec.provider)
+                notes.append(exc.message)
+                continue
             except _BoardFailure as exc:
                 notes.append(f"{label}: {'blocked, ' if exc.blocked else ''}{exc}")
                 blocked += exc.blocked
                 errors += not exc.blocked
                 continue
+            try:
+                company = await self._company_name(spec, ctx)
+            except SourceBudgetRefused as exc:
+                # The jobs are already fetched: keep them under the board's own name.
+                exhausted.add(spec.provider)
+                notes.append(exc.message)
+                company = spec.company
             fetched += 1
             for job in jobs:
                 posting = self._to_posting(spec, company, job, ctx.now)
                 if posting is not None and _title_matches(posting.title, query.keywords):
                     postings.append(posting)
-        if postings:
+        if exhausted:
+            # S1: a provider's daily budget stopped part of the run; what was found is kept.
+            status = DiscoveryStatus.BUDGET_EXHAUSTED
+        elif postings:
             status = DiscoveryStatus.OK
         elif blocked:
             status = DiscoveryStatus.BLOCKED

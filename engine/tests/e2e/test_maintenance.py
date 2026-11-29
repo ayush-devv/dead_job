@@ -1,0 +1,202 @@
+"""The long-running engine's housekeeping (H10, PV3): the run window keeps the laptop
+awake through a keep-awake hold that the runtime acquires and releases itself, and the
+daily retention prune of third-party personal data. The keep-awake backend is a fake:
+no test starts ``caffeinate`` or touches the OS power settings."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+
+import pytest
+
+from snoozehire.app import Engine, EngineSettings, build_engine
+from snoozehire.app.runtime import EngineRuntime
+from snoozehire.config import StaticConfigProvider
+from snoozehire.contracts.config import RunWindow, SnoozeHireConfig
+from snoozehire.contracts.driver import FakeDriver
+from snoozehire.server.keepawake import KeepAwake, KeepAwakeController
+from snoozehire.store.models import InboxEventRow
+from tests.core.conftest import MutableClock
+from tests.e2e.conftest import MEMBER, asha_config
+
+pytestmark = pytest.mark.e2e
+
+OVERNIGHT = RunWindow(start=time(23, 0), end=time(6, 0), timezone="Asia/Kolkata")
+IN_WINDOW = datetime(2026, 11, 30, 19, 30, tzinfo=UTC)  # 01:00 IST, Tuesday
+OUT_OF_WINDOW = datetime(2026, 12, 1, 4, 30, tzinfo=UTC)  # 10:00 IST
+
+
+@dataclass
+class FakeProcess:
+    """Stands in for the ``caffeinate`` / ``systemd-inhibit`` helper."""
+
+    running: bool = True
+    terminated: int = 0
+
+    def poll(self) -> int | None:
+        return None if self.running else 0
+
+    def terminate(self) -> None:
+        self.terminated += 1
+        self.running = False
+
+    def wait(self, timeout: float | None = None) -> int:
+        del timeout
+        return 0
+
+
+@dataclass
+class FakeBackend:
+    """A keep-awake backend that records every hold it hands out."""
+
+    holds: list[KeepAwake] = field(default_factory=list[KeepAwake])
+
+    def __call__(self, reason: str) -> KeepAwake:
+        hold = KeepAwake("fake", True, reason, _process=FakeProcess())
+        self.holds.append(hold)
+        return hold
+
+    @property
+    def active(self) -> list[KeepAwake]:
+        return [h for h in self.holds if h.active]
+
+
+@dataclass
+class Setup:
+    engine: Engine
+    runtime: EngineRuntime
+    backend: FakeBackend
+    clock: MutableClock
+    members: list[str]
+
+
+@pytest.fixture
+async def setup(tmp_path: Path) -> AsyncIterator[Setup]:
+    clock = MutableClock(IN_WINDOW)
+    configs = StaticConfigProvider([asha_config(run_window=OVERNIGHT)])
+    engine = build_engine(
+        EngineSettings(data_dir=tmp_path), configs=configs, driver=FakeDriver(), clock=clock
+    )
+    await engine.prepare(migrate=False)
+    members = [MEMBER, "ghost"]  # "ghost" has no config: maintenance must skip it
+
+    async def lister() -> list[str]:
+        return list(members)
+
+    backend = FakeBackend()
+    runtime = EngineRuntime(
+        engine,
+        members=lister,
+        keep_awake=KeepAwakeController(backend),
+        maintenance_interval_s=0.01,
+    )
+    try:
+        yield Setup(engine, runtime, backend, clock, members)
+    finally:
+        await runtime.stop_maintenance()
+        await engine.close()
+
+
+async def test_the_window_holds_the_machine_awake_and_lets_it_sleep_after(setup: Setup) -> None:
+    maintenance = setup.runtime.maintenance
+    report = await maintenance.tick()
+    assert report.awake is True
+    assert len(setup.backend.holds) == 1
+    assert setup.backend.holds[0].detail == "SnoozeHire run window"
+    assert (await maintenance.tick()).awake is True
+    assert len(setup.backend.holds) == 1  # one hold for the whole window, not per tick
+
+    setup.clock.now = OUT_OF_WINDOW
+    assert (await maintenance.tick()).awake is False
+    assert setup.backend.active == []
+
+    setup.clock.now = IN_WINDOW + timedelta(days=1)
+    assert (await maintenance.tick()).awake is True
+    assert len(setup.backend.active) == 1
+    await setup.runtime.stop_maintenance()  # shutdown releases the hold
+    assert setup.backend.active == []
+
+
+async def test_keep_awake_false_never_holds(tmp_path: Path) -> None:
+    window = OVERNIGHT.model_copy(update={"keep_awake": False})
+    configs = StaticConfigProvider([asha_config(run_window=window)])
+    engine = build_engine(
+        EngineSettings(data_dir=tmp_path),
+        configs=configs,
+        driver=FakeDriver(),
+        clock=MutableClock(IN_WINDOW),
+    )
+    backend = FakeBackend()
+
+    async def lister() -> list[str]:
+        return [MEMBER]
+
+    runtime = EngineRuntime(engine, members=lister, keep_awake=KeepAwakeController(backend))
+    try:
+        assert await runtime.maintenance.refresh_keep_awake() is False
+        assert backend.holds == []
+    finally:
+        await engine.close()
+
+
+async def test_the_runtime_timer_acquires_and_stop_releases(setup: Setup) -> None:
+    """The timer the runtime starts with ``start()`` does the same on its own."""
+    setup.runtime.start_maintenance()
+    for _ in range(200):
+        if setup.backend.active:
+            break
+        await asyncio.sleep(0.01)
+    assert len(setup.backend.active) == 1
+    setup.clock.now = OUT_OF_WINDOW
+    for _ in range(200):
+        if not setup.backend.active:
+            break
+        await asyncio.sleep(0.01)
+    assert setup.backend.active == []
+    setup.clock.now = IN_WINDOW
+    for _ in range(200):
+        if setup.backend.active:
+            break
+        await asyncio.sleep(0.01)
+    await setup.runtime.stop_maintenance()
+    assert setup.backend.active == []
+
+
+async def test_old_third_party_data_is_pruned_once_a_day(setup: Setup) -> None:
+    """PV3: an inbox event past ``privacy.third_party_retention_days`` (180) goes on
+    the first tick; a second tick the same day does not prune again."""
+    async with setup.engine.db.transaction() as session:
+        session.add(
+            InboxEventRow(
+                id="inbox-old",
+                member_id=MEMBER,
+                channel="linkedin",
+                external_id="thread-1:msg-1",
+                received_at=IN_WINDOW - timedelta(days=200),
+                data={},
+                created_at=IN_WINDOW - timedelta(days=200),
+            )
+        )
+    first = await setup.runtime.maintenance.tick()
+    assert first.pruned == {MEMBER: 1}
+    second = await setup.runtime.maintenance.tick()
+    assert second.pruned == {}
+    setup.clock.advance(days=1)
+    assert (await setup.runtime.maintenance.tick()).pruned == {MEMBER: 0}
+
+
+async def test_build_engine_feeds_apply_outcomes_to_the_auto_pause(tmp_path: Path) -> None:
+    """R4/H7 wiring: the composition root hands its AutoPause to the job workflow."""
+    engine = build_engine(
+        EngineSettings(data_dir=tmp_path),
+        configs=StaticConfigProvider([SnoozeHireConfig(member_id=MEMBER)]),
+        driver=FakeDriver(),
+    )
+    try:
+        assert engine.services.adapter_health is engine.auto_pause
+    finally:
+        await engine.close()

@@ -7,6 +7,9 @@ The policy never trusts the caller with the shape of a charge:
   even when the caller forgot it ("caps always apply", H6);
 * DAY budgets are keyed by the member's **local** date, computed here (S1); a caller
   subject is ignored, so it cannot open a fresh counter;
+* SOURCE_DAY budgets are keyed by the local date **and** the normalised source name
+  (``jobspy_naukri``, ``ats_greenhouse``), so each non-LinkedIn source has its own daily
+  ceiling (S1); the source name is required;
 * COMPANY subjects are normalised with :func:`normalize_company`, so "Acme Pvt Ltd"
   and "ACME" share one counter (A8, O7);
 * APPLICATION budgets default to the request's opportunity; FORM, RUN and COMPANY
@@ -20,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.config import SnoozeHireConfig, source_budget_key
 from snoozehire.contracts.jobs import normalize_company
 from snoozehire.contracts.policy import (
     BUDGET_SCOPES,
@@ -57,14 +60,24 @@ AUTONOMY_FOR: dict[SideEffectKind, AutonomyAction] = {
 }
 """The autonomy switch implied by a side effect when the request names none (H6)."""
 
+_DAILY = frozenset({BudgetScope.DAY, BudgetScope.SOURCE_DAY})
+"""Scopes whose counters restart on the member's next local day (S1)."""
+
 
 def limit_for(
-    config: SnoozeHireConfig, kind: BudgetKind, *, known_portal: bool | None = None
+    config: SnoozeHireConfig,
+    kind: BudgetKind,
+    *,
+    known_portal: bool | None = None,
+    subject: str | None = None,
 ) -> float | None:
     """The member's limit for ``kind``; None means unlimited (only the optional T4 run
     budget). T7 turns are 15 on a known portal and 40 on an unknown one; with
-    ``known_portal`` None (a plain charge) the larger bound applies."""
+    ``known_portal`` None (a plain charge) the larger bound applies. A per-source budget
+    (S1) uses the limit of the source named by ``subject``."""
     caps, budgets = config.caps, config.budgets
+    if kind is BudgetKind.SOURCE_REQUESTS_PER_DAY:
+        return float(caps.source_request_limit(subject))
     if kind is BudgetKind.LLM_TURNS_PER_APPLICATION:
         known = budgets.max_turns_known_portal
         unknown = budgets.max_turns_unknown_portal
@@ -116,6 +129,8 @@ def _subject(charge: BudgetCharge, scope: BudgetScope, opportunity_id: str | Non
         raise ValueError(msg)
     if scope is BudgetScope.COMPANY:
         subject = normalize_company(subject) or subject.lower()
+    if scope is BudgetScope.SOURCE_DAY:
+        subject = source_budget_key(subject)
     return subject
 
 
@@ -137,7 +152,7 @@ def resolve_charges(
     day = local_day(now, zone)
     for charge in wanted:
         scope = BUDGET_SCOPES[charge.kind]
-        period = day if scope is BudgetScope.DAY else ""
+        period = day if scope in _DAILY else ""
         key = (charge.kind, period, _subject(charge, scope, opportunity_id))
         merged[key] = merged.get(key, 0.0) + charge.amount
         scopes[charge.kind] = scope

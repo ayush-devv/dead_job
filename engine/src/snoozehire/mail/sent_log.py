@@ -9,6 +9,8 @@ automatically: the policy layer keeps the idempotency key consumed (``UNCERTAIN`
 from __future__ import annotations
 
 import asyncio
+import os
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -111,3 +113,27 @@ class JsonlSentLog:
     async def put(self, record: SentRecord) -> None:
         """Append the record."""
         await asyncio.to_thread(self._put_sync, record)
+
+    def _prune_sync(self, before: datetime) -> int:
+        if not self._path.exists():
+            return 0
+        with self._lock:
+            records = self._read_all()
+            keep = [r for r in records.values() if r.state is SentState.PENDING or r.at >= before]
+            dropped = len(records) - len(keep)
+            if not dropped:
+                return 0
+            partial = self._path.with_name(self._path.name + ".tmp")
+            with partial.open("w", encoding="utf-8") as handle:
+                handle.writelines(r.model_dump_json() + "\n" for r in keep)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(partial, self._path)
+        return dropped
+
+    async def prune(self, before: datetime) -> int:
+        """Forget sent and failed records older than ``before``: the ``to`` address is
+        someone else's personal data (PV3). A ``pending`` record is kept whatever its
+        age (the mail may have gone out). The policy layer's idempotency key, not this
+        log, is what refuses a second send (R1). Returns how many records went."""
+        return await asyncio.to_thread(self._prune_sync, before)

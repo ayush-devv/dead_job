@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import Table, case, delete, func, select, update
@@ -382,7 +382,9 @@ class SqlPolicyService:
             await self._ensure_counter(session, member_id, charge, now)
             if charge.scope is BudgetScope.COMPANY:
                 await self._reset_company_window(session, member_id, charge, config, now)
-            limit = limit_for(config, charge.kind, known_portal=known_portal)
+            limit = limit_for(
+                config, charge.kind, known_portal=known_portal, subject=charge.subject
+            )
             stmt = (
                 update(BudgetCounterRow)
                 .where(*self._counter_filter(member_id, charge))
@@ -837,7 +839,7 @@ class SqlPolicyService:
                 period=r.period,
                 subject=r.subject,
                 used=r.used,
-                limit=limit_for(config, BudgetKind(r.kind)),
+                limit=limit_for(config, BudgetKind(r.kind), subject=r.subject),
             )
             for r in rows
         ]
@@ -855,7 +857,13 @@ class SqlPolicyService:
         actor: str = "engine",
     ) -> None:
         """Pause one module (or all, ``module`` None) for a member, audit it and notify
-        (H7, E6). ``until`` makes the pause lift itself (used by the budget stop)."""
+        (H7, E6). ``until`` makes the pause lift itself (used by the budget stop).
+
+        Each pause *episode* is notified once: pausing again while the same pause is
+        still active is deduplicated, but a pause after a resume, after an expired
+        ``until`` or for a new reason starts a new episode (its own ``created_at``) and is
+        notified again. The channels turn the dedupe key into a permanent idempotency
+        key, so it must name the episode, not just the reason."""
         scope = ALL if module is None else module.value
         now = self._clock()
         table = cast("Table", PauseRow.__table__)
@@ -867,15 +875,24 @@ class SqlPolicyService:
             "until": until,
             "created_at": now,
         }
+        where = (PauseRow.member_id == member_id, PauseRow.module == scope)
         async with self._db.transaction() as session:
             await lock_member(session, member_id)
+            previous = (await session.execute(select(PauseRow).where(*where))).scalars().first()
+            ongoing = (
+                previous is not None
+                and previous.reason == reason.value
+                and (previous.until is None or previous.until > now)
+            )
+            started = previous.created_at if previous is not None and ongoing else now
+            episode = started.astimezone(UTC).isoformat()
             await session.execute(
                 insert_ignore(self._db.dialect, table, values, ["member_id", "module"])
             )
             await session.execute(
                 update(PauseRow)
-                .where(PauseRow.member_id == member_id, PauseRow.module == scope)
-                .values(reason=reason.value, detail=detail, until=until)
+                .where(*where)
+                .values(reason=reason.value, detail=detail, until=until, created_at=started)
                 .execution_options(synchronize_session=False)
             )
         await self._record(
@@ -900,7 +917,7 @@ class SqlPolicyService:
                 priority=Priority.HIGH,
                 title=f"SnoozeHire paused {what}: {reason.value.replace('_', ' ')}",
                 body=detail[:4000],
-                dedupe_key=f"pause:{member_id}:{scope}:{reason.value}",
+                dedupe_key=f"pause:{member_id}:{scope}:{reason.value}:{episode}",
             )
         )
 

@@ -13,6 +13,10 @@ Rules this source keeps (requirements §5.3 non-goals):
 * **No proxies**, ever: the ``proxies`` argument is never passed.
 * **No LinkedIn** through JobSpy: LinkedIn discovery goes through the budgeted
   ``linkedin_search`` source (S1).
+* **A daily budget per board** (S1): every scraper call is charged to the board's own
+  ``source_requests_per_day`` counter (``jobspy_<site>``) through the policy layer
+  first; once it is spent the search stops with ``budget_exhausted`` until the
+  member's next local day, however many runs start.
 * The scraped ``emails`` field is **dropped**: a scraper's harvested addresses are never
   an outreach list.
 * The direct apply URL is kept (BF16); the board page goes into ``extras["board_url"]``.
@@ -54,7 +58,7 @@ from snoozehire.contracts.jobs import (
 from snoozehire.screening.locations import LocationResolver
 from snoozehire.screening.salary import parse_salary
 
-from ..guard import ensure_running
+from ..guard import SourceBudgetRefused, charge_source, ensure_running
 from ..normalize import detect_portal, to_aware_datetime, unwrap_redirect
 from ..pages import COUNTRIES_EXTRA
 
@@ -319,8 +323,14 @@ class JobSpyBoardSource:
         blocked: list[str] = []
         errors: list[str] = []
         calls = 0
+        exhausted = ""
         for request in plan:
             await ensure_running(ctx.policy, ctx.member_id)
+            try:
+                await charge_source(ctx, self.name)  # S1: this board's daily budget
+            except SourceBudgetRefused as exc:
+                exhausted = exc.message
+                break
             if calls:
                 await self._sleep(self._pacing)
             calls += 1
@@ -338,14 +348,24 @@ class JobSpyBoardSource:
                 if posting is not None:
                     key = posting.source_refs[0].source_job_id or posting.title
                     postings.setdefault(key, posting)
-        return self._result(list(postings.values()), calls, blocked, errors)
+        return self._result(list(postings.values()), calls, blocked, errors, exhausted)
 
     def _result(
-        self, postings: list[JobPosting], calls: int, blocked: list[str], errors: list[str]
+        self,
+        postings: list[JobPosting],
+        calls: int,
+        blocked: list[str],
+        errors: list[str],
+        exhausted: str = "",
     ) -> DiscoveryResult:
         notes = [f"blocked: {m}" for m in blocked] + [f"error: {m}" for m in errors]
+        if exhausted:
+            notes.insert(0, exhausted)
         detail = "; ".join(dict.fromkeys(notes))
-        if postings:
+        if exhausted:
+            # S1: the board's daily budget stopped the search; what was found is kept.
+            status = DiscoveryStatus.BUDGET_EXHAUSTED
+        elif postings:
             status = DiscoveryStatus.OK
         elif blocked:
             status = DiscoveryStatus.BLOCKED

@@ -53,6 +53,7 @@ from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.log import InMemoryNotificationLog
 from snoozehire.profile import import_resume
+from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.vault import open_secret_store
@@ -368,7 +369,9 @@ def build_console(
     async def active_members() -> list[MemberId]:
         return [m.id for m in await members.list_members() if m.active]
 
-    runtime = EngineRuntime(engine, members=active_members)
+    # H10: on a laptop the run window keeps the machine awake; a server never sleeps.
+    keep_awake = KeepAwakeController() if mode is RunMode.LAPTOP else None
+    runtime = EngineRuntime(engine, members=active_members, keep_awake=keep_awake)
 
     @asynccontextmanager
     async def lifespan() -> AsyncGenerator[None]:

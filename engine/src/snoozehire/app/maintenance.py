@@ -1,0 +1,158 @@
+"""Housekeeping of the long-running engine (H10, PV3).
+
+:class:`RuntimeMaintenance` runs on a timer inside
+:class:`~snoozehire.app.runtime.EngineRuntime`:
+
+* **keep-awake (H10):** while any active member's run window with ``keep_awake`` is
+  open, the laptop is held awake through the platform's own power API
+  (:mod:`snoozehire.server.keepawake`). The hold is released as soon as no window is
+  open, and on shutdown.
+* **retention (PV3):** once a day per member, other people's personal data older than
+  ``privacy.third_party_retention_days`` is deleted
+  (:func:`~snoozehire.store.retention.prune_third_party_data`), along with old entries
+  of the member's mail sent log.
+
+A member whose config does not load is skipped; a failing step is logged and never
+raised into the runtime.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from snoozehire.config.paths import sent_log_path
+from snoozehire.contracts._base import MemberId, utc_now
+from snoozehire.contracts.config import ConfigProvider, SnoozeHireConfig
+from snoozehire.contracts.policy import AuditSink
+from snoozehire.mail.sent_log import JsonlSentLog
+from snoozehire.server.keepawake import KeepAwakeController
+from snoozehire.store.db import Database
+from snoozehire.store.retention import prune_third_party_data
+
+from .engine import Engine
+
+__all__ = ["MaintenanceReport", "MemberLister", "RuntimeMaintenance"]
+
+_log = logging.getLogger(__name__)
+
+type MemberLister = Callable[[], Awaitable[Sequence[MemberId]]]
+"""Returns the IDs of every active member (the console's member directory)."""
+
+
+@dataclass(slots=True)
+class MaintenanceReport:
+    """What one maintenance tick did."""
+
+    awake: bool | None = None
+    """Whether the machine is held awake (None: keep-awake is not managed here)."""
+    pruned: dict[MemberId, int] = field(default_factory=dict[MemberId, int])
+    """Rows and sent-log records removed per member pruned on this tick (PV3)."""
+
+
+class RuntimeMaintenance:
+    """Keep-awake during run windows (H10) and the daily retention prune (PV3)."""
+
+    def __init__(
+        self,
+        *,
+        db: Database,
+        configs: ConfigProvider,
+        members: MemberLister,
+        data_dir: Path,
+        audit: AuditSink | None = None,
+        keep_awake: KeepAwakeController | None = None,
+        clock: Callable[[], datetime] = utc_now,
+        prune_every: timedelta = timedelta(days=1),
+    ) -> None:
+        self._db = db
+        self._configs = configs
+        self._members = members
+        self._data_dir = data_dir
+        self._audit = audit
+        self._keep_awake = keep_awake
+        self._clock = clock
+        self._prune_every = prune_every
+        self._pruned_at: dict[MemberId, datetime] = {}
+
+    @classmethod
+    def for_engine(
+        cls,
+        engine: Engine,
+        members: MemberLister,
+        *,
+        keep_awake: KeepAwakeController | None = None,
+    ) -> RuntimeMaintenance:
+        """Maintenance over ``engine``'s database, configs, audit log and clock."""
+        return cls(
+            db=engine.db,
+            configs=engine.configs,
+            members=members,
+            data_dir=engine.settings.data_dir,
+            audit=engine.audit,
+            keep_awake=keep_awake,
+            clock=engine.services.clock,
+        )
+
+    async def _active_configs(self) -> dict[MemberId, SnoozeHireConfig]:
+        out: dict[MemberId, SnoozeHireConfig] = {}
+        for member_id in await self._members():
+            try:
+                out[member_id] = self._configs.get(member_id)
+            except Exception:  # one broken config never stops the others
+                _log.warning("maintenance skips %s: its config does not load", member_id)
+        return out
+
+    async def tick(self) -> MaintenanceReport:
+        """Refresh the keep-awake hold, then prune every member that is due."""
+        configs = await self._active_configs()
+        report = MaintenanceReport()
+        try:
+            report.awake = await self.refresh_keep_awake(configs)
+        except Exception:
+            _log.exception("could not update the keep-awake hold")
+        now = self._clock()
+        for member_id, config in configs.items():
+            last = self._pruned_at.get(member_id)
+            if last is not None and now - last < self._prune_every:
+                continue
+            try:
+                report.pruned[member_id] = await self.prune(member_id, config)
+            except Exception:
+                _log.exception("retention prune failed for %s", member_id)
+                continue
+            self._pruned_at[member_id] = now
+        return report
+
+    async def refresh_keep_awake(
+        self, configs: Mapping[MemberId, SnoozeHireConfig] | None = None
+    ) -> bool | None:
+        """Hold the machine awake while any active member's window with ``keep_awake``
+        is open, release it otherwise (H10). None when keep-awake is not managed."""
+        if self._keep_awake is None:
+            return None
+        active = configs if configs is not None else await self._active_configs()
+        windows = [config.run_window for config in active.values()]
+        # Acquire starts a helper process and release waits for it: off the event loop.
+        return await asyncio.to_thread(self._keep_awake.update_any, windows, self._clock())
+
+    async def prune(self, member_id: MemberId, config: SnoozeHireConfig) -> int:
+        """Delete the member's third-party personal data past its retention (PV3)."""
+        report = await prune_third_party_data(
+            self._db,
+            member_id,
+            retention_days=config.privacy.third_party_retention_days,
+            now=self._clock(),
+            audit=self._audit,
+        )
+        records = await JsonlSentLog(sent_log_path(self._data_dir, member_id)).prune(report.cutoff)
+        return report.total + records
+
+    async def close(self) -> None:
+        """Release the keep-awake hold (shutdown)."""
+        if self._keep_awake is not None:
+            await asyncio.to_thread(self._keep_awake.close)

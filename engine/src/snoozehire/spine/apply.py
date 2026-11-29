@@ -80,9 +80,11 @@ __all__ = [
     "APPLY_INSTRUCTIONS",
     "APPLY_TOOLS",
     "ATS_HOSTS",
+    "TIER2_ADAPTER",
     "AdapterApplyExecutor",
     "AgentApplyExecutor",
     "RecordingSession",
+    "adapter_health",
     "allowed_hosts",
     "get_job_output",
     "outcome_from_run",
@@ -127,6 +129,30 @@ APPLY_INSTRUCTIONS = (
 
 _APPLY_TIMEOUT_S = 1800.0
 """T6: never more than 30 minutes per application before parking."""
+
+TIER2_ADAPTER = "tier2"
+"""The adapter name recorded for the generic tier-2 model run (R4 health)."""
+
+_ADAPTER_BROKEN = frozenset({ParkReason.ADAPTER_FAILED, ParkReason.SELECTOR_BROKEN})
+"""Parks that mean the adapter itself broke (R4), not the job or the portal."""
+
+
+def adapter_health(outcome: ApplyOutcome) -> bool | None:
+    """What one apply outcome says about the adapter that ran (R4, H7).
+
+    True: it worked (submitted, or filled and ready in a dry run). False: it failed (a
+    failure that is not a closed posting, or a park because the adapter itself broke).
+    None: it says nothing about the adapter (CAPTCHA, a question only the member can
+    answer, a closed posting, an unconfirmed submit, a budget...)."""
+    status = outcome.status
+    if status in {ApplyStatus.SUBMITTED, ApplyStatus.SUBMITTED_UNPLANNED, ApplyStatus.READY}:
+        return True
+    if status is ApplyStatus.FAILED:
+        return None if outcome.failure is FailureKind.EXPIRED else False
+    if status is ApplyStatus.PARKED and outcome.park is not None:
+        return False if outcome.park.reason in _ADAPTER_BROKEN else None
+    return None
+
 
 _log = logging.getLogger(__name__)
 
@@ -433,7 +459,7 @@ class AgentApplyExecutor:
                 outcome = _escalated(outcome, second)
                 traced = second.traced or traced
         self._learn(job, outcome, traced)
-        return outcome
+        return outcome.model_copy(update={"adapter": TIER2_ADAPTER})
 
     async def _attempt(
         self, job: ApplyJob, driver: BrainDriver, playbook: str | None, tier: ModelTier
@@ -527,16 +553,24 @@ class AdapterApplyExecutor:
         return self.pick(posting.apply_route.url) is not None
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
-        """Apply with the best adapter, or the fallback."""
+        """Apply with the best adapter, or the fallback. The outcome names the adapter
+        that ran (``tier2`` for the fallback) for the R4 health count."""
         adapter = self.pick(job.apply_url)
         if adapter is None:
             if self._fallback is not None:
-                return await self._fallback.apply(job, driver=driver)
+                outcome = await self._fallback.apply(job, driver=driver)
+                if outcome.adapter is None:
+                    outcome = outcome.model_copy(update={"adapter": TIER2_ADAPTER})
+                return outcome
             return parked_outcome(
                 ParkReason.UNKNOWN_PORTAL,
                 "no adapter handles this portal yet",
                 action="apply by hand",
             )
+        outcome = await self._apply_with(adapter, job)
+        return outcome.model_copy(update={"adapter": adapter.name})
+
+    async def _apply_with(self, adapter: ApplyAdapter, job: ApplyJob) -> ApplyOutcome:
         try:
             async with self._sessions.open(job) as session:
                 recorder = RecordingSession(session)
