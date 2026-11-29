@@ -11,7 +11,7 @@ Owned by the integrator.
 
 from .answers import AnswerProviders, StoredAnswerProvider
 from .engine import Engine, EngineSettings, MailFactory, build_engine, playbook_for
-from .outreach import MemberSendEmail
+from .outreach import EngineOutreach, MemberSendEmail
 from .runtime import EngineRuntime
 from .sessions import BrowserSessionFactory, RunSessionProvider, SessionServices
 
@@ -19,6 +19,7 @@ __all__ = [
     "AnswerProviders",
     "BrowserSessionFactory",
     "Engine",
+    "EngineOutreach",
     "EngineRuntime",
     "EngineSettings",
     "MailFactory",

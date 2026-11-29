@@ -1,14 +1,15 @@
 """Persistence protocol for outreach records, plus an in-memory implementation
 (ADR-0009: Contact, OutreachMessage, Suppression; O4, O6, O7, R1, TM2).
 
-:class:`OutreachStore` is what this module codes against. The durable SQL version
-belongs to ``snoozehire.store`` (core): it must put unique constraints on
-``(member_id, idempotency_key)`` and ``(member_id, message_id)`` so the sent log is
-exactly-once in the database itself. Every method takes the calling member's ID and
+:class:`OutreachStore` is what this module codes against. The durable version is
+:class:`~snoozehire.outreach.sql_store.SqlOutreachStore` on the core tables, whose
+unique constraints on the idempotency key and the Message-ID make the sent log
+exactly-once in the database itself; the engine uses it, so opt-outs, bounces and the
+sent log survive a restart (O6, R1). Every method takes the calling member's ID and
 never returns another member's rows (TM2).
 
-:class:`InMemoryOutreachStore` is a faithful single-process implementation for tests,
-dry runs and laptop demos. It is not durable.
+:class:`InMemoryOutreachStore` is a faithful single-process implementation for tests
+and dry runs. It is not durable.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from typing import Protocol, runtime_checkable
 
 from .models import Contact, MessageStatus, OutreachMessage, Suppression
 
-__all__ = ["InMemoryOutreachStore", "OutreachStore"]
+__all__ = ["InMemoryOutreachStore", "OutreachStore", "merge_contact"]
 
 
 @runtime_checkable
@@ -105,21 +106,7 @@ class InMemoryOutreachStore:
 
     async def upsert_contact(self, contact: Contact) -> Contact:
         existing = self._contacts.get((contact.member_id, contact.id))
-        if existing is None:
-            self._contacts[(contact.member_id, contact.id)] = contact
-            return contact
-        merged_ids = list(dict.fromkeys([*existing.opportunity_ids, *contact.opportunity_ids]))
-        merged = existing.model_copy(
-            update={
-                "opportunity_ids": merged_ids,
-                "name": existing.name or contact.name,
-                "pattern": existing.pattern or contact.pattern,
-                "verification": contact.verification or existing.verification,
-                "genuineness": contact.genuineness or existing.genuineness,
-                "member_approved": existing.member_approved or contact.member_approved,
-                "updated_at": contact.updated_at,
-            }
-        )
+        merged = contact if existing is None else merge_contact(existing, contact)
         self._contacts[(contact.member_id, contact.id)] = merged
         return merged
 
@@ -261,3 +248,20 @@ def _last_activity(message: OutreachMessage) -> datetime:
     """When a message last changed: created, sent or replied to."""
     times = (message.created_at, message.sent_at, message.replied_at)
     return max(t for t in times if t is not None)
+
+
+def merge_contact(existing: Contact, incoming: Contact) -> Contact:
+    """The :meth:`OutreachStore.upsert_contact` merge: the opportunity allowlists are
+    unioned, newer verification and genuineness win, and a member approval sticks."""
+    merged_ids = list(dict.fromkeys([*existing.opportunity_ids, *incoming.opportunity_ids]))
+    return existing.model_copy(
+        update={
+            "opportunity_ids": merged_ids,
+            "name": existing.name or incoming.name,
+            "pattern": existing.pattern or incoming.pattern,
+            "verification": incoming.verification or existing.verification,
+            "genuineness": incoming.genuineness or existing.genuineness,
+            "member_approved": existing.member_approved or incoming.member_approved,
+            "updated_at": incoming.updated_at,
+        }
+    )

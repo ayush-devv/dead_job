@@ -60,8 +60,8 @@ def test_config_validate_lists_problems(tmp_path: Path) -> None:
 def test_store_commands(data_dir: Path, tmp_path: Path) -> None:
     first = runner.invoke(store_app, ["migrate"])
     assert first.exit_code == 0, first.output
-    assert "migrated empty -> 0001" in first.output
-    assert "already at revision 0001" in runner.invoke(store_app, ["migrate"]).output
+    assert "migrated empty -> 0002" in first.output
+    assert "already at revision 0002" in runner.invoke(store_app, ["migrate"]).output
     backup = runner.invoke(store_app, ["backup", str(tmp_path / "b.db")])
     assert backup.exit_code == 0, backup.output
     assert (tmp_path / "b.db").exists()

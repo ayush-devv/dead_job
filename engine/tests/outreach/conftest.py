@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from pathlib import Path
 from typing import Protocol
 
 import pytest
@@ -28,7 +29,9 @@ from snoozehire.outreach.models import (
 )
 from snoozehire.outreach.sender import OutreachSender
 from snoozehire.outreach.settings import OutreachSettings
-from snoozehire.outreach.store import InMemoryOutreachStore
+from snoozehire.outreach.sql_store import SqlOutreachStore
+from snoozehire.outreach.store import InMemoryOutreachStore, OutreachStore
+from snoozehire.store.db import Database
 from tests.contracts.fakes import InMemoryAuditSink, InMemoryOpportunityStore, InMemoryPolicy
 from tests.outreach.helpers import T0, FakeClock, FakeMailConnector, RecordingSleeper
 
@@ -57,9 +60,21 @@ def opportunities() -> InMemoryOpportunityStore:
     return InMemoryOpportunityStore()
 
 
-@pytest.fixture
-def outreach_store() -> InMemoryOutreachStore:
-    return InMemoryOutreachStore()
+@pytest.fixture(params=["memory", "sql"])
+async def outreach_store(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> AsyncGenerator[OutreachStore]:
+    """Every store-backed test runs on the in-memory store and on the durable SQL store
+    the engine uses (O6, R1), so the two cannot drift apart."""
+    if request.param == "memory":
+        yield InMemoryOutreachStore()
+        return
+    db = Database.for_sqlite_file(tmp_path / "outreach.db")
+    await db.create_all()
+    try:
+        yield SqlOutreachStore(db)
+    finally:
+        await db.dispose()
 
 
 @pytest.fixture
@@ -147,7 +162,7 @@ class SenderFactory(Protocol):
 @pytest.fixture
 def make_sender(
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     mail: FakeMailConnector,
     settings: OutreachSettings,
     opportunities: InMemoryOpportunityStore,
@@ -182,9 +197,7 @@ type Setup = Callable[[], Awaitable[tuple[Opportunity, Contact]]]
 
 
 @pytest.fixture
-def setup_contact(
-    opportunities: InMemoryOpportunityStore, outreach_store: InMemoryOutreachStore
-) -> Setup:
+def setup_contact(opportunities: InMemoryOpportunityStore, outreach_store: OutreachStore) -> Setup:
     """Create an eligible email opportunity and its verified, genuine contact."""
 
     async def run() -> tuple[Opportunity, Contact]:

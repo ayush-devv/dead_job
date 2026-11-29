@@ -22,8 +22,9 @@ production).
 
 from __future__ import annotations
 
+import asyncio
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +54,7 @@ from snoozehire.mcp.registry import HandlerRegistry
 from snoozehire.mcp.runs import ActiveRuns
 from snoozehire.mcp.server import EngineToolServer
 from snoozehire.mcp.tokens import JobTokenService
+from snoozehire.outreach.sql_store import SqlOutreachStore
 from snoozehire.policy import AutoPause, SqlPolicyService
 from snoozehire.profile import FileFactBankProvider, FileProfileStore, FileQaBankStore
 from snoozehire.profile import register_tools as register_profile_tools
@@ -77,7 +79,7 @@ from snoozehire.tailoring import (
 )
 
 from .answers import AnswerProviders
-from .outreach import MemberSendEmail
+from .outreach import EngineOutreach, MemberSendEmail
 from .sessions import BrowserSessionFactory, RunSessionProvider, SessionServices
 
 __all__ = ["Engine", "EngineSettings", "MailFactory", "build_engine", "playbook_for"]
@@ -180,7 +182,10 @@ class Engine:
     mail: MailFactory
     """Each member's mail connector (None when mail is not set up)."""
     send_email: MemberSendEmail
-    """The ``send_email`` tool handler; its contacts and messages are pruned (PV3)."""
+    """The ``send_email`` tool handler, on the same senders as :attr:`outreach`."""
+    outreach: EngineOutreach
+    """First emails, follow-ups and reply handling; its ticks are the runtime's
+    ``follow_ups`` and ``mail_monitor`` runners (O1-O7, BF23)."""
 
     async def start(self) -> str:
         """Start the MCP tool server tier-2 runs connect to; returns its URL."""
@@ -255,6 +260,7 @@ def build_engine(
     db: Database | None = None,
     clock: Callable[[], datetime] = utc_now,
     process_runner: ProcessRunner | None = None,
+    sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Engine:
     """Wire every module (see the module docstring).
 
@@ -263,6 +269,8 @@ def build_engine(
     pass a fake ``process_runner`` in place of the local ``claude`` subprocess. ``mail``
     defaults to connectors built from each member's config and vault. ``db`` shares a
     database the caller already opened (for example the one the vault uses).
+    ``sleeper`` waits between outreach sends and verifier checks (O4 spacing); tests
+    pass one that returns at once.
     """
     data_dir = settings.data_dir
     members_root = settings.members_root
@@ -306,18 +314,6 @@ def build_engine(
     register_spine_tools(registry, runs)
     register_browser_tools(registry, RunSessionProvider(runs))
     register_profile_tools(registry, answers.lookup)
-    send_email = MemberSendEmail(
-        policy=policy,
-        store=store,
-        configs=configs,
-        mail=mail_for,
-        fact_banks=fact_banks,
-        profiles=profiles,
-        data_dir=data_dir,
-        audit=audit,
-        clock=clock,
-    )
-    registry.register(ToolName.SEND_EMAIL, send_email)
     tool_server = EngineToolServer(
         registry,
         tokens,
@@ -332,11 +328,34 @@ def build_engine(
             msg = "the Claude Code driver needs the vault (secrets) for the member's token"
             raise ValueError(msg)
         driver = ClaudeCodeDriver(
-            ClaudeCodeSettings(runs_root=settings.runs_dir or data_dir / "runs", skills_root=skills),
+            ClaudeCodeSettings(
+                runs_root=settings.runs_dir or data_dir / "runs", skills_root=skills
+            ),
             secrets,
             tool_access=access,
             runner=process_runner,
         )
+
+    # Outreach (O1-O7): durable contacts, sent log and suppressions, so opt-outs and
+    # bounces survive a restart and the policy layer checks the same rows (O6, S6, R1).
+    outreach = EngineOutreach(
+        db=db,
+        policy=policy,
+        opportunities=store,
+        configs=configs,
+        mail=mail_for,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        outreach=SqlOutreachStore(db),
+        driver=driver,
+        data_dir=data_dir,
+        audit=audit,
+        notifier=notifier,
+        clock=clock,
+        sleeper=sleeper,
+    )
+    send_email = MemberSendEmail(outreach, fact_banks=fact_banks, profiles=profiles)
+    registry.register(ToolName.SEND_EMAIL, send_email)
 
     agent = AgentApplyExecutor(
         access,
@@ -403,4 +422,5 @@ def build_engine(
         tool_server=tool_server,
         mail=mail_for,
         send_email=send_email,
+        outreach=outreach,
     )

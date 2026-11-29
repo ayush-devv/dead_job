@@ -13,7 +13,8 @@ H1, H3, H7, H10, PV3, TM7).
 
 ``snoozehire console serve`` runs it for the lifetime of the console process (laptop
 and team server, ADR-0011). The apply tick is built into the spine; other modules plug
-in as :class:`ModuleRunner` objects (``runners``).
+in as :class:`ModuleRunner` objects: the engine's outreach ticks by default
+(:meth:`~snoozehire.app.outreach.EngineOutreach.runners`), plus any ``runners`` given.
 """
 
 from __future__ import annotations
@@ -65,7 +66,9 @@ class EngineRuntime:
             engine.services,
             database_url=dbos_database_url or sync_url(engine.db.url),
             limits=limits,
-            runners=runners,
+            # Outreach plugs in by default: first emails and follow-ups on the
+            # ``follow_ups`` schedule, replies on ``mail_monitor`` (O1-O7, BF23).
+            runners={**engine.outreach.runners(), **(runners or {})},
             tokens=engine.tokens,
             polling_interval_s=polling_interval_s,
             extra_config=dict(extra_config or {}),

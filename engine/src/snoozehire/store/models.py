@@ -66,6 +66,7 @@ __all__ = [
     "OpportunityRow",
     "OpportunitySourceRow",
     "OutreachMessageRow",
+    "OutreachReplySeenRow",
     "PauseRow",
     "PortalAccountRow",
     "ProfileRow",
@@ -408,6 +409,20 @@ class OutreachMessageRow(Base):
     bounced_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     replied_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     created_at: Mapped[datetime] = _now()
+    data: Mapped[dict[str, Any] | None] = _json(nullable=True)
+    """The whole outreach message (recipient, body, follow-up due, reply class...)."""
+
+
+class OutreachReplySeenRow(Base):
+    """An incoming reply the outreach reply processor already handled (O6, BF23)."""
+
+    __tablename__ = "outreach_replies_seen"
+    __table_args__ = (UniqueConstraint("member_id", "message_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    member_id: Mapped[str] = _member()
+    message_id: Mapped[str] = mapped_column(String(_KEY), nullable=False)
+    seen_at: Mapped[datetime] = _now()
 
 
 class SuppressionRow(Base):

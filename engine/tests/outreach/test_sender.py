@@ -86,7 +86,7 @@ async def test_first_email_is_sent_logged_and_charged(
     setup_contact: Setup,
     mail: FakeMailConnector,
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     opportunities: InMemoryOpportunityStore,
     audit: InMemoryAuditSink,
     clock: FakeClock,
@@ -178,7 +178,7 @@ async def test_concurrent_sends_to_one_contact_send_once(
 async def test_same_person_in_two_posts_gets_one_first_email(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     mail: FakeMailConnector,
 ) -> None:
     """O7: never email the same person twice per campaign, even from two posts."""
@@ -235,7 +235,7 @@ async def test_contact_of_another_opportunity_is_refused(
 async def test_another_members_contact_is_refused(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     mail: FakeMailConnector,
 ) -> None:
     """TM2: a contact stored for another member is invisible to this member."""
@@ -261,7 +261,7 @@ async def test_another_members_contact_is_refused(
 async def test_unverified_addresses_are_refused(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     mail: FakeMailConnector,
     status: VerificationStatus,
 ) -> None:
@@ -277,7 +277,7 @@ async def test_unverified_addresses_are_refused(
 async def test_member_approval_allows_a_catch_all_address(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     opp = await eligible_opportunity(opportunities)
     contact = verified_contact(opp.id, status=VerificationStatus.CATCH_ALL)
@@ -290,7 +290,7 @@ async def test_member_approval_allows_a_catch_all_address(
 async def test_failed_genuineness_is_refused(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     opp = await eligible_opportunity(opportunities)
     contact = await outreach_store.upsert_contact(verified_contact(opp.id, genuine=False))
@@ -302,7 +302,7 @@ async def test_failed_genuineness_is_refused(
 async def test_genuineness_can_be_switched_off(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     opp = await eligible_opportunity(opportunities)
     contact = await outreach_store.upsert_contact(verified_contact(opp.id, genuine=False))
@@ -317,7 +317,7 @@ async def test_genuineness_can_be_switched_off(
 async def test_suppressed_address_or_domain_is_refused(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     mail: FakeMailConnector,
     address: str,
 ) -> None:
@@ -409,7 +409,7 @@ async def test_autonomy_switch_off_stops_sending(
 async def test_daily_email_cap_is_enforced(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     mail: FakeMailConnector,
 ) -> None:
@@ -432,7 +432,7 @@ async def test_daily_email_cap_is_enforced(
 async def test_contacts_per_company_cap_is_enforced(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     mail: FakeMailConnector,
 ) -> None:
@@ -455,7 +455,7 @@ async def test_contacts_per_company_cap_is_enforced(
 async def test_dry_run_sends_nothing_and_keeps_a_draft(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     mail: FakeMailConnector,
     policy: InMemoryPolicy,
 ) -> None:
@@ -499,7 +499,7 @@ async def test_two_failures_release_the_key_and_need_review(
     setup_contact: Setup,
     clock: FakeClock,
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     opp, contact = await setup_contact()
     mail = FakeMailConnector(script=[SendStatus.FAILED, SendStatus.FAILED], clock=clock)
@@ -526,7 +526,7 @@ async def test_connector_errors_are_uncertain_and_never_retried_blindly(
     setup_contact: Setup,
     clock: FakeClock,
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     """ADR-0006: an exception is completed UNCERTAIN and never retried blindly."""
     opp, contact = await setup_contact()
@@ -555,7 +555,7 @@ async def test_lost_acknowledgement_is_uncertain_not_sent(
     setup_contact: Setup,
     clock: FakeClock,
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     opportunities: InMemoryOpportunityStore,
 ) -> None:
     """The server accepted the mail but the connection dropped before the reply. Nobody
@@ -592,7 +592,7 @@ async def test_uncertain_connector_result_is_never_retried_or_counted_as_sent(
     setup_contact: Setup,
     clock: FakeClock,
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     opp, contact = await setup_contact()
 
@@ -623,7 +623,7 @@ async def test_real_connector_uncertain_smtp_is_recorded_uncertain(
     clock: FakeClock,
     sleeper: RecordingSleeper,
     policy: InMemoryPolicy,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     opportunities: InMemoryOpportunityStore,
 ) -> None:
     """The reported chain with the real ImapSmtpConnector: SMTP loses the answer after
@@ -698,7 +698,7 @@ class _UncertainTransport:
 async def test_sends_are_spaced_45_to_90_seconds(
     make_sender: SenderFactory,
     opportunities: InMemoryOpportunityStore,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     sleeper: RecordingSleeper,
 ) -> None:
     sender = make_sender()
@@ -774,7 +774,7 @@ async def test_no_follow_up_after_a_reply_or_without_a_first_email(
     make_sender: SenderFactory,
     setup_contact: Setup,
     clock: FakeClock,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
 ) -> None:
     opp, contact = await setup_contact()
     sender = make_sender()

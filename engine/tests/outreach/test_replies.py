@@ -25,7 +25,7 @@ from snoozehire.outreach.replies import (
 )
 from snoozehire.outreach.sender import SendRequest
 from snoozehire.outreach.settings import OutreachSettings
-from snoozehire.outreach.store import InMemoryOutreachStore
+from snoozehire.outreach.store import OutreachStore
 from tests.contracts.fakes import InMemoryOpportunityStore, InMemoryPolicy
 from tests.outreach.conftest import (
     MEMBER,
@@ -150,7 +150,7 @@ async def sent_first_email(make_sender: SenderFactory, setup_contact: Setup) -> 
 
 
 def processor(
-    store: InMemoryOutreachStore,
+    store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -172,7 +172,7 @@ def processor(
 async def test_positive_reply_is_written_back_and_notified(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -208,7 +208,7 @@ async def test_positive_reply_is_written_back_and_notified(
 async def test_reply_cancels_the_follow_up(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -235,7 +235,7 @@ async def test_reply_cancels_the_follow_up(
 async def test_auto_reply_keeps_the_follow_up(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -266,7 +266,7 @@ async def test_auto_reply_keeps_the_follow_up(
 async def test_opt_out_is_suppressed_permanently(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -302,7 +302,7 @@ async def test_opt_out_is_suppressed_permanently(
 
 async def test_bounce_suppresses_and_pauses_above_the_threshold(
     make_sender: SenderFactory,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -373,7 +373,7 @@ async def test_bounce_suppresses_and_pauses_above_the_threshold(
 
 
 async def test_unmatched_mail_is_ignored(
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -385,7 +385,7 @@ async def test_unmatched_mail_is_ignored(
 async def test_inconclusive_reply_uses_the_tool_less_classifier(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,
@@ -406,7 +406,7 @@ async def test_inconclusive_reply_uses_the_tool_less_classifier(
 async def test_mail_filter_and_poll_use_the_connector_read_only(
     make_sender: SenderFactory,
     setup_contact: Setup,
-    outreach_store: InMemoryOutreachStore,
+    outreach_store: OutreachStore,
     policy: InMemoryPolicy,
     opportunities: InMemoryOpportunityStore,
     clock: FakeClock,

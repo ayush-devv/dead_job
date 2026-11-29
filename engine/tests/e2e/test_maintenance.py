@@ -19,7 +19,7 @@ from snoozehire.config import StaticConfigProvider
 from snoozehire.contracts.config import RunWindow, SnoozeHireConfig
 from snoozehire.contracts.driver import FakeDriver
 from snoozehire.outreach.models import Contact, ContactSource, MessageStatus, OutreachMessage
-from snoozehire.outreach.store import InMemoryOutreachStore
+from snoozehire.outreach.sql_store import SqlOutreachStore
 from snoozehire.server.keepawake import KeepAwake, KeepAwakeController
 from snoozehire.store.models import InboxEventRow
 from tests.core.conftest import MutableClock
@@ -205,10 +205,10 @@ async def test_build_engine_feeds_apply_outcomes_to_the_auto_pause(tmp_path: Pat
 
 
 async def test_the_outreach_store_behind_send_email_is_pruned(setup: Setup) -> None:
-    """PV3: the contacts and messages the running ``send_email`` tool keeps in memory
-    are pruned with the database rows; a contact mailed recently stays."""
+    """PV3: the contacts and messages behind the ``send_email`` tool are pruned with
+    the other third-party rows; a contact mailed recently stays."""
     store = setup.engine.send_email.outreach_store
-    assert isinstance(store, InMemoryOutreachStore)
+    assert isinstance(store, SqlOutreachStore)
     old = IN_WINDOW - timedelta(days=200)
     stale = Contact.create(
         member_id=MEMBER, email="riya@example.com", company="Globex Labs", source=ContactSource.POST
