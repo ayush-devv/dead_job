@@ -80,7 +80,7 @@ _INTERVIEW = _rx(
 )
 _ACTION = _rx(
     r"confirm your identity|verify your identity|problem with your|a task awaits|"
-    r"complete (your )?(application|questionnaire|profile)|action required|"
+    r"complete (your |the |this )?(application|questionnaire|profile|form)|action required|"
     r"incomplete application|finish your application|additional information (is )?(needed|required)"
 )
 _VIEWED = _rx(r"application was viewed|viewed your application|your application has been viewed")
