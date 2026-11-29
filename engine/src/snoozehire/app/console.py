@@ -73,6 +73,7 @@ from snoozehire.vault import open_secret_store
 
 from .engine import Engine, EngineSettings, build_engine
 from .runtime import EngineRuntime
+from .workers import WorkerDriver
 
 __all__ = [
     "ConsoleEngine",
@@ -353,7 +354,7 @@ class EngineHealthProbe:
         if mail is not None:
             results.append(await mail.health())
         driver = self._engine.driver
-        if isinstance(driver, ClaudeCodeDriver):
+        if isinstance(driver, ClaudeCodeDriver | WorkerDriver):
             results.append(await driver.check(member_id))
         return results
 

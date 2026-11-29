@@ -65,6 +65,7 @@ from snoozehire.render import ResumeParseChecker, ResumeRenderer
 from snoozehire.scoring import DeterministicAtsScorer
 from snoozehire.server.skills import playbook_for as skill_playbook_for
 from snoozehire.server.skills import skills_root as find_skills_root
+from snoozehire.server.workers import load_workers
 from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
 from snoozehire.spine.ats_loop import AtsLoopParts
 from snoozehire.spine.provenance import FileProvenanceStore
@@ -84,6 +85,7 @@ from snoozehire.tailoring import (
 from .answers import AnswerProviders
 from .outreach import EngineOutreach, MemberSendEmail
 from .sessions import BrowserSessionFactory, RunSessionProvider, SessionServices
+from .workers import WorkerBrowsers, WorkerDriver
 
 __all__ = ["Engine", "EngineSettings", "MailFactory", "build_engine", "playbook_for"]
 
@@ -123,6 +125,11 @@ class EngineSettings(BaseModel):
     runs_dir: Path | None = Field(
         default=None, description="Per-run Claude Code directories; None: <data_dir>/runs."
     )
+    workers_file: Path | None = Field(
+        default=None,
+        description="Team server: workers.json, how the engine reaches each member's own "
+        "worker (Chromium over CDP, run supervisor). None: browser and claude run here.",
+    )
     skills_root: Path | None = Field(
         default=None,
         description="Where tier-2 apply runs find the portal playbooks; None: the "
@@ -135,10 +142,11 @@ class EngineSettings(BaseModel):
     ) -> EngineSettings:
         """Settings for ``data_dir`` plus the variables the server compose file sets
         (``SNOOZEHIRE_MCP_HOST/PORT/ALLOWED_HOSTS``, ``SNOOZEHIRE_RUNS_DIR``,
-        ``SNOOZEHIRE_SKILLS_DIR``; ADR-0011)."""
+        ``SNOOZEHIRE_SKILLS_DIR``, ``SNOOZEHIRE_WORKERS_FILE``; ADR-0011)."""
         env = os.environ if environ is None else environ
         hosts = [h for h in env.get("SNOOZEHIRE_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
         runs = env.get("SNOOZEHIRE_RUNS_DIR")
+        workers = env.get("SNOOZEHIRE_WORKERS_FILE")
         return cls(
             data_dir=data_dir,
             mode=mode,
@@ -147,6 +155,7 @@ class EngineSettings(BaseModel):
             tool_allowed_hosts=[h.strip() for h in hosts] or None,
             runs_dir=Path(runs) if runs else None,
             skills_root=find_skills_root(env),
+            workers_file=Path(workers) if workers else None,
         )
 
     @property
@@ -327,6 +336,8 @@ def build_engine(
     answers = AnswerProviders(profiles=profiles, qa_banks=qa_banks, fact_banks=fact_banks)
     provenance = FileProvenanceStore(members_root)
     mail_for = mail or _default_mail(configs, secrets, policy, members_root, data_dir)
+    # Team server (TM9): each member's browser and claude runs live in their own worker.
+    workers = load_workers(settings.workers_file) if settings.workers_file else None
 
     sessions = BrowserSessionFactory(
         SessionServices(
@@ -337,6 +348,7 @@ def build_engine(
             mail=mail_for,
             secrets=secrets,
             clock=clock,
+            browser_for=WorkerBrowsers(settings.browser, workers) if workers is not None else None,
         ),
         data_dir=data_dir,
     )
@@ -363,14 +375,13 @@ def build_engine(
         if secrets is None:
             msg = "the Claude Code driver needs the vault (secrets) for the member's token"
             raise ValueError(msg)
-        driver = ClaudeCodeDriver(
-            ClaudeCodeSettings(
-                runs_root=settings.runs_dir or data_dir / "runs", skills_root=skills
-            ),
-            secrets,
-            tool_access=access,
-            runner=process_runner,
+        claude = ClaudeCodeSettings(
+            runs_root=settings.runs_dir or data_dir / "runs", skills_root=skills
         )
+        if workers is not None and process_runner is None:
+            driver = WorkerDriver(claude, secrets, workers, tool_access=access)
+        else:
+            driver = ClaudeCodeDriver(claude, secrets, tool_access=access, runner=process_runner)
 
     # Outreach (O1-O7): durable contacts, sent log and suppressions, so opt-outs and
     # bounces survive a restart and the policy layer checks the same rows (O6, S6, R1).

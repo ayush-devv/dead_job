@@ -4,7 +4,10 @@ TM9, BF2, BF4).
 * :class:`BrowserSessionFactory` is the spine's :class:`SessionFactory`: one
   :class:`BrowserRuntime` per member (never shared, TM9), one gated page per job, with
   the submit gate, domain pinning, the BF2 backstop, evidence and OTP handling wired to
-  the core policy service, the opportunity store and the member's mailbox.
+  the core policy service, the opportunity store and the member's mailbox. Each
+  member's runtime gets that member's browser settings (on the team server, the CDP
+  endpoint of their own worker), and one CDP endpoint is never attached for two
+  members: the second is refused (TM9).
 * :class:`RunSessionProvider` is the browser tools' :class:`SessionProvider`: a tool
   call reaches only the session of the run its job token belongs to.
 """
@@ -29,10 +32,11 @@ from snoozehire.browser.services import (
     StoreApplyEvents,
 )
 from snoozehire.browser.session import SessionDeps
-from snoozehire.browser.settings import BrowserSettings
+from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
 from snoozehire.contracts.connectors import MailConnector, SecretStore
+from snoozehire.contracts.errors import MemberScopeViolation
 from snoozehire.contracts.jobs import OpportunityStore, ParkInfo
 from snoozehire.contracts.policy import PolicyService
 from snoozehire.contracts.tools import JobTokenClaims, ParkJobInput, ToolContext
@@ -62,6 +66,9 @@ class SessionServices:
     ats_gate: AtsGate | None = None
     """Defaults to :class:`ProvenanceAtsGate` on ``store`` (C10)."""
     clock: Callable[[], datetime] = utc_now
+    browser_for: Callable[[MemberId], BrowserSettings] | None = None
+    """Each member's browser settings (their worker's CDP endpoint on the team server,
+    :class:`~snoozehire.app.workers.WorkerBrowsers`); None: ``settings`` for everyone."""
 
 
 class BrowserSessionFactory:
@@ -74,16 +81,35 @@ class BrowserSessionFactory:
         self._events = StoreApplyEvents(services.store)
         self._runtimes: dict[MemberId, BrowserRuntime] = {}
         self._meters: dict[MemberId, LinkedInMeter] = {}
+        self._cdp_owners: dict[str, MemberId] = {}
         self._lock = asyncio.Lock()
+
+    def browser_settings(self, member_id: MemberId) -> BrowserSettings:
+        """The browser settings of one member's runtime (raises when the member has no
+        browser on this engine, e.g. no worker on the team server)."""
+        resolve = self._s.browser_for
+        return resolve(member_id) if resolve is not None else self._s.settings
+
+    def claim_cdp(self, member_id: MemberId, settings: BrowserSettings) -> None:
+        """TM9: a CDP endpoint serves one member only. The first member to attach owns
+        it for this engine's lifetime; any other member is refused, so member B can
+        never act inside member A's signed-in browser."""
+        if settings.mode is not BrowserMode.CDP or not settings.cdp_url:
+            return
+        key = settings.cdp_url.strip().rstrip("/").lower()
+        owner = self._cdp_owners.setdefault(key, member_id)
+        if owner != member_id:
+            msg = "this browser endpoint belongs to another member's worker (TM9)"
+            raise MemberScopeViolation(msg)
 
     async def runtime(self, member_id: MemberId) -> BrowserRuntime:
         """The member's running browser (started on first use)."""
         async with self._lock:
             runtime = self._runtimes.get(member_id)
             if runtime is None:
-                runtime = BrowserRuntime(
-                    self._s.settings, member_id=member_id, data_dir=self._data_dir
-                )
+                settings = self.browser_settings(member_id)
+                self.claim_cdp(member_id, settings)
+                runtime = BrowserRuntime(settings, member_id=member_id, data_dir=self._data_dir)
                 await runtime.start()
                 self._runtimes[member_id] = runtime
             return runtime
@@ -109,7 +135,7 @@ class BrowserSessionFactory:
                 self._s.evidence_root, job.member_id, job.opportunity_id, clock=self._s.clock
             ),
             ats_gate=self._gate,
-            settings=self._s.settings,
+            settings=self.browser_settings(job.member_id),
             events=self._events,
             mail=self._s.mail(job.member_id),
             secrets=self._s.secrets,
