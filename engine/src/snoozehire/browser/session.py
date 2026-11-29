@@ -1287,7 +1287,12 @@ class GatedSession:
                 )
             except SnoozeHireError as exc:
                 return self._submit_refused(policy_refusal_code(exc), exc.message, evidence)
-            facts = await self._facts(handle)
+            try:
+                facts = await self._facts(handle)
+            except BaseException:
+                # Nothing was pressed yet: release the key and refund the caps (R1).
+                await self._settle_grant(auth, SideEffectOutcome.NOT_PERFORMED)
+                raise
             return await self._press_submit(handle, request.target, facts, auth, evidence)
 
     def _submit_pin_refusal(self, urls: list[str]) -> str | None:
@@ -1328,16 +1333,26 @@ class GatedSession:
         self._gate_open = True
         conf: Confirmation | None = None
         detail = ""
+        settled = False
         try:
             try:
-                await handle.click(timeout=self._settings.action_timeout_ms)
-            except PlaywrightError as exc:
-                detail = f"click raised after authorisation: {exc.message[:120]}"
-            conf, detail = await self._await_confirmation(detail)
-        finally:
-            self._gate_open = False
+                try:
+                    await handle.click(timeout=self._settings.action_timeout_ms)
+                except PlaywrightError as exc:
+                    detail = f"click raised after authorisation: {exc.message[:120]}"
+                conf, detail = await self._await_confirmation(detail)
+            finally:
+                self._gate_open = False
+            if conf is not None:
+                await policy.complete(auth, SideEffectOutcome.DONE)
+                settled = True
+        except BaseException:
+            if not settled:
+                # Any other error or a cancellation after the click may have been pressed:
+                # never leave the key "reserved" with nobody to finish it (BF2, R1, H3).
+                await self._unknown_after_error(auth)
+            raise
         if conf is not None:
-            await policy.complete(auth, SideEffectOutcome.DONE)
             self._status = ApplyStatus.SUBMITTED
             self._trace("submit_application", target=target, facts=facts, detail=conf.summary)
             for kind in (EvidenceKind.CONFIRMATION, EvidenceKind.SCREENSHOT):
@@ -1369,6 +1384,30 @@ class GatedSession:
             ),
             evidence=evidence,
         )
+
+    async def _settle_grant(self, auth: Authorization, outcome: SideEffectOutcome) -> bool:
+        """Complete ``auth`` even while this task is being cancelled; False on failure."""
+        try:
+            await asyncio.shield(self._deps.policy.complete(auth, outcome))
+        except Exception:
+            _log.exception("could not complete the submit grant as %s", outcome.value)
+            return False
+        return True
+
+    async def _unknown_after_error(self, auth: Authorization) -> None:
+        """BF2: Submit may have been pressed and the outcome is unknown. Record it as
+        ``uncertain`` (the key stays used) and mark the job ``unknown`` for a re-check."""
+        self._status = ApplyStatus.UNKNOWN
+        await self._settle_grant(auth, SideEffectOutcome.UNCERTAIN)
+        events = self._deps.events
+        if events is None:
+            return
+        try:
+            await asyncio.shield(
+                events.unknown(self._job, detail="the engine failed while pressing Submit")
+            )
+        except Exception:
+            _log.exception("could not record the unknown submit")
 
     async def _await_confirmation(self, detail: str) -> tuple[Confirmation | None, str]:
         loop = asyncio.get_running_loop()

@@ -126,21 +126,42 @@ class SpineRuntime(Protocol):
         ...
 
 
+_DUE_PAGE = 200
+"""Rows read per query while looking for due jobs."""
+
+
 async def due_opportunities(
     services: JobServices, member_id: MemberId, limit: int
 ) -> list[Opportunity]:
     """The member's jobs ready for the job workflow, oldest first: eligible or
-    prepared, and not parked."""
+    prepared, not parked, and not waiting out a BF9 backoff.
+
+    The store returns them oldest first, page by page, so jobs that are backing off are
+    skipped without hiding the ones behind them."""
     if limit <= 0:
         return []
-    rows = await services.store.list_for_member(
-        member_id,
-        states=[LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED],
-        parked=False,
-        limit=max(limit * 4, limit),
-    )
-    rows.sort(key=lambda o: o.created_at)
-    return rows[:limit]
+    ledger = services.attempt_ledger()
+    now = services.clock()
+    due: list[Opportunity] = []
+    offset = 0
+    while len(due) < limit:
+        rows = await services.store.list_for_member(
+            member_id,
+            states=[LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED],
+            parked=False,
+            limit=_DUE_PAGE,
+            offset=offset,
+            oldest_first=True,
+        )
+        for opp in rows:
+            if (await ledger.get(member_id, opp.id)).due(now):
+                due.append(opp)
+                if len(due) == limit:
+                    break
+        if len(rows) < _DUE_PAGE:
+            break
+        offset += _DUE_PAGE
+    return due
 
 
 def run_id_for(member_id: MemberId, module: ScheduledModule, scheduled_at: datetime) -> str:

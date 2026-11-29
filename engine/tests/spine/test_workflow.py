@@ -29,7 +29,13 @@ from snoozehire.contracts.jobs import (
     SourceKind,
     SourceRef,
 )
-from snoozehire.contracts.policy import BudgetKind, IdempotencyKey, ModuleName, PauseReason
+from snoozehire.contracts.policy import (
+    BudgetKind,
+    IdempotencyKey,
+    ModuleName,
+    PauseReason,
+    SideEffectOutcome,
+)
 from snoozehire.contracts.resume import FactBank, JdExtraction, LoopStopReason, Profile
 from snoozehire.driver import TOKEN_INVALID
 from snoozehire.spine.apply import parked_outcome
@@ -206,13 +212,35 @@ async def test_daily_cap_defers_before_tailoring(
     assert h.driver.calls == []
 
 
-async def test_used_idempotency_key_skips(h: Harness, sample_posting: JobPosting) -> None:
+async def test_reserved_key_without_an_outcome_parks_for_a_recheck(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    # R1/BF2/H3: a key that is "reserved" while the job is not post-submit was left by
+    # a run that died between authorize() and complete(). Never skipped silently and
+    # never retried blindly: the job goes to Needs attention for a portal re-check.
     opp = await h.eligible(sample_posting)
     h.policy.keys[IdempotencyKey.for_submit("asha", opp.id).value] = None
     report = await JobWorkflow(h.services()).run("asha", opp.id)
-    assert report.status is JobRunStatus.SKIPPED
-    assert "idempotency" in report.detail
+    assert report.status is JobRunStatus.PARKED
+    assert report.park_reason is ParkReason.UNCONFIRMED_SUBMIT
+    assert "reserved" in report.detail
     assert h.driver.calls == []
+    assert h.executor.jobs == []
+    stored = await h.state(opp.id)
+    assert stored.parked is not None
+    assert stored.parked.reason is ParkReason.UNCONFIRMED_SUBMIT
+
+
+async def test_done_key_with_a_lost_lifecycle_move_is_recorded_as_submitted(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    opp = await h.eligible(sample_posting)
+    await h.store.transition("asha", opp.id, LifecycleState.PREPARED, reason="t", actor="test")
+    h.policy.keys[IdempotencyKey.for_submit("asha", opp.id).value] = SideEffectOutcome.DONE
+    report = await JobWorkflow(h.services()).run("asha", opp.id)
+    assert report.status is JobRunStatus.SKIPPED
+    assert "idempotency key is used" in report.detail
+    assert (await h.state(opp.id)).state is LifecycleState.SUBMITTED
     assert h.executor.jobs == []
 
 
@@ -582,9 +610,13 @@ async def test_resolved_park_resumes_without_redoing_finished_steps(
     assert h.executor.jobs[0].resume == h.executor.jobs[1].resume
 
 
-async def test_crash_during_apply_replays_without_new_model_calls(
+async def test_crash_during_apply_parks_for_a_recheck_instead_of_refilling(
     h: Harness, sample_posting: JobPosting
 ) -> None:
+    # A crash after the browser opened (here: a hidden "Next" may have submitted before
+    # the BF2 backstop recorded it, so no key is used). The durable replay re-runs only
+    # the apply step; it finds the apply marker and parks for a re-check instead of
+    # filling the form again (BF2: re-check, never retry blindly; R1).
     opp = await h.eligible(sample_posting)
     h.script_good_run()
 
@@ -601,10 +633,23 @@ async def test_crash_during_apply_replays_without_new_model_calls(
     replay = MemoryStepRunner(runner.checkpoints)
     report = await JobWorkflow(h.services()).run("asha", opp.id, steps=replay)
 
-    assert report.status is JobRunStatus.SUBMITTED
-    assert len(h.driver.calls) == calls
+    assert report.status is JobRunStatus.PARKED
+    assert report.park_reason is ParkReason.UNCONFIRMED_SUBMIT
+    assert len(h.executor.jobs) == 1  # never filled again
+    assert len(h.driver.calls) == calls  # no new model calls (H3)
     assert "ats_round_1" in replay.replayed
-    assert replay.executed == ["apply", "record"]
+    assert replay.executed == ["apply", "park"]
+    stored = await h.state(opp.id)
+    assert stored.state is LifecycleState.UNKNOWN
+    assert stored.parked is not None
+    assert (await h.services().attempt_ledger().get("asha", opp.id)).apply_started_at is None
+
+    # The member checked the portal: nothing went out. The job is applied again.
+    await h.store.transition("asha", opp.id, LifecycleState.PREPARED, reason="m", actor="test")
+    await h.store.unpark("asha", opp.id, resolution="not submitted")
+    again = await JobWorkflow(h.services()).run("asha", opp.id)
+    assert again.status is JobRunStatus.SUBMITTED
+    assert len(h.driver.calls) == calls
 
 
 async def test_replayed_apply_rechecks_state_and_never_resubmits(

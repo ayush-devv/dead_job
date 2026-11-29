@@ -13,6 +13,15 @@ from snoozehire.console.app import create_app
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts.connectors import Notification, NotificationKind
 from snoozehire.contracts.jobs import LifecycleState, ParkInfo, ParkReason
+from snoozehire.contracts.policy import (
+    BudgetCharge,
+    BudgetKind,
+    IdempotencyKey,
+    ModuleName,
+    SideEffectKind,
+    SideEffectOutcome,
+    SideEffectRequest,
+)
 from tests.console.conftest import (
     ASHA,
     BO,
@@ -165,6 +174,99 @@ def test_confirm_submitted_only_for_unknown(laptop: TestClient, env: Env) -> Non
     assert stored.state is _S.PREPARED
 
 
+def _gate_grant(env: Env, opportunity_id: str) -> IdempotencyKey:
+    """A submit grant a crashed run left "reserved" (authorised, never completed)."""
+    key = IdempotencyKey.for_submit("asha", opportunity_id)
+    asyncio.run(
+        env.policy.authorize(
+            SideEffectRequest(
+                kind=SideEffectKind.SUBMIT_APPLICATION,
+                member_id="asha",
+                module=ModuleName.APPLY,
+                opportunity_id=opportunity_id,
+                idempotency_key=key,
+                charges=[BudgetCharge(kind=BudgetKind.APPLICATIONS_PER_DAY)],
+                reason="gated submit",
+            )
+        )
+    )
+    return key
+
+
+def _unconfirmed() -> ParkInfo:
+    return ParkInfo(reason=ParkReason.UNCONFIRMED_SUBMIT, detail="engine stopped mid-submit")
+
+
+def test_confirm_submitted_finishes_the_reserved_submit_key(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.UNKNOWN, parked=_unconfirmed())
+    key = _gate_grant(env, opp.id)
+    token = csrf_of(laptop, "/attention")
+    laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "confirm_submitted", "csrf_token": token}
+    )
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None
+    assert stored.state is _S.SUBMITTED
+    assert stored.parked is None
+    assert asyncio.run(env.policy.key_status("asha", key)) == "done"  # R1: used for good
+
+
+def test_confirm_submitted_consumes_an_unused_key(laptop: TestClient, env: Env) -> None:
+    # A crash before the BF2 backstop recorded a hidden submit leaves no key at all.
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.UNKNOWN)
+    token = csrf_of(laptop, "/attention")
+    laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "confirm_submitted", "csrf_token": token}
+    )
+    key = IdempotencyKey.for_submit("asha", opp.id)
+    assert asyncio.run(env.policy.key_status("asha", key)) == "done"
+    assert [r.opportunity_id for r in env.policy.performed] == [opp.id]
+
+
+def test_not_submitted_releases_the_key_and_prepares_again(laptop: TestClient, env: Env) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.UNKNOWN, parked=_unconfirmed())
+    key = _gate_grant(env, opp.id)
+    daily = ("asha", BudgetKind.APPLICATIONS_PER_DAY, None)
+    assert env.policy.used[daily] == 1
+    token = csrf_of(laptop, "/attention")
+    response = laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "not_submitted", "csrf_token": token}
+    )
+    assert response.status_code == 303
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None
+    assert stored.state is _S.PREPARED  # the next run applies again
+    assert stored.parked is None
+    assert asyncio.run(env.policy.key_status("asha", key)) is None
+    assert env.policy.used[daily] == 0  # the daily cap is refunded
+
+
+def test_not_submitted_is_refused_when_the_engine_saw_a_confirmation(
+    laptop: TestClient, env: Env
+) -> None:
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", state=_S.UNKNOWN)
+    key = _gate_grant(env, opp.id)
+    grant = asyncio.run(env.policy.authorization_for_key("asha", key))
+    assert grant is not None
+    asyncio.run(env.policy.complete(grant, SideEffectOutcome.DONE))
+    token = csrf_of(laptop, "/attention")
+    laptop.post(
+        f"/attention/{opp.id}/resolve", data={"action": "not_submitted", "csrf_token": token}
+    )
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None
+    assert stored.state is _S.UNKNOWN
+    assert asyncio.run(env.policy.key_status("asha", key)) == "done"
+    assert "cannot be released" in laptop.get("/attention").text
+
+
+def test_unknown_items_offer_both_answers(laptop: TestClient, env: Env) -> None:
+    seed(env.store, "asha", "Unknown Role", "Beta Testbed", state=_S.UNKNOWN)
+    page = laptop.get("/attention").text
+    assert 'value="confirm_submitted"' in page
+    assert 'value="not_submitted"' in page
+
+
 def test_htmx_resolve_returns_fragment(laptop: TestClient, env: Env) -> None:
     opp = seed(env.store, "asha", "SDE", "Acme Testbed", parked=_parked())
     token = csrf_of(laptop, "/attention")
@@ -191,7 +293,7 @@ def test_member_cannot_resolve_another_members_job(server_app: FastAPI, env: Env
     theirs = seed(env.store, "bo", "Bo Role", "Hidden Testbed", parked=_parked())
     asha = server_client(server_app, ASHA.tailscale_login)
     token = csrf_of(asha, "/attention")
-    for action in ("resume", "skip", "confirm_submitted"):
+    for action in ("resume", "skip", "confirm_submitted", "not_submitted"):
         response = asha.post(
             f"/attention/{theirs.id}/resolve", data={"action": action, "csrf_token": token}
         )

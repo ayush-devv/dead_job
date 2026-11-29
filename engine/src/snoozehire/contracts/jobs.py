@@ -688,8 +688,10 @@ class OpportunityStore(Protocol):
         parked: bool | None = None,
         limit: int = 100,
         offset: int = 0,
+        oldest_first: bool = False,
     ) -> list[Opportunity]:
-        """List the member's opportunities, newest first, optionally filtered."""
+        """List the member's opportunities, newest first (``oldest_first``: by creation
+        time ascending, for fair due-job selection), optionally filtered."""
         ...
 
     async def transition(

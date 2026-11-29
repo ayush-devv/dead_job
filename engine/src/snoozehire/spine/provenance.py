@@ -20,12 +20,14 @@ from pathlib import Path
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.resume import Provenance
 
-__all__ = ["FileProvenanceStore"]
+__all__ = ["FileProvenanceStore", "safe_path_part"]
 
 _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]*$")
 
 
-def _safe(part: str) -> str:
+def safe_path_part(part: str) -> str:
+    """``part`` as one file-name component; raises ``ValueError`` for anything that could
+    leave its directory."""
     if not _SAFE.fullmatch(part) or part in {".", ".."}:
         msg = f"unsafe path component {part!r}"
         raise ValueError(msg)
@@ -51,10 +53,10 @@ class FileProvenanceStore:
         self._root = data_root
 
     def _member_dir(self, member_id: MemberId) -> Path:
-        return self._root / _safe(member_id)
+        return self._root / safe_path_part(member_id)
 
     def _record_path(self, member_id: MemberId, opportunity_id: OpportunityId) -> Path:
-        return self._member_dir(member_id) / "provenance" / f"{_safe(opportunity_id)}.json"
+        return self._member_dir(member_id) / "provenance" / f"{safe_path_part(opportunity_id)}.json"
 
     async def save(self, provenance: Provenance, jd_text: str) -> Provenance:
         """Store the record and the JD snapshot; returns the record with ``jd_path``."""

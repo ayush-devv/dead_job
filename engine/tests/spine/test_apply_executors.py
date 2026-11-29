@@ -14,24 +14,36 @@ from snoozehire.contracts.adapters import (
     ApplyStatus,
     FillReport,
 )
+from snoozehire.contracts.config import ModelBudgetConfig
 from snoozehire.contracts.driver import (
     BrainDriver,
+    ModelTier,
     StepKind,
     StepResult,
     StepSpec,
     StepStatus,
     Usage,
 )
-from snoozehire.contracts.errors import AccountHealthWarning, AdapterError, Blocked, FailureKind
+from snoozehire.contracts.errors import (
+    AccountHealthWarning,
+    AdapterError,
+    Blocked,
+    FailureKind,
+    Parked,
+)
 from snoozehire.contracts.jobs import JobPosting, ParkReason, PortalKind
 from snoozehire.contracts.policy import IdempotencyKey, ModuleName, PauseReason
 from snoozehire.contracts.resume import OutputFormat, ResumeArtifact, ScreeningQuestion
 from snoozehire.contracts.tools import (
+    ActInput,
     ActOutput,
+    ObserveInput,
+    ObserveOutput,
     SubmitApplicationOutput,
     SubmitStatus,
     ToolName,
 )
+from snoozehire.driver.metered import MeteredDriver
 from snoozehire.mcp import ActiveRuns, HandlerRegistry, JobTokenService, register_spine_tools
 from snoozehire.mcp.access import EngineToolAccess
 from snoozehire.spine.apply import (
@@ -238,6 +250,196 @@ async def test_tier2_session_open_can_park(job: ApplyJob) -> None:
     assert outcome.status is ApplyStatus.PARKED
     assert outcome.park is not None
     assert outcome.park.reason is ParkReason.CAPTCHA
+
+
+class RaisingSession(FakeSession):
+    """A fake gated session that raises the park the real one raises inside a tool."""
+
+    def __init__(
+        self,
+        job: ApplyJob,
+        *,
+        observe: Parked | None = None,
+        act: Parked | None = None,
+    ) -> None:
+        super().__init__(job.member_id, job.opportunity_id)
+        self._observe_raises = observe
+        self._act_raises = act
+
+    async def observe(self, request: ObserveInput) -> ObserveOutput:
+        if self._observe_raises is not None:
+            self.actions.append("observe:parked")
+            raise self._observe_raises
+        return await super().observe(request)
+
+    async def act(self, request: ActInput) -> ActOutput:
+        if self._act_raises is not None:
+            self.actions.append("act:parked")
+            raise self._act_raises
+        return await super().act(request)
+
+
+class TieredDriver:
+    """One scripted tool-calling run per model tier (BF6 escalation tests)."""
+
+    def __init__(self, drivers: dict[ModelTier, ToolCallingDriver]) -> None:
+        self.drivers = drivers
+        self.tiers: list[ModelTier] = []
+
+    @property
+    def name(self) -> str:
+        return "tiered-fake"
+
+    async def run(self, spec: StepSpec) -> StepResult:
+        self.tiers.append(spec.model_tier)
+        return await self.drivers[spec.model_tier].run(spec)
+
+
+OBSERVE = ToolCall(ToolName.OBSERVE)
+STUCK = Parked(ParkReason.STUCK, "click on e3 changed nothing")
+
+
+async def test_tier2_engine_captcha_inside_a_tool_keeps_its_reason(job: ApplyJob) -> None:
+    # The gated session parks for the CAPTCHA inside observe; the tool server turns that
+    # into a tool error for the model (ToolCallingDriver swallows it the same way), and
+    # the model then ends without a park_job. The engine's CAPTCHA must still win.
+    captcha = Blocked(ParkReason.CAPTCHA, "hCaptcha on the form", action="solve the CAPTCHA")
+    sessions = FakeSessions(lambda j: RaisingSession(j, observe=captcha))
+    t2 = Tier2(sessions)
+    driver = t2.driver(GET_JOB, OBSERVE)
+
+    outcome = await t2.executor.apply(job, driver=driver)
+
+    assert isinstance(driver.replies[1], str)
+    assert driver.replies[1].startswith("error")
+    assert outcome.status is ApplyStatus.PARKED
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.CAPTCHA
+    assert outcome.park.action == "solve the CAPTCHA"
+    assert outcome.park.step == "apply"
+    assert len(sessions.opened) == 1  # BF5: never retried around a CAPTCHA
+
+
+async def test_tier2_engine_park_outranks_the_models_park_job(job: ApplyJob) -> None:
+    bot_wall = Blocked(ParkReason.BOT_WALL, "403 challenge")
+    sessions = FakeSessions(lambda j: RaisingSession(j, observe=bot_wall))
+    t2 = Tier2(sessions)
+    park = ToolCall(ToolName.PARK_JOB, {"reason": "low_confidence", "detail": "unsure"})
+    outcome = await t2.executor.apply(job, driver=t2.driver(OBSERVE, park))
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.BOT_WALL
+
+
+async def test_tier2_stuck_loop_escalates_once_to_the_strong_model(job: ApplyJob) -> None:
+    opened: list[int] = []
+
+    def make(j: ApplyJob) -> FakeSession:
+        opened.append(1)
+        # The first session catches the loop; the fresh one for the escalation does not.
+        return (
+            RaisingSession(j, act=STUCK)
+            if len(opened) == 1
+            else FakeSession(j.member_id, j.opportunity_id)
+        )
+
+    sessions = FakeSessions(make)
+    t2 = Tier2(sessions)
+    driver = TieredDriver(
+        {
+            ModelTier.STANDARD: t2.driver(GET_JOB, CLICK),
+            ModelTier.STRONG: t2.driver(GET_JOB, CLICK, SUBMIT),
+        }
+    )
+
+    outcome = await t2.executor.apply(job, driver=driver)
+
+    assert driver.tiers == [ModelTier.STANDARD, ModelTier.STRONG]
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert "escalated once to the strong model (BF6)" in outcome.reason
+    assert [s.actions for s in sessions.opened] == [
+        ["act:parked"],
+        ["act:click:e3", "submit:e42"],
+    ]
+    assert all(s.closed for s in sessions.opened)
+    assert t2.tokens.active_count == 0
+
+
+async def test_tier2_still_stuck_after_the_escalation_parks(job: ApplyJob) -> None:
+    sessions = FakeSessions(lambda j: RaisingSession(j, act=STUCK))
+    t2 = Tier2(sessions)
+    driver = TieredDriver(
+        {ModelTier.STANDARD: t2.driver(CLICK), ModelTier.STRONG: t2.driver(CLICK)}
+    )
+
+    outcome = await t2.executor.apply(job, driver=driver)
+
+    assert driver.tiers == [ModelTier.STANDARD, ModelTier.STRONG]  # once, never twice
+    assert outcome.status is ApplyStatus.PARKED
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.STUCK
+    assert "still stuck after one escalation" in outcome.park.detail
+
+
+async def test_tier2_strong_tier_is_not_escalated_again(job: ApplyJob) -> None:
+    sessions = FakeSessions(lambda j: RaisingSession(j, act=STUCK))
+    t2 = Tier2(sessions)
+    executor = AgentApplyExecutor(t2.access, sessions, model_tier=ModelTier.STRONG)
+    driver = TieredDriver({ModelTier.STRONG: t2.driver(CLICK)})
+    outcome = await executor.apply(job, driver=driver)
+    assert driver.tiers == [ModelTier.STRONG]
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.STUCK
+
+
+async def test_tier2_turn_budget_used_up_parks_without_a_second_run(job: ApplyJob) -> None:
+    # T7: the escalation shares the job's budget. A run that used all 40 turns of an
+    # unknown portal leaves nothing for the strong model, so the job parks as stuck.
+    policy = InMemoryPolicy()
+    sessions = FakeSessions()
+    t2 = Tier2(sessions)
+    used_up = StepResult.failed(StepStatus.MAX_TURNS, "max turns", usage=Usage(turns=40))
+    inner = TieredDriver(
+        {
+            ModelTier.STANDARD: t2.driver(CLICK, result=used_up),
+            ModelTier.STRONG: t2.driver(SUBMIT),
+        }
+    )
+    metered = MeteredDriver(
+        inner,
+        policy,
+        member_id=job.member_id,
+        opportunity_id=job.opportunity_id,
+        budgets=ModelBudgetConfig(),
+        known_portal=False,
+    )
+
+    outcome = await t2.executor.apply(job, driver=metered)
+
+    assert inner.tiers == [ModelTier.STANDARD]
+    assert len(sessions.opened) == 1
+    assert outcome.status is ApplyStatus.PARKED
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.STUCK
+    assert "no T7 budget was left" in outcome.park.detail
+
+
+async def test_tier2_escalation_refused_by_the_budget_keeps_the_stuck_park(
+    job: ApplyJob,
+) -> None:
+    sessions = FakeSessions()
+    t2 = Tier2(sessions)
+    # What MeteredDriver returns when it refuses a step before it reaches the model.
+    refused = StepResult.failed(StepStatus.BUDGET_EXCEEDED, "T7 budget exhausted", usage=Usage())
+    driver = TieredDriver(
+        {
+            ModelTier.STANDARD: t2.driver(result=StepResult.failed(StepStatus.TIMEOUT, "slow")),
+            ModelTier.STRONG: t2.driver(result=refused),
+        }
+    )
+    outcome = await t2.executor.apply(job, driver=driver)
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.STUCK
+    assert "no T7 budget was left" in outcome.park.detail
 
 
 def test_get_job_output_and_hosts(job: ApplyJob) -> None:

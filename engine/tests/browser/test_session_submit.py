@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -75,6 +76,68 @@ async def test_second_session_same_job_is_a_duplicate(harness: Harness) -> None:
     assert out.status is SubmitStatus.REFUSED
     assert out.refusal == PolicyRefusal.DUPLICATE.value
     assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_engine_error_after_the_click_records_uncertain_not_reserved(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R1/BF2/H3: an error that is not a Playwright error (or a cancellation) between
+    # authorize() and complete() must never leave the key "reserved" with nobody to
+    # finish it: it becomes "uncertain" and the job "unknown", for a re-check.
+    session = await _open_filled(harness)
+
+    async def broken(detail: str) -> Any:
+        raise RuntimeError("engine failed while waiting for the confirmation")
+
+    monkeypatch.setattr(session, "_await_confirmation", broken)
+    with pytest.raises(RuntimeError):
+        await session.submit_application(SUBMIT)
+
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.UNCERTAIN
+    assert await harness.policy.key_status(MEMBER, key) == "uncertain"
+    assert session.submit_status is ApplyStatus.UNKNOWN
+    assert [c for c, _ in harness.events.calls].count("unknown") == 1
+    assert len(harness.site.state.posts("/submit")) == 1  # it was pressed: re-check, never retry
+    again = await session.submit_application(SUBMIT)
+    assert again.refusal == GateRefusalCode.ALREADY_SUBMITTED.value
+
+
+async def test_cancellation_after_the_click_records_uncertain(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = await _open_filled(harness)
+
+    async def cancelled(detail: str) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(session, "_await_confirmation", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await session.submit_application(SUBMIT)
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.UNCERTAIN
+
+
+async def test_engine_error_before_the_click_releases_the_key(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = await _open_filled(harness)
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    original = session._facts  # pyright: ignore[reportPrivateUsage]
+
+    async def facts_until_authorised(handle: Any) -> Any:
+        if key in harness.policy.keys:
+            raise RuntimeError("engine failed before pressing Submit")
+        return await original(handle)
+
+    monkeypatch.setattr(session, "_facts", facts_until_authorised)
+    with pytest.raises(RuntimeError):
+        await session.submit_application(SUBMIT)
+
+    assert key not in harness.policy.keys  # released: nothing was pressed
+    assert harness.policy.completed[-1][1] is SideEffectOutcome.NOT_PERFORMED
+    assert harness.policy.used.get((MEMBER, BudgetKind.APPLICATIONS_PER_DAY, None), 0) == 0
+    assert harness.site.state.posts("/submit") == []
 
 
 async def test_kill_switch_stops_submit(harness: Harness) -> None:

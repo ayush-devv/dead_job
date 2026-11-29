@@ -9,18 +9,24 @@ truth (ADR-0001 design rule 1).
 ``plan``
     Kill switch and pause (H7), run window (H10), opportunity state: skip when
     already submitted (R1) or parked (waits for the member), park an unconfirmed
-    submit for a re-check (BF2), dry-check the submit against the policy layer (daily
-    cap S1, autonomy H6) before any model token is spent.
+    submit for a re-check (BF2), reconcile a submit key a crashed run left behind (R1,
+    H3), dry-check the submit against the policy layer (daily cap S1, autonomy H6)
+    before any model token is spent.
 ``load_inputs`` / ``jd_extract`` / ``ats_round_N`` / ``ats_render`` / ``mark_prepared``
     Only when the opportunity is not yet prepared: fact bank and profile, JD
     extraction, the ATS loop (C5-C7), provenance saved (C10), ``-> prepared``.
     A resumed job that is already prepared skips all of this (H9).
 ``apply``
-    Re-checks state, builds the :class:`ApplyJob` (pinned hosts, idempotency key,
-    the chosen resume) and runs the apply executor (tier 1 or tier 2).
+    Re-checks state and the submit key, then writes the apply marker durably and runs
+    the apply executor (tier 1 or tier 2) with the :class:`ApplyJob` (pinned hosts,
+    idempotency key, the chosen resume). A marker left by an earlier attempt means that
+    attempt was interrupted after the browser opened: the job is parked for a portal
+    re-check instead of being filled again (BF2, R1; see :mod:`.attempts`).
 ``record``
     Moves the lifecycle from the engine-observed outcome: ``submitted``,
-    ``submitted_unplanned``, ``unknown`` (+ park for a re-check), parked, closed.
+    ``submitted_unplanned``, ``unknown`` (+ park for a re-check), parked, closed; then
+    clears the marker. A retriable failure backs off and, after a few in a row, parks
+    (BF9).
 
 Every model step goes through a :class:`MeteredDriver` (T7) whose guard re-checks the
 kill switch and pause before each step. The submit itself is authorised by the policy
@@ -79,6 +85,7 @@ from snoozehire.driver.metered import MeteredDriver
 
 from .apply import allowed_hosts
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
+from .attempts import AttemptRecord, RetryPolicy
 from .services import JobServices
 from .steps import InlineStepRunner, JsonDict, RetryLater, SkipJob, StepRunner, run_guarded
 from .windows import window_open
@@ -87,6 +94,10 @@ __all__ = ["JobRunReport", "JobRunStatus", "JobWorkflow"]
 
 _log = logging.getLogger(__name__)
 _ACTOR = "engine"
+_KEY_DONE = "done"
+_RECHECK_ACTION = (
+    "check the portal or your email: confirm it went out, or tell the engine it did not"
+)
 
 
 class JobRunStatus(StrEnum):
@@ -165,8 +176,9 @@ def _stop(status: JobRunStatus, detail: str) -> JsonDict:
 class JobWorkflow:
     """Runs one opportunity from eligible to submitted (or parked) (E2)."""
 
-    def __init__(self, services: JobServices) -> None:
+    def __init__(self, services: JobServices, *, retry: RetryPolicy | None = None) -> None:
         self._s = services
+        self._retry_policy = retry or RetryPolicy()
 
     # ------------------------------------------------------------------ entry point
 
@@ -224,9 +236,8 @@ class JobWorkflow:
         except SkipJob as exc:
             return self._report(member_id, opportunity_id, JobRunStatus.SKIPPED, exc.message)
         except RetryLater as exc:
-            return self._report(
-                member_id, opportunity_id, JobRunStatus.FAILED, exc.message, metered
-            )
+            report = await self._retry(runner, member_id, opportunity_id, exc.message)
+            return report.model_copy(update={"usage": metered.used if metered else Usage()})
 
     # ------------------------------------------------------------------ guards
 
@@ -289,6 +300,9 @@ class JobWorkflow:
             return _dump(_Plan(action=_Action.PARK, park=park))
         if opp.state not in {LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED}:
             return _stop(JobRunStatus.SKIPPED, f"not eligible ({opp.state.value})")
+        verdict = await self._reconcile_key(member_id, opp)
+        if verdict is not None:
+            return _dump(verdict)
         route = opp.posting.apply_route
         if route.kind is ApplyRouteKind.EMAIL:
             return _stop(JobRunStatus.SKIPPED, "applies by email: handled by outreach")
@@ -312,9 +326,11 @@ class JobWorkflow:
             if refusal in {PolicyRefusal.KILL_SWITCH, PolicyRefusal.PAUSED}:
                 return _stop(JobRunStatus.STOPPED, decision.detail)
             if refusal is PolicyRefusal.DUPLICATE:
-                return _stop(
-                    JobRunStatus.SKIPPED, "already submitted: the idempotency key is used (R1)"
-                )
+                # The key appeared since the reconciliation above (another run's submit).
+                verdict = await self._reconcile_key(member_id, opp)
+                if verdict is not None:
+                    return _dump(verdict)
+                return _stop(JobRunStatus.DEFERRED, "the submit key changed meanwhile (R1)")
             if refusal is PolicyRefusal.AUTONOMY_OFF:
                 hold = True  # prepare and fill, then wait for the member's approval (H6)
             elif refusal is PolicyRefusal.DRY_RUN and config.dry_run:
@@ -361,6 +377,59 @@ class JobWorkflow:
             charges=[BudgetCharge(kind=BudgetKind.APPLICATIONS_PER_DAY)],
             autonomy=AutonomyAction.SUBMIT,
             reason="pre-check before tailoring",
+        )
+
+    async def _reconcile_key(self, member_id: MemberId, opp: Opportunity) -> _Plan | None:
+        """R1, BF2, H3: the submit key is in the ledger but the job is not post-submit.
+
+        ``done`` means the engine saw the confirmation and only the lifecycle move was
+        lost (a crash after ``complete()``): record the submit. ``reserved`` (a crash
+        between ``authorize()`` and ``complete()``) or ``uncertain`` means nobody knows
+        whether the portal got it: move to ``unknown`` and park for a re-check, so the
+        member can confirm it or release the key (never retried blindly)."""
+        policy = self._s.policy
+        key = IdempotencyKey.for_submit(member_id, opp.id)
+        status = await policy.key_status(member_id, key)
+        if status is None:
+            return None
+        if status == _KEY_DONE:
+            grant = await policy.authorization_for_key(member_id, key)
+            unplanned = grant is not None and grant.request.autonomy is None
+            target = LifecycleState.SUBMITTED_UNPLANNED if unplanned else LifecycleState.SUBMITTED
+            if can_transition(opp.state, target):
+                await self._s.store.transition(
+                    member_id,
+                    opp.id,
+                    target,
+                    reason="the submit key is used: a confirmed submit was not recorded yet "
+                    "(crash recovery, R1)",
+                    actor=_ACTOR,
+                )
+                await self._s.attempt_ledger().save(
+                    AttemptRecord(member_id=member_id, opportunity_id=opp.id)
+                )
+                return _Plan(
+                    action=_Action.STOP,
+                    status=JobRunStatus.SKIPPED,
+                    detail=f"already {target.value}: the idempotency key is used (R1)",
+                )
+        detail = (
+            f"the submit key is {status} but no outcome was recorded (the engine stopped "
+            "mid-submit); check the portal before any retry (BF2)"
+        )
+        return _Plan(action=_Action.PARK, park=await self._unconfirmed(member_id, opp, detail))
+
+    async def _unconfirmed(self, member_id: MemberId, opp: Opportunity, detail: str) -> ParkInfo:
+        """Move to ``unknown`` (when the lifecycle allows it) and return the BF2 park."""
+        if can_transition(opp.state, LifecycleState.UNKNOWN):
+            await self._s.store.transition(
+                member_id, opp.id, LifecycleState.UNKNOWN, reason=detail[:500], actor=_ACTOR
+            )
+        return ParkInfo(
+            reason=ParkReason.UNCONFIRMED_SUBMIT,
+            detail=detail,
+            action=_RECHECK_ACTION,
+            step="apply",
         )
 
     # ------------------------------------------------------------------ prepare
@@ -490,6 +559,29 @@ class JobWorkflow:
         if opp.parked is not None:
             msg = "parked meanwhile; waiting for the member"
             raise SkipJob(msg)
+        verdict = await self._reconcile_key(member_id, opp)
+        if verdict is not None:
+            if verdict.park is not None:
+                raise Parked(
+                    verdict.park.reason,
+                    verdict.park.detail,
+                    action=verdict.park.action,
+                    step=verdict.park.step,
+                )
+            raise SkipJob(verdict.detail)
+        ledger = self._s.attempt_ledger()
+        attempt = await ledger.get(member_id, opportunity_id)
+        if attempt.apply_started_at is not None:
+            # An earlier apply attempt opened the browser and never recorded an outcome
+            # (a crash; a durable runner is replaying this step). It may already have
+            # pressed a submitting control, so check the portal first (BF2, R1).
+            info = await self._unconfirmed(
+                member_id,
+                opp,
+                "an earlier apply attempt was interrupted before its outcome was recorded; "
+                "check the portal before any retry (BF2)",
+            )
+            raise Parked(info.reason, info.detail, action=info.action, step=info.step)
         if not await metered.sync():  # T7: a refused budget means park the job
             raise Parked(
                 ParkReason.BUDGET_EXCEEDED,
@@ -523,12 +615,43 @@ class JobWorkflow:
             country=country,
             dry_run=plan.dry_run or plan.hold_for_approval,
         )
-        outcome = await self._s.apply.apply(job, driver=metered)
+        # Durable before the browser opens; cleared by the record or park step (R1).
+        await ledger.save(attempt.model_copy(update={"apply_started_at": self._s.clock()}))
+        try:
+            outcome = await self._s.apply.apply(job, driver=metered)
+        except SnoozeHireError:
+            # Engine errors surface between whole gated-session actions: the session has
+            # already settled its submit key and its BF2 backstop, so there is nothing
+            # half-done to re-check. Any other exception is treated like a crash.
+            await self._end_apply(member_id, opportunity_id)
+            raise
         return _dump(outcome)
 
     # ------------------------------------------------------------------ record
 
     async def _record(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        outcome: ApplyOutcome,
+        plan: _Plan,
+        provenance: Provenance | None,
+    ) -> JsonDict:
+        """Store the outcome, then clear the apply marker. A retriable failure counts
+        towards the BF9 backoff; any other outcome starts the count again."""
+        data = await self._record_outcome(member_id, opportunity_id, outcome, plan, provenance)
+        report = JobRunReport.model_validate(data)
+        if report.status is JobRunStatus.FAILED:
+            failed = await self._note_failure(
+                member_id, opportunity_id, report.detail, ParkReason.ADAPTER_FAILED
+            )
+            return _dump(report.model_copy(update=failed))
+        await self._s.attempt_ledger().save(
+            AttemptRecord(member_id=member_id, opportunity_id=opportunity_id)
+        )
+        return data
+
+    async def _record_outcome(
         self,
         member_id: MemberId,
         opportunity_id: OpportunityId,
@@ -565,6 +688,8 @@ class JobWorkflow:
             await self._ensure_state(
                 member_id, opportunity_id, target, outcome.reason or status.value
             )
+            if status is not ApplyStatus.UNKNOWN:
+                await self._unpark_stale(member_id, opportunity_id, status)
             if status is ApplyStatus.UNKNOWN:
                 await self._park_now(
                     member_id,
@@ -604,6 +729,7 @@ class JobWorkflow:
                     info.reason,
                     extra,
                 )
+            await self._unpark_stale(member_id, opportunity_id, status)
             return self._report_json(
                 member_id,
                 opportunity_id,
@@ -645,6 +771,93 @@ class JobWorkflow:
             None,
             extra,
         )
+
+    async def _unpark_stale(
+        self, member_id: MemberId, opportunity_id: OpportunityId, status: ApplyStatus
+    ) -> None:
+        """Clear a park the gated session stored during this apply step (the job was not
+        parked when the step began) when the run went on to an outcome that needs no
+        member action, e.g. a BF6 escalation that submitted after a stuck loop."""
+        opp = await self._load(member_id, opportunity_id)
+        if opp.parked is not None:
+            await self._s.store.unpark(
+                member_id,
+                opportunity_id,
+                resolution=f"superseded by the apply outcome: {status.value}",
+            )
+
+    async def _end_apply(self, member_id: MemberId, opportunity_id: OpportunityId) -> None:
+        """Clear the apply marker (the outcome, or the BF2 re-check park, is stored)."""
+        ledger = self._s.attempt_ledger()
+        attempt = await ledger.get(member_id, opportunity_id)
+        if attempt.apply_started_at is not None:
+            await ledger.save(attempt.model_copy(update={"apply_started_at": None}))
+
+    async def _note_failure(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        detail: str,
+        reason: ParkReason,
+    ) -> dict[str, object]:
+        """BF9: count one more retriable failure and back off, or park after too many.
+        Returns the report fields to change."""
+        ledger = self._s.attempt_ledger()
+        attempt = await ledger.get(member_id, opportunity_id)
+        failures = attempt.failures + 1
+        retry = self._retry_policy
+        if failures >= retry.max_attempts:
+            opp = await self._load(member_id, opportunity_id)
+            info = ParkInfo(
+                reason=reason,
+                detail=f"retried {failures} times; last error: {detail}"[:2000],
+                action="check the job and the portal, then resume it or apply by hand",
+                step="apply" if opp.state is LifecycleState.PREPARED else "prepare",
+            )
+            # The member's resume starts a fresh count (the park is the record).
+            await ledger.save(AttemptRecord(member_id=member_id, opportunity_id=opportunity_id))
+            await self._park_now(member_id, opportunity_id, info)
+            return {
+                "status": JobRunStatus.PARKED,
+                "detail": info.detail,
+                "state": opp.state,
+                "park_reason": info.reason,
+            }
+        retry_at = self._s.clock() + retry.delay(failures)
+        await ledger.save(
+            attempt.model_copy(
+                update={
+                    "apply_started_at": None,
+                    "failures": failures,
+                    "next_attempt_at": retry_at,
+                    "last_error": detail[:500],
+                }
+            )
+        )
+        when = retry_at.isoformat(timespec="minutes")
+        note = f"{detail}; attempt {failures} of {retry.max_attempts}, next try after {when} (BF9)"
+        return {"status": JobRunStatus.FAILED, "detail": note}
+
+    async def _retry(
+        self, runner: StepRunner, member_id: MemberId, opportunity_id: OpportunityId, detail: str
+    ) -> JobRunReport:
+        """A transient failure outside the record step (BF9), counted in its own step so
+        a replay does not count it twice."""
+
+        async def retry() -> JsonDict:
+            base = JobRunReport(
+                member_id=member_id,
+                opportunity_id=opportunity_id,
+                status=JobRunStatus.FAILED,
+                detail=detail,
+            )
+            update = await self._note_failure(member_id, opportunity_id, detail, ParkReason.OTHER)
+            return _dump(base.model_copy(update=update))
+
+        try:
+            return JobRunReport.model_validate(await run_guarded(runner, "retry", retry))
+        except SkipJob as exc:
+            return self._report(member_id, opportunity_id, JobRunStatus.SKIPPED, exc.message)
 
     async def _ensure_state(
         self,
@@ -700,6 +913,7 @@ class JobWorkflow:
         async def park() -> JsonDict:
             opp = await self._load(member_id, opportunity_id)
             await self._park_now(member_id, opportunity_id, info)
+            await self._end_apply(member_id, opportunity_id)
             return self._report_json(
                 member_id,
                 opportunity_id,

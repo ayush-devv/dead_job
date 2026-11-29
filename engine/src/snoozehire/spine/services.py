@@ -30,6 +30,7 @@ from snoozehire.contracts.resume import (
 )
 
 from .ats_loop import AtsLoopParts
+from .attempts import AttemptLedger, FileAttemptLedger
 
 __all__ = [
     "ApplyExecutor",
@@ -72,3 +73,10 @@ class JobServices:
     audit: AuditSink | None = None
     notifier: Notifier | None = None
     clock: Callable[[], datetime] = field(default=utc_now)
+    attempts: AttemptLedger | None = None
+    """Apply markers and retry state (R1, BF2, BF9); defaults to files under
+    ``data_root`` (see :meth:`attempt_ledger`)."""
+
+    def attempt_ledger(self) -> AttemptLedger:
+        """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""
+        return self.attempts if self.attempts is not None else FileAttemptLedger(self.data_root)

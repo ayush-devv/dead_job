@@ -44,6 +44,7 @@ from snoozehire.contracts.policy import (
     Authorization,
     BudgetCharge,
     BudgetKind,
+    IdempotencyKey,
     KillSwitchState,
     ModuleName,
     PauseReason,
@@ -132,6 +133,7 @@ class InMemoryOpportunityStore:
         parked: bool | None = None,
         limit: int = 100,
         offset: int = 0,
+        oldest_first: bool = False,
     ) -> list[Opportunity]:
         rows = [
             opp
@@ -140,7 +142,7 @@ class InMemoryOpportunityStore:
             and (states is None or opp.state in states)
             and (parked is None or opp.is_parked == parked)
         ]
-        rows.sort(key=lambda o: o.created_at, reverse=True)
+        rows.sort(key=lambda o: (o.created_at, o.id), reverse=not oldest_first)
         return rows[offset : offset + limit]
 
     async def transition(
@@ -281,6 +283,8 @@ class InMemoryPolicy:
         self.usage: dict[tuple[str, str], Usage] = {}
         self.completed: list[tuple[Authorization, SideEffectOutcome]] = []
         self.performed: list[SideEffectRequest] = []
+        self.grants: dict[str, Authorization] = {}
+        """key value -> the authorization holding it (``authorization_for_key``)."""
         self._pauses: dict[tuple[str, ModuleName | None], PauseReason] = {}
         self._kill = InMemoryKillSwitch()
         self._auth_ids = itertools.count(1)
@@ -330,9 +334,11 @@ class InMemoryPolicy:
     async def authorize(self, request: SideEffectRequest) -> Authorization:
         await self._evaluate(request)
         self._apply(request.member_id, request.charges, 1.0)
+        auth = Authorization(id=f"auth-{next(self._auth_ids)}", request=request)
         if request.idempotency_key is not None:
             self.keys[request.idempotency_key.value] = None
-        return Authorization(id=f"auth-{next(self._auth_ids)}", request=request)
+            self.grants[request.idempotency_key.value] = auth
+        return auth
 
     async def complete(self, authorization: Authorization, outcome: SideEffectOutcome) -> None:
         request = authorization.request
@@ -341,6 +347,7 @@ class InMemoryPolicy:
             self._apply(request.member_id, request.charges, -1.0)
             if request.idempotency_key is not None:
                 self.keys.pop(request.idempotency_key.value, None)
+                self.grants.pop(request.idempotency_key.value, None)
         elif request.idempotency_key is not None:
             self.keys[request.idempotency_key.value] = outcome
 
@@ -353,8 +360,24 @@ class InMemoryPolicy:
             return False
         self._apply(request.member_id, request.charges, 1.0)
         self.keys[key.value] = SideEffectOutcome.DONE
+        self.grants[key.value] = Authorization(id=f"auth-{next(self._auth_ids)}", request=request)
         self.performed.append(request)
         return True
+
+    async def key_status(self, member_id: str, key: IdempotencyKey | str) -> str | None:
+        value = key.value if isinstance(key, IdempotencyKey) else key
+        # Key values are "<kind>:<member>:<digest>" (IdempotencyKey.value).
+        if value not in self.keys or value.rsplit(":", 1)[0].split(":", 1)[-1] != member_id:
+            return None
+        outcome = self.keys[value]
+        return "reserved" if outcome is None else outcome.value
+
+    async def authorization_for_key(
+        self, member_id: str, key: IdempotencyKey | str
+    ) -> Authorization | None:
+        value = key.value if isinstance(key, IdempotencyKey) else key
+        auth = self.grants.get(value)
+        return auth if auth is not None and auth.request.member_id == member_id else None
 
     async def charge(
         self, member_id: str, module: ModuleName, charges: Sequence[BudgetCharge]
@@ -379,15 +402,19 @@ class InMemoryPolicy:
             (BudgetKind.INPUT_TOKENS_PER_APPLICATION, float(total.total_input_tokens), None),
             (BudgetKind.OUTPUT_TOKENS_PER_APPLICATION, float(total.output_tokens), None),
         )
+        remaining: dict[BudgetKind, float] = {}
         for kind, used, default in checks:
             limit = self.limits.get(kind, default) if default is not None else self.limits.get(kind)
-            if limit is not None and used > limit:
+            if limit is None:
+                continue
+            remaining[kind] = max(0.0, limit - used)
+            if used > limit:
                 return PolicyDecision(
                     allowed=False,
                     refusal=PolicyRefusal.CAP_REACHED,
                     detail=f"{kind.value}: used {used:g} of {limit:g}",
                 )
-        return PolicyDecision(allowed=True)
+        return PolicyDecision(allowed=True, remaining=remaining)
 
     async def pause(
         self,

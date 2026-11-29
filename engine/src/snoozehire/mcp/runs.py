@@ -8,8 +8,9 @@ reach it. The run carries:
 * the :class:`GetJobOutput` the ``get_job`` tool returns (ADR-0007: nothing else);
 * the gated :class:`ApplySession` (browser handlers call it, never a raw page);
 * a :class:`RunRecord` of what the engine itself observed: ``submit_application``
-  outputs, BF2 backstop hits from ``act`` and ``park_job`` requests. The spine decides
-  the run's outcome from this record, never from what the model says it did.
+  outputs, BF2 backstop hits from ``act``, parks the gated session raised itself
+  (CAPTCHA, bot wall, stuck; BF5, BF6) and ``park_job`` requests. The spine decides the
+  run's outcome from this record, never from what the model says it did.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 
 from snoozehire.contracts.adapters import ApplySession
 from snoozehire.contracts.errors import ToolAuthError
+from snoozehire.contracts.jobs import ParkInfo
 from snoozehire.contracts.tools import (
     ActOutput,
     GetJobOutput,
@@ -38,6 +40,10 @@ class RunRecord:
     submits: list[SubmitApplicationOutput] = field(default_factory=list[SubmitApplicationOutput])
     unplanned: list[ActOutput] = field(default_factory=list[ActOutput])
     parks: list[ParkJobInput] = field(default_factory=list[ParkJobInput])
+    engine_parks: list[ParkInfo] = field(default_factory=list[ParkInfo])
+    """Parks the gated session raised inside a tool call (CAPTCHA, bot wall, stuck). The
+    tool server turns them into tool errors for the model, so they are kept here and
+    outrank whatever the model asks for (BF5, BF6, H9)."""
 
 
 @dataclass(slots=True)

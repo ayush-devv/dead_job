@@ -9,6 +9,11 @@ Resolve actions:
 * ``skip``: give up on the job (``screened_skipped``, or ``withdrawn`` after a submit).
 * ``confirm_submitted``: for an ``unknown`` submit (BF2), the member checked the portal
   and the application did go out, so it becomes ``submitted`` and is never retried (R1).
+  The submit key is finished as ``done`` (or consumed, when no grant holds it).
+* ``not_submitted``: for an ``unknown`` submit, the member checked and nothing went out.
+  The grant is completed as ``not_performed``, which releases the key and refunds the
+  daily cap, and the job goes back to ``prepared`` so a later run applies again. Refused
+  when the engine itself recorded a confirmation for the key.
 
 Every action looks the opportunity up with the signed-in member's ID, so another
 member's ID in the URL is simply "not found" (TM2).
@@ -23,6 +28,16 @@ from fastapi.responses import Response
 
 from snoozehire.contracts.errors import InvalidTransition, NotFound
 from snoozehire.contracts.jobs import LifecycleState, Opportunity, ParkReason, can_transition
+from snoozehire.contracts.policy import (
+    BudgetCharge,
+    BudgetKind,
+    IdempotencyKey,
+    ModuleName,
+    PolicyService,
+    SideEffectKind,
+    SideEffectOutcome,
+    SideEffectRequest,
+)
 from snoozehire.notify.log import CONSOLE_CHANNEL
 
 from ..audit import audit
@@ -43,6 +58,7 @@ class ResolveAction(StrEnum):
     RESUME = "resume"
     SKIP = "skip"
     CONFIRM_SUBMITTED = "confirm_submitted"
+    NOT_SUBMITTED = "not_submitted"
 
 
 class _Refused(Exception):
@@ -162,8 +178,22 @@ async def _apply(
         )
         return f"Skipped {label}."
     if opportunity.state is not _S.UNKNOWN:
-        msg = "Only an unconfirmed submit can be confirmed."
+        msg = "Only an unconfirmed submit can be confirmed or released."
         raise _Refused(msg)
+    if action is ResolveAction.NOT_SUBMITTED:
+        await _release_submit_key(deps.policy, opportunity)
+        await deps.store.transition(
+            member,
+            opportunity.id,
+            _S.PREPARED,
+            reason=f"the member checked: it did not go out{': ' + note if note else ''}",
+            actor=principal.actor,
+        )
+        if opportunity.is_parked:
+            await deps.store.unpark(member, opportunity.id, resolution="not submitted")
+        await audit(request, principal, "console.attention.not_submitted", target=opportunity.id)
+        return f"Released {label}: the next run applies again."
+    await _finish_submit_key(deps.policy, opportunity)
     await deps.store.transition(
         member,
         opportunity.id,
@@ -175,6 +205,49 @@ async def _apply(
         await deps.store.unpark(member, opportunity.id, resolution="submit confirmed")
     await audit(request, principal, "console.attention.confirm_submitted", target=opportunity.id)
     return f"Marked {label} as submitted."
+
+
+async def _finish_submit_key(policy: PolicyService, opportunity: Opportunity) -> None:
+    """The application went out: finish its grant as ``done`` (R1), or consume the key
+    when none holds it (e.g. a crash before the BF2 backstop recorded the submit)."""
+    member = opportunity.member_id
+    key = IdempotencyKey.for_submit(member, opportunity.id)
+    status = await policy.key_status(member, key)
+    if status == "done":
+        return
+    if status is None:
+        await policy.record_performed(
+            SideEffectRequest(
+                kind=SideEffectKind.SUBMIT_APPLICATION,
+                member_id=member,
+                module=ModuleName.APPLY,
+                opportunity_id=opportunity.id,
+                idempotency_key=key,
+                charges=[BudgetCharge(kind=BudgetKind.APPLICATIONS_PER_DAY)],
+                reason="the member confirmed the application went out",
+            )
+        )
+        return
+    grant = await policy.authorization_for_key(member, key)
+    if grant is not None:
+        await policy.complete(grant, SideEffectOutcome.DONE)
+
+
+async def _release_submit_key(policy: PolicyService, opportunity: Opportunity) -> None:
+    """Nothing went out: release the key and refund the caps (``not_performed``)."""
+    member = opportunity.member_id
+    key = IdempotencyKey.for_submit(member, opportunity.id)
+    status = await policy.key_status(member, key)
+    if status is None:
+        return
+    if status == "done":
+        msg = "The engine saw a confirmation for this job, so it cannot be released."
+        raise _Refused(msg)
+    grant = await policy.authorization_for_key(member, key)
+    if grant is None:
+        msg = "The submit grant for this job was not found; it stays unconfirmed."
+        raise _Refused(msg)
+    await policy.complete(grant, SideEffectOutcome.NOT_PERFORMED)
 
 
 def _respond(request: Request, message: str, *, ok: bool) -> Response:

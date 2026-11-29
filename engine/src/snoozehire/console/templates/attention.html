@@ -23,7 +23,8 @@
     <label>Note (optional) <input type="text" name="note" maxlength="500"></label>
     <div class="buttons">
       {% if o.parked %}<button type="submit" name="action" value="resume">Resolved, continue</button>{% endif %}
-      {% if o.state.value == "unknown" %}<button type="submit" name="action" value="confirm_submitted">It was submitted</button>{% endif %}
+      {% if o.state.value == "unknown" %}<button type="submit" name="action" value="confirm_submitted">It was submitted</button>
+      <button type="submit" name="action" value="not_submitted" class="secondary">It did not go out</button>{% endif %}
       <button type="submit" name="action" value="skip" class="secondary">Skip this job</button>
     </div>
   </form>

@@ -16,7 +16,8 @@ applied, and a failure to write one never changes the outcome.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from snoozehire.adapters.base import SubmittedDuringFill
@@ -37,6 +38,7 @@ from snoozehire.contracts.driver import (
     StepResult,
     StepSpec,
     StepStatus,
+    Usage,
 )
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
@@ -68,6 +70,7 @@ from snoozehire.contracts.tools import (
     ToolOk,
 )
 from snoozehire.driver.claude_code import TOKEN_INVALID
+from snoozehire.driver.metered import MeteredDriver
 from snoozehire.mcp.access import EngineToolAccess
 from snoozehire.mcp.runs import RunRecord
 
@@ -165,7 +168,12 @@ def parked_outcome(reason: ParkReason, detail: str, *, action: str | None = None
 
 
 class RecordingSession:
-    """Wraps the gated session and records what the engine observed (BF2)."""
+    """Wraps the gated session and records what the engine observed (BF2).
+
+    A :class:`Parked` (or :class:`Blocked`) the gated session raises, such as a CAPTCHA,
+    a bot wall or a stuck loop, is recorded before it propagates: inside a tier-2 run the
+    tool server turns it into a tool error for the model, so the record is the only
+    place the engine's own finding survives (BF5, BF6, H9)."""
 
     def __init__(self, inner: ApplySession) -> None:
         self._inner = inner
@@ -181,54 +189,64 @@ class RecordingSession:
         """The session's opportunity."""
         return self._inner.opportunity_id
 
+    async def _watch[T](self, call: Awaitable[T]) -> T:
+        try:
+            return await call
+        except Parked as exc:
+            self.record.engine_parks.append(exc.info)
+            raise
+
     async def current_url(self) -> str:
         """Delegate."""
-        return await self._inner.current_url()
+        return await self._watch(self._inner.current_url())
 
     async def goto(self, url: str) -> None:
         """Delegate (domain pinning applies inside)."""
-        await self._inner.goto(url)
+        await self._watch(self._inner.goto(url))
 
     async def html(self) -> str:
         """Delegate."""
-        return await self._inner.html()
+        return await self._watch(self._inner.html())
 
     async def observe(self, request: ObserveInput) -> ObserveOutput:
         """Delegate."""
-        return await self._inner.observe(request)
+        return await self._watch(self._inner.observe(request))
 
     async def act(self, request: ActInput) -> ActOutput:
         """Delegate and record a BF2 backstop hit."""
-        output = await self._inner.act(request)
+        output = await self._watch(self._inner.act(request))
         if output.submitted_unplanned:
             self.record.unplanned.append(output)
         return output
 
     async def extract(self, request: ExtractInput) -> ExtractOutput:
         """Delegate."""
-        return await self._inner.extract(request)
+        return await self._watch(self._inner.extract(request))
 
     async def fill_credential(self, request: FillCredentialInput) -> ToolOk:
         """Delegate (the secret is typed inside the engine)."""
-        return await self._inner.fill_credential(request)
+        return await self._watch(self._inner.fill_credential(request))
 
     async def fill_otp(self, request: FillOtpInput) -> FillOtpOutput:
         """Delegate (the code never comes back)."""
-        return await self._inner.fill_otp(request)
+        return await self._watch(self._inner.fill_otp(request))
 
     async def submit_application(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
         """Delegate and record the gate's answer."""
-        output = await self._inner.submit_application(request)
+        output = await self._watch(self._inner.submit_application(request))
         self.record.submits.append(output)
         return output
 
     async def save_evidence(self, kind: EvidenceKind, label: str) -> EvidenceRef:
         """Delegate."""
-        return await self._inner.save_evidence(kind, label)
+        return await self._watch(self._inner.save_evidence(kind, label))
 
 
 def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutcome:
-    """Decide a tier-2 outcome from engine-observed facts, then from the step status."""
+    """Decide a tier-2 outcome from engine-observed facts, then from the step status.
+
+    Order: a backstop hit, a confirmed submit, an unconfirmed one, a dry-run submit, a
+    park the gated session raised, a ``park_job`` request, then the step status."""
     if record.unplanned:
         hit = record.unplanned[-1]
         return ApplyOutcome(
@@ -254,6 +272,14 @@ def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutco
         )
     if any(s.status is SubmitStatus.DRY_RUN for s in record.submits):
         return ApplyOutcome(status=ApplyStatus.READY, reason="dry run: ready to submit (H4)")
+    if record.engine_parks:
+        # What the engine saw (CAPTCHA, bot wall, stuck) outranks the model (BF5, H9).
+        park = record.engine_parks[0]
+        return ApplyOutcome(
+            status=ApplyStatus.PARKED,
+            reason=park.detail,
+            park=park.model_copy(update={"step": park.step or "apply"}),
+        )
     if record.parks:
         park = record.parks[0]
         detail = park.detail or "parked by the apply run"
@@ -301,6 +327,49 @@ def _status_outcome(result: StepResult | None) -> ApplyOutcome:
 # --------------------------------------------------------------------------- tier 2
 
 
+_NO_BUDGET_TO_ESCALATE = "no T7 budget was left to escalate to the strong model (BF6)"
+
+
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    outcome: ApplyOutcome
+    traced: TracedSession | None
+    result: StepResult | None
+
+
+def _stuck(outcome: ApplyOutcome) -> bool:
+    return (
+        outcome.status is ApplyStatus.PARKED
+        and outcome.park is not None
+        and outcome.park.reason is ParkReason.STUCK
+    )
+
+
+def _escalated(first: ApplyOutcome, second: _Attempt) -> ApplyOutcome:
+    """The outcome after the one BF6 escalation, noting that it happened."""
+    outcome = second.outcome
+    refused = (
+        second.result is not None
+        and second.result.status is StepStatus.BUDGET_EXCEEDED
+        and second.result.usage == Usage()
+    )
+    if refused and first.park is not None:
+        # The T7 budget had nothing left for the strong model: park as the stuck run did.
+        return _noted(first, _NO_BUDGET_TO_ESCALATE)
+    if _stuck(outcome):
+        return _noted(outcome, "still stuck after one escalation to the strong model (BF6)")
+    return _noted(outcome, "escalated once to the strong model (BF6)")
+
+
+def _noted(outcome: ApplyOutcome, note: str) -> ApplyOutcome:
+    reason = f"{note}: {outcome.reason}" if outcome.reason else note
+    update: dict[str, object] = {"reason": reason}
+    if outcome.park is not None:
+        detail = f"{note}: {outcome.park.detail}" if outcome.park.detail else note
+        update["park"] = outcome.park.model_copy(update={"detail": detail[:2000]})
+    return outcome.model_copy(update=update)
+
+
 class AgentApplyExecutor:
     """Tier 2: one fresh model run with the engine's browser tools (ADR-0005)."""
 
@@ -330,7 +399,7 @@ class AgentApplyExecutor:
         """Tier 2 always counts as an unknown portal (40 turns, T7)."""
         return False
 
-    def _spec(self, job: ApplyJob, playbook: str | None) -> StepSpec:
+    def _spec(self, job: ApplyJob, playbook: str | None, tier: ModelTier) -> StepSpec:
         return StepSpec(
             kind=StepKind.APPLY,
             name="apply.v1",
@@ -340,14 +409,35 @@ class AgentApplyExecutor:
             input={"opportunity_id": job.opportunity_id, "dry_run": job.dry_run},
             skills=[playbook] if playbook else [],
             tools=[t.value for t in APPLY_TOOLS],
-            model_tier=self._tier,
+            model_tier=tier,
             max_turns=40,
             timeout_s=_APPLY_TIMEOUT_S,
         )
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
-        """Run the model with the job's tools; the outcome comes from the record."""
+        """Run the model with the job's tools; the outcome comes from the record.
+
+        BF6: a run that ends stuck (a loop the gated session caught, the turn budget or
+        the time limit) is escalated once to the strong model in a fresh session, then
+        parked. The escalation runs on the same ``driver``, so it shares the job's T7
+        budget: with no turns left it is refused and the job parks as stuck."""
         playbook = self._playbook_for(job.portal)
+        first = await self._attempt(job, driver, playbook, self._tier)
+        outcome, traced = first.outcome, first.traced
+        if _stuck(outcome) and self._tier is not ModelTier.STRONG:
+            if isinstance(driver, MeteredDriver) and driver.remaining_turns <= 0:
+                outcome = _noted(outcome, _NO_BUDGET_TO_ESCALATE)
+            else:
+                _log.info("BF6: escalating a stuck apply run to the strong model once")
+                second = await self._attempt(job, driver, playbook, ModelTier.STRONG)
+                outcome = _escalated(outcome, second)
+                traced = second.traced or traced
+        self._learn(job, outcome, traced)
+        return outcome
+
+    async def _attempt(
+        self, job: ApplyJob, driver: BrainDriver, playbook: str | None, tier: ModelTier
+    ) -> _Attempt:
         result: StepResult | None = None
         traced: TracedSession | None = None
         try:
@@ -360,15 +450,14 @@ class AgentApplyExecutor:
                     job=get_job_output(job, playbook),
                     session=recorder,
                 ) as staged:
-                    result = await driver.run(self._spec(job, playbook))
+                    result = await driver.run(self._spec(job, playbook, tier))
                 record = recorder.record
                 for run in staged.runs:
                     record.parks.extend(run.record.parks)
             outcome = outcome_from_run(record, result)
         except Parked as exc:
             outcome = ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
-        self._learn(job, outcome, traced)
-        return outcome
+        return _Attempt(outcome=outcome, traced=traced, result=result)
 
     def _learn(self, job: ApplyJob, outcome: ApplyOutcome, traced: TracedSession | None) -> None:
         """X6/B2: propose an adapter after a submit, a playbook after a park. Only ever

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from snoozehire.contracts.config import ModelBudgetConfig
+from snoozehire.config import StaticConfigProvider
+from snoozehire.contracts.config import ModelBudgetConfig, SnoozeHireConfig
 from snoozehire.contracts.driver import (
     FakeDriver,
     StepKind,
@@ -16,6 +19,8 @@ from snoozehire.contracts.driver import (
 from snoozehire.contracts.errors import DriverError, ModulePaused
 from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason
 from snoozehire.driver import MeteredDriver, neutralise, render_prompt
+from snoozehire.policy.service import SqlPolicyService
+from snoozehire.store.db import Database
 from tests.contracts.fakes import InMemoryPolicy
 
 
@@ -84,8 +89,10 @@ async def test_policy_refusal_stops_further_steps() -> None:
     first = await metered.run(_spec())
     assert first.succeeded
     second = await metered.run(_spec())
-    assert second.succeeded  # the step ran; the policy refused what comes next
-    assert metered.exhausted
+    # The policy layer's remainder (150 - 100) clamps the step, which overshoots it.
+    assert fake.calls[1].max_output_tokens == 50
+    assert second.status is StepStatus.BUDGET_EXCEEDED
+    assert metered.exhausted  # the overshoot was still recorded; nothing more may run
     third = await metered.run(_spec())
     assert third.status is StepStatus.BUDGET_EXCEEDED
     assert len(fake.calls) == 2  # the third step never reached the model
@@ -147,6 +154,78 @@ async def test_steps_without_opportunity_are_bound_to_it() -> None:
     await metered.run(_spec(opportunity_id=None))
     assert fake.calls[0].opportunity_id == "opp-1"
     assert metered.name == "metered:fake"
+
+
+# --------------------------------------------------------------------------- T7 across attempts
+
+
+async def _sql_policy(
+    sqlite_path: Path, config: SnoozeHireConfig
+) -> tuple[Database, SqlPolicyService]:
+    db = Database.for_sqlite_file(sqlite_path)
+    await db.create_all()
+    return db, SqlPolicyService(db, StaticConfigProvider([config]))
+
+
+def _sql_metered(
+    fake: FakeDriver, policy: SqlPolicyService, config: SnoozeHireConfig
+) -> MeteredDriver:
+    return MeteredDriver(
+        fake,
+        policy,
+        member_id="asha",
+        opportunity_id="opp-1",
+        budgets=config.budgets,
+        known_portal=True,
+    )
+
+
+async def test_resumed_job_at_its_turn_cap_cannot_start_another_step(
+    sqlite_path: Path, asha_config: SnoozeHireConfig
+) -> None:
+    # T7 on the real policy layer: an earlier attempt (another process, or before an
+    # H9 resume) used all 15 turns of a known portal. A new attempt's driver must not
+    # get a fresh budget: no model step may start.
+    db, policy = await _sql_policy(sqlite_path, asha_config)
+    try:
+        await policy.record_usage("asha", "opp-1", Usage(turns=15), known_portal=True)
+        fake = FakeDriver([_ok()])
+        metered = _sql_metered(fake, policy, asha_config)
+
+        assert await metered.sync()  # exactly at the cap: a tier-1 apply needs no model
+        result = await metered.run(_spec())
+
+        assert result.status is StepStatus.BUDGET_EXCEEDED
+        assert fake.calls == []  # never reached the model
+        assert metered.exhausted
+        assert (await policy.usage_for("asha", "opp-1")).turns == 15
+    finally:
+        await db.dispose()
+
+
+async def test_resumed_job_gets_only_what_is_left(
+    sqlite_path: Path, asha_config: SnoozeHireConfig
+) -> None:
+    db, policy = await _sql_policy(sqlite_path, asha_config)
+    try:
+        await policy.record_usage(
+            "asha", "opp-1", Usage(turns=10, output_tokens=24_000), known_portal=True
+        )
+        fake = FakeDriver([_ok(turns=5, out=900)])
+        metered = _sql_metered(fake, policy, asha_config)
+
+        result = await metered.run(_spec(max_turns=40))  # no explicit sync: done lazily
+
+        assert result.succeeded
+        assert fake.calls[0].max_turns == 5  # 15 - 10, not 15
+        assert fake.calls[0].max_output_tokens == 1_000  # 25k - 24k
+        assert metered.used.turns == 5  # this attempt only (run reports)
+        assert metered.remaining_turns == 0
+        assert (await metered.run(_spec())).status is StepStatus.BUDGET_EXCEEDED
+        assert len(fake.calls) == 1
+        assert (await policy.usage_for("asha", "opp-1")).turns == 15  # 15 of 15, never 30
+    finally:
+        await db.dispose()
 
 
 # --------------------------------------------------------------------------- prompt

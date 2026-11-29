@@ -6,7 +6,10 @@ opportunity:
 
 * each step's ``max_turns`` and token limits are clamped to what is left of the
   application's budget (``ModelBudgetConfig``: 15 turns on a known portal, 40 on an
-  unknown one, 3M input and 25k output tokens);
+  unknown one, 3M input and 25k output tokens). What is left comes from the policy
+  layer's persisted counters, read before the first step and after every step, so a
+  resumed job (H9) or a crash-recovered one (H3) never gets a fresh budget; a step may
+  start only while at least one turn is left;
 * after each step its usage goes to :meth:`PolicyService.record_usage`; once the policy
   refuses, :attr:`exhausted` is set and every later step returns ``budget_exceeded``
   without running. The spine then parks the job (T7: "then park").
@@ -69,8 +72,12 @@ class MeteredDriver:
         self._max_input = budgets.max_input_tokens_per_application
         self._max_output = budgets.max_output_tokens_per_application
         self.used: Usage = Usage()
+        """Usage of this attempt only (run reports); earlier attempts are in the policy
+        layer's counters, which :attr:`remaining_turns` and the clamps also respect."""
         self.refusal: PolicyDecision | None = None
         self.steps: list[StepResult] = []
+        self._left: dict[BudgetKind, float] = {}
+        self._synced = False
 
     @property
     def name(self) -> str:
@@ -82,15 +89,26 @@ class MeteredDriver:
         """True once the policy layer refused more usage for this application."""
         return self.refusal is not None
 
+    def _persisted_left(self, kind: BudgetKind, local: int) -> int:
+        """``local`` capped by what the policy layer says is left (all attempts)."""
+        left = self._left.get(kind)
+        return local if left is None else min(local, max(int(left), 0))
+
     @property
     def remaining_turns(self) -> int:
-        """Turns left in this attempt's view of the T7 budget."""
-        return max(self._max_turns - self.used.turns, 0)
+        """Turns left of the T7 budget, counting earlier attempts of this application."""
+        local = max(self._max_turns - self.used.turns, 0)
+        return self._persisted_left(BudgetKind.LLM_TURNS_PER_APPLICATION, local)
 
     def _clamp(self, spec: StepSpec) -> StepSpec:
         update: dict[str, object] = {"max_turns": min(spec.max_turns, self.remaining_turns)}
-        out_left = self._max_output - self.used.output_tokens
-        in_left = self._max_input - self.used.total_input_tokens
+        out_left = self._persisted_left(
+            BudgetKind.OUTPUT_TOKENS_PER_APPLICATION, self._max_output - self.used.output_tokens
+        )
+        in_left = self._persisted_left(
+            BudgetKind.INPUT_TOKENS_PER_APPLICATION,
+            self._max_input - self.used.total_input_tokens,
+        )
         update["max_output_tokens"] = max(1, min(spec.max_output_tokens or out_left, out_left))
         update["max_input_tokens"] = max(1, min(spec.max_input_tokens or in_left, in_left))
         return spec.model_copy(update=update)
@@ -110,10 +128,16 @@ class MeteredDriver:
             await self.guard()
         if self.run_stop is not None:
             raise ModulePaused(ModuleName.APPLY.value, PauseReason.BUDGET_STOP.value)
+        if not self._synced:
+            await self.sync()  # earlier attempts' usage counts too (T7)
         if self.refusal is not None:
             return self._refused(f"T7 budget exhausted: {self.refusal.detail}")
         if self.remaining_turns <= 0:
-            return self._refused(f"T7 turn budget of {self._max_turns} is used up")
+            detail = f"T7 turn budget of {self._max_turns} is used up"
+            self.refusal = PolicyDecision(
+                allowed=False, refusal=PolicyRefusal.CAP_REACHED, detail=detail
+            )
+            return self._refused(detail)
         spec = spec.model_copy(update={"opportunity_id": self.opportunity_id})
         result = await self._inner.run(self._clamp(spec))
         self.used = self.used + result.usage
@@ -121,6 +145,7 @@ class MeteredDriver:
         decision = await self._policy.record_usage(
             self.member_id, self.opportunity_id, result.usage, known_portal=self.known_portal
         )
+        self._left = dict(decision.remaining)
         if not decision.allowed:
             self.refusal = decision
         await self._charge_run(result.usage)
@@ -143,14 +168,18 @@ class MeteredDriver:
             )
 
     async def sync(self) -> bool:
-        """Ask the policy layer whether the application is already over budget (for a
-        resumed workflow, whose earlier usage was recorded by a previous process).
-        Returns True when more steps may run."""
+        """Read the application's persisted T7 counters (a resumed workflow's earlier
+        usage was recorded by a previous attempt or process) and whether it is already
+        over budget. Returns False when the policy layer refuses more usage; a job
+        exactly at its turn cap may still apply without a model (tier 1), but no model
+        step can start (:meth:`run`)."""
+        self._synced = True
         if self.refusal is not None:
             return False
         decision = await self._policy.record_usage(
             self.member_id, self.opportunity_id, Usage(), known_portal=self.known_portal
         )
+        self._left = dict(decision.remaining)
         if not decision.allowed:
             self.refusal = decision
         return decision.allowed

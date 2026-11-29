@@ -194,8 +194,10 @@ class SqlOpportunityStore:
         parked: bool | None = None,
         limit: int = 100,
         offset: int = 0,
+        oldest_first: bool = False,
     ) -> list[Opportunity]:
-        """List the member's opportunities, newest first, optionally filtered."""
+        """List the member's opportunities, newest first (or ``oldest_first``),
+        optionally filtered."""
         if not 1 <= limit <= MAX_PAGE_SIZE or offset < 0:
             msg = f"limit must be 1..{MAX_PAGE_SIZE} and offset >= 0"
             raise ValueError(msg)
@@ -206,7 +208,10 @@ class SqlOpportunityStore:
             stmt = stmt.where(OpportunityRow.park_reason.is_not(None))
         elif parked is False:
             stmt = stmt.where(OpportunityRow.park_reason.is_(None))
-        stmt = stmt.order_by(OpportunityRow.created_at.desc(), OpportunityRow.id.desc())
+        if oldest_first:
+            stmt = stmt.order_by(OpportunityRow.created_at.asc(), OpportunityRow.id.asc())
+        else:
+            stmt = stmt.order_by(OpportunityRow.created_at.desc(), OpportunityRow.id.desc())
         async with self._db.session() as session:
             rows = (await session.execute(stmt.limit(limit).offset(offset))).scalars().all()
             return [_to_opportunity(r) for r in rows]

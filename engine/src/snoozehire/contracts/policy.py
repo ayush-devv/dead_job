@@ -394,6 +394,21 @@ class PolicyService(Protocol):
         """Record how the side effect ended (consume or release the key)."""
         ...
 
+    async def key_status(self, member_id: MemberId, key: IdempotencyKey | str) -> str | None:
+        """The state of one of the member's idempotency keys: ``"reserved"`` (authorised,
+        not completed yet), ``"done"``, ``"uncertain"`` (BF2 ``unknown``) or None when
+        the key is unused. A key that stays ``reserved`` after its run ended means the
+        process died between :meth:`authorize` and :meth:`complete` (H3, R1)."""
+        ...
+
+    async def authorization_for_key(
+        self, member_id: MemberId, key: IdempotencyKey | str
+    ) -> Authorization | None:
+        """Rebuild the grant that holds ``key`` (None when unused or another member's), so
+        a crash-interrupted side effect can be finished with :meth:`complete` once a
+        re-check (BF2) or the member knows how it ended (H3, H9)."""
+        ...
+
     async def record_performed(self, request: SideEffectRequest) -> bool:
         """Consume ``request``'s idempotency key for a side effect that **already
         happened** without an authorisation, e.g. an unplanned submit caught by the BF2
