@@ -124,7 +124,9 @@ def test_window_disabled_clears_it(laptop: TestClient, env: Env) -> None:
     assert _config(env).run_window is None
 
 
-def test_settings_for_member_without_config_start_from_defaults(laptop: TestClient, env: Env) -> None:
+def test_settings_for_member_without_config_start_from_defaults(
+    laptop: TestClient, env: Env
+) -> None:
     env.configs._configs.clear()  # pyright: ignore[reportPrivateUsage]
     assert "caps.applications_per_day" in laptop.get("/settings").text
     token = csrf_of(laptop, "/settings")

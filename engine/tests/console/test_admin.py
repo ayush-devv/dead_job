@@ -21,7 +21,13 @@ def _admin(app: FastAPI) -> TestClient:
 
 
 def test_admin_sees_counts_not_private_data(server_app: FastAPI, env: Env) -> None:
-    seed(env.store, "asha", "Private Role Title", "Private Company Testbed", state=LifecycleState.SUBMITTED)
+    seed(
+        env.store,
+        "asha",
+        "Private Role Title",
+        "Private Company Testbed",
+        state=LifecycleState.SUBMITTED,
+    )
     seed(
         env.store,
         "asha",
@@ -29,15 +35,26 @@ def test_admin_sees_counts_not_private_data(server_app: FastAPI, env: Env) -> No
         "Private Company Testbed",
         parked=ParkInfo(reason=ParkReason.CAPTCHA, detail="private detail"),
     )
-    asyncio.run(env.secrets.put(SecretRef(member_id="asha", name="claude/token"), SecretStr("tok-SECRET-123")))
+    asyncio.run(
+        env.secrets.put(
+            SecretRef(member_id="asha", name="claude/token"), SecretStr("tok-SECRET-123")
+        )
+    )
     asyncio.run(env.policy.pause("asha", ModuleName.OUTREACH, PauseReason.BOUNCE_THRESHOLD))
     env.health._server = [ConnectorHealth(name="database", ok=True, detail="sqlite ok")]  # pyright: ignore[reportPrivateUsage]
     page = _admin(server_app).get("/admin").text
-    assert "Asha Test" in page and "Bo Test" in page
+    assert "Asha Test" in page
+    assert "Bo Test" in page
     assert "paused: outreach" in page
     assert "1 applied, 1 parked" in page
-    assert "database" in page and "sqlite ok" in page
-    for private in ("Private Role Title", "Private Company Testbed", "private detail", "tok-SECRET-123"):
+    assert "database" in page
+    assert "sqlite ok" in page
+    for private in (
+        "Private Role Title",
+        "Private Company Testbed",
+        "private detail",
+        "tok-SECRET-123",
+    ):
         assert private not in page
     assert env.secrets.reads == []
 
@@ -57,9 +74,12 @@ def test_add_member_and_audit(server_app: FastAPI, env: Env) -> None:
     )
     assert response.status_code == 303
     member = asyncio.run(env.members.get("cara"))
-    assert member is not None and member.active and member.role is MemberRole.MEMBER
+    assert member is not None
+    assert member.active
+    assert member.role is MemberRole.MEMBER
     event = next(e for e in env.audit.events if e.action == "console.admin.member_saved")
-    assert event.actor == "admin:admin" and event.member_id == "cara"
+    assert event.actor == "admin:admin"
+    assert event.member_id == "cara"
     cara = server_client(server_app, "cara.test@example.com")
     assert cara.get("/sheet").status_code == 200
 
@@ -67,9 +87,7 @@ def test_add_member_and_audit(server_app: FastAPI, env: Env) -> None:
 def test_add_member_rejects_bad_id_and_duplicate_login(server_app: FastAPI, env: Env) -> None:
     client = _admin(server_app)
     token = csrf_of(client, "/admin")
-    client.post(
-        "/admin/members", data={"csrf_token": token, "id": "../etc", "display_name": "X"}
-    )
+    client.post("/admin/members", data={"csrf_token": token, "id": "../etc", "display_name": "X"})
     assert asyncio.run(env.members.get("../etc")) is None
     client.post(
         "/admin/members",
@@ -90,7 +108,8 @@ def test_deactivate_member_blocks_sign_in(server_app: FastAPI, env: Env) -> None
     response = client.post("/admin/members/asha/active", data={"csrf_token": token})
     assert response.status_code == 303
     member = asyncio.run(env.members.get("asha"))
-    assert member is not None and not member.active
+    assert member is not None
+    assert not member.active
     assert server_client(server_app, ASHA.tailscale_login).get("/sheet").status_code == 403
     client.post("/admin/members/asha/active", data={"csrf_token": token, "active": "on"})
     assert server_client(server_app, ASHA.tailscale_login).get("/sheet").status_code == 200
@@ -105,7 +124,9 @@ def test_admin_cannot_lock_themselves_out(server_app: FastAPI, env: Env) -> None
         data={"csrf_token": token, "id": "admin", "display_name": "Admin Test", "role": "member"},
     )
     member = asyncio.run(env.members.get("admin"))
-    assert member is not None and member.active and member.role is MemberRole.ADMIN
+    assert member is not None
+    assert member.active
+    assert member.role is MemberRole.ADMIN
 
 
 def test_unknown_member_toggle_is_404(server_app: FastAPI) -> None:
@@ -117,12 +138,15 @@ def test_unknown_member_toggle_is_404(server_app: FastAPI) -> None:
 def test_global_kill_switch_stops_every_member(server_app: FastAPI, env: Env) -> None:
     client = _admin(server_app)
     token = csrf_of(client, "/admin")
-    client.post("/admin/kill-switch", data={"csrf_token": token, "action": "engage", "reason": "incident"})
+    client.post(
+        "/admin/kill-switch", data={"csrf_token": token, "action": "engage", "reason": "incident"}
+    )
     for member in ("asha", "bo", "admin"):
         assert asyncio.run(env.policy.kill_switch.is_engaged(member))
     assert "Release for everyone" in client.get("/admin").text
     event = next(e for e in env.audit.events if e.action == "console.admin.kill_switch.engage")
-    assert event.member_id is None and event.reason == "incident"
+    assert event.member_id is None
+    assert event.reason == "incident"
     token = csrf_of(client, "/admin")
     client.post("/admin/kill-switch", data={"csrf_token": token, "action": "release"})
     assert not asyncio.run(env.policy.kill_switch.is_engaged("asha"))

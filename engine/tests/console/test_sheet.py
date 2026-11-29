@@ -146,9 +146,7 @@ async def test_funnel_counts_reached_stages(env: Env) -> None:
 
 async def test_parked_by_reason(env: Env) -> None:
     for i, reason in enumerate([ParkReason.CAPTCHA, ParkReason.CAPTCHA, ParkReason.NEEDS_ANSWER]):
-        await seed_async(
-            env.store, "asha", f"R{i}", "Acme Testbed", parked=ParkInfo(reason=reason)
-        )
+        await seed_async(env.store, "asha", f"R{i}", "Acme Testbed", parked=ParkInfo(reason=reason))
     opps = await member_opportunities(env.store, "asha")
     assert parked_by_reason(opps) == {ParkReason.CAPTCHA: 2, ParkReason.NEEDS_ANSWER: 1}
 
@@ -168,8 +166,10 @@ def test_sheet_page_shows_rows_funnel_and_filters(server_app: FastAPI, env: Env)
     seed(env.store, "asha", "Data Engineer", "Beta Testbed")
     client = server_client(server_app, ASHA.tailscale_login)
     page = client.get("/sheet").text
-    assert "Backend Engineer" in page and "Data Engineer" in page
-    assert "<progress" in page and "Interview" in page
+    assert "Backend Engineer" in page
+    assert "Data Engineer" in page
+    assert "<progress" in page
+    assert "Interview" in page
     filtered = client.get("/sheet?state=interview").text
     assert "Backend Engineer" in filtered
     assert "Data Engineer" not in filtered

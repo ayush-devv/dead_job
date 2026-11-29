@@ -44,8 +44,8 @@ from tests.console.fakes import (
 )
 from tests.contracts.fakes import InMemoryAuditSink, InMemoryOpportunityStore, InMemoryPolicy
 
-LAPTOP_TOKEN = "laptop-token-for-tests-0123456789abcdef"  # noqa: S105
-SESSION_SECRET = "session-secret-for-tests-0123456789abcdefghij"  # noqa: S105
+LAPTOP_TOKEN = "laptop-token-for-tests-0123456789abcdef"
+SESSION_SECRET = "session-secret-for-tests-0123456789abcdefghij"
 LAPTOP_BASE = "http://127.0.0.1:8765"
 SERVER_BASE = "https://snoozehire.example.ts.net"
 LOCAL_PEER = ("127.0.0.1", 50000)

@@ -19,8 +19,8 @@ from snoozehire.contracts.resume import ImportFormat, Level
 from tests.console.conftest import ASHA, Env, csrf_of, server_client
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "console"
-CLAUDE_TOKEN = "sk-ant-oat01-SYNTHETICtokenFORtests0123456789"  # noqa: S105
-APP_PASSWORD = "abcd efgh ijkl mnop"  # noqa: S105
+CLAUDE_TOKEN = "sk-ant-oat01-SYNTHETICtokenFORtests0123456789"
+APP_PASSWORD = "abcd efgh ijkl mnop"
 
 
 def _config(env: Env, member_id: str = "asha") -> SnoozeHireConfig:
@@ -57,7 +57,8 @@ def test_resume_upload_imports_and_shows_summary(laptop: TestClient, env: Env) -
     ]
     page = laptop.get("/setup/resume").text
     assert "Imported: asha_test_resume.md" in page
-    assert "3 facts found" in page and "FastAPI" in page
+    assert "3 facts found" in page
+    assert "FastAPI" in page
     event = next(e for e in env.audit.events if e.action == "console.resume.import")
     assert event.details["format"] == "markdown"
 
@@ -164,9 +165,7 @@ def test_locations_step_updates_console_search(laptop: TestClient, env: Env) -> 
 
 def test_locations_step_rejects_bad_country(laptop: TestClient, env: Env) -> None:
     token = csrf_of(laptop, "/setup/locations")
-    response = laptop.post(
-        "/setup/locations", data={"csrf_token": token, "countries": "India"}
-    )
+    response = laptop.post("/setup/locations", data={"csrf_token": token, "countries": "India"})
     assert response.status_code == 422
     assert "ISO 3166" in response.text
     assert _config(env).locations.countries == ["IN"]
@@ -176,7 +175,12 @@ def test_salary_step_sets_and_clears_floor(laptop: TestClient, env: Env) -> None
     token = csrf_of(laptop, "/setup/salary")
     laptop.post(
         "/setup/salary",
-        data={"csrf_token": token, "min_amount": "1,800,000", "currency": "inr", "interval": "year"},
+        data={
+            "csrf_token": token,
+            "min_amount": "1,800,000",
+            "currency": "inr",
+            "interval": "year",
+        },
     )
     floor = _config(env).screening.pay_floor
     assert floor is not None
@@ -222,7 +226,11 @@ def test_gmail_step_stores_password_and_enables_mail(
     token = csrf_of(laptop, "/setup/gmail")
     response = laptop.post(
         "/setup/gmail",
-        data={"csrf_token": token, "address": "asha.test@example.com", "app_password": APP_PASSWORD},
+        data={
+            "csrf_token": token,
+            "address": "asha.test@example.com",
+            "app_password": APP_PASSWORD,
+        },
     )
     assert response.status_code == 303
     config = _config(env)
@@ -269,9 +277,10 @@ def test_linkedin_on_server_shows_member_novnc_view(server_app: FastAPI, env: En
     assert (
         'src="https://snoozehire.example.ts.net:6080/vnc.html?path=members/asha"' in response.text
     )
-    assert "frame-src https://snoozehire.example.ts.net:6080" in response.headers[
-        "content-security-policy"
-    ]
+    assert (
+        "frame-src https://snoozehire.example.ts.net:6080"
+        in response.headers["content-security-policy"]
+    )
 
 
 def test_linkedin_status_comes_from_health(laptop: TestClient, env: Env) -> None:
@@ -300,7 +309,8 @@ def test_alerts_step_saves_notify_and_sheet(laptop: TestClient, env: Env) -> Non
     config = _config(env)
     assert config.notify.whatsapp_number == "+15550100123"
     assert config.notify.digest_hour == 7
-    assert config.sheet.sync_enabled and config.sheet.google_sheet_id == "sheet-id-for-tests"
+    assert config.sheet.sync_enabled
+    assert config.sheet.google_sheet_id == "sheet-id-for-tests"
 
 
 def test_alerts_step_validates_number_and_sheet(laptop: TestClient, env: Env) -> None:
@@ -333,7 +343,19 @@ def test_wizard_complete_for_new_member(server_app: FastAPI, env: Env) -> None:
         assert client.post(f"/setup/{slug}", data={"csrf_token": token, **data}).status_code == 303
     assert "Setup is complete" in client.get("/setup").text
     config = asyncio.run(env.configs.load("bo"))
-    assert config is not None and config.member_id == "bo"
+    assert config is not None
+    assert config.member_id == "bo"
     assert asyncio.run(env.configs.load("asha")) is not None
     assert env.secrets.peek("vault://bo/claude/token") == CLAUDE_TOKEN
     assert env.secrets.peek("vault://asha/claude/token") is None
+
+
+def test_oversized_request_is_refused_before_parsing(laptop: TestClient, env: Env) -> None:
+    response = laptop.post(
+        "/setup/resume",
+        content=b"x",
+        headers={"Content-Length": str(50 * 1024 * 1024), "Content-Type": "multipart/form-data"},
+    )
+    assert response.status_code == 413
+    assert "content-security-policy" in response.headers
+    assert env.resumes.imports == []

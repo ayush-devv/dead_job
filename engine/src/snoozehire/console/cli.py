@@ -56,13 +56,31 @@ def serve(
     if mode is RunMode.LAPTOP:
         typer.echo("Sign in with: snoozehire console open")
     # proxy_headers stays off: the trusted-proxy check needs the real TCP peer (ADR-0007).
+    # The log config redacts ?token= so the sign-in link never reaches the logs (SEC1).
     uvicorn.run(
         create_app(deps, settings),
         host=host,
         port=port,
         proxy_headers=False,
         server_header=False,
+        log_config=uvicorn_log_config(),
     )
+
+
+def uvicorn_log_config() -> dict[str, object]:
+    """uvicorn's default logging config with :class:`RedactTokenFilter` on every handler."""
+    import copy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config: dict[str, object] = copy.deepcopy(LOGGING_CONFIG)
+    config["filters"] = {"redact_tokens": {"()": "snoozehire.console.logs.RedactTokenFilter"}}
+    handlers = config.get("handlers")
+    if isinstance(handlers, dict):
+        for handler in handlers.values():  # pyright: ignore[reportUnknownVariableType]
+            if isinstance(handler, dict):
+                handler["filters"] = ["redact_tokens"]
+    return config
 
 
 @app.command("open")

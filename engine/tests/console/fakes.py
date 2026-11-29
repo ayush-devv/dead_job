@@ -69,7 +69,9 @@ class InMemorySecretStore:
 class RecordingRunController:
     """A :class:`RunController` that records what the console asked for."""
 
-    runs: list[tuple[str, ModuleName | None]] = field(default_factory=list[tuple[str, ModuleName | None]])
+    runs: list[tuple[str, ModuleName | None]] = field(
+        default_factory=list[tuple[str, ModuleName | None]]
+    )
     resumed: list[tuple[str, str, str | None, dict[str, str]]] = field(
         default_factory=list[tuple[str, str, str | None, dict[str, str]]]
     )

@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+from collections.abc import Mapping
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from snoozehire.console.app import create_app
+from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts.connectors import Notification, NotificationKind
 from snoozehire.contracts.jobs import LifecycleState, ParkInfo, ParkReason
-from tests.console.conftest import ASHA, BO, Env, csrf_of, seed, server_client
+from tests.console.conftest import (
+    ASHA,
+    BO,
+    Env,
+    csrf_of,
+    laptop_client,
+    seed,
+    server_client,
+)
+from tests.console.fakes import RecordingRunController
 
 _S = LifecycleState
 
 
 def _parked(reason: ParkReason = ParkReason.SIGN_IN_REQUIRED, step: str = "fill_form") -> ParkInfo:
-    return ParkInfo(reason=reason, detail="the portal asked to sign in", action="sign in", step=step)
+    return ParkInfo(
+        reason=reason, detail="the portal asked to sign in", action="sign in", step=step
+    )
 
 
 def test_page_lists_parked_unknown_and_alerts(laptop: TestClient, env: Env) -> None:
@@ -24,12 +39,17 @@ def test_page_lists_parked_unknown_and_alerts(laptop: TestClient, env: Env) -> N
     seed(env.store, "asha", "Fine Role", "Gamma Testbed", state=_S.SUBMITTED)
     asyncio.run(
         env.dispatcher.notify(
-            Notification(member_id="asha", kind=NotificationKind.INTERVIEW, title="Interview invite")
+            Notification(
+                member_id="asha", kind=NotificationKind.INTERVIEW, title="Interview invite"
+            )
         )
     )
     page = laptop.get("/attention").text
-    assert "Parked Role" in page and "sign in" in page and "fill_form" in page
-    assert "Unknown Role" in page and "It was submitted" in page
+    assert "Parked Role" in page
+    assert "sign in" in page
+    assert "fill_form" in page
+    assert "Unknown Role" in page
+    assert "It was submitted" in page
     assert "Fine Role" not in page
     assert "Interview invite" in page
 
@@ -43,7 +63,8 @@ def test_resume_unparks_and_hands_step_to_spine(laptop: TestClient, env: Env) ->
     )
     assert response.status_code == 303
     stored = asyncio.run(env.store.get("asha", opp.id))
-    assert stored is not None and stored.parked is None
+    assert stored is not None
+    assert stored.parked is None
     assert env.runner.resumed == [("asha", opp.id, "fill_form", {"note": "signed in again"})]
     assert "console.attention.resume" in env.actions()
 
@@ -70,7 +91,8 @@ def test_resume_is_refused_while_kill_switch_is_on(laptop: TestClient, env: Env)
     laptop.post(f"/attention/{opp.id}/resolve", data={"action": "resume", "csrf_token": token})
     assert env.runner.resumed == []
     stored = asyncio.run(env.store.get("asha", opp.id))
-    assert stored is not None and stored.parked is not None
+    assert stored is not None
+    assert stored.parked is not None
     assert "kill switch is on" in laptop.get("/attention").text
 
 
@@ -108,7 +130,8 @@ def test_skip_after_submit_withdraws(server_app: FastAPI, env: Env) -> None:
     token = csrf_of(client, "/attention")
     client.post(f"/attention/{opp.id}/resolve", data={"action": "skip", "csrf_token": token})
     stored = asyncio.run(env.store.get("asha", opp.id))
-    assert stored is not None and stored.state is _S.WITHDRAWN
+    assert stored is not None
+    assert stored.state is _S.WITHDRAWN
 
 
 def test_skip_of_terminal_job_is_refused(laptop: TestClient, env: Env) -> None:
@@ -125,7 +148,8 @@ def test_confirm_submitted_moves_unknown_to_submitted(laptop: TestClient, env: E
         f"/attention/{opp.id}/resolve", data={"action": "confirm_submitted", "csrf_token": token}
     )
     stored = asyncio.run(env.store.get("asha", opp.id))
-    assert stored is not None and stored.state is _S.SUBMITTED
+    assert stored is not None
+    assert stored.state is _S.SUBMITTED
     assert stored.applied_at is not None
     assert env.runner.resumed == []  # never retried (R1)
 
@@ -137,7 +161,8 @@ def test_confirm_submitted_only_for_unknown(laptop: TestClient, env: Env) -> Non
         f"/attention/{opp.id}/resolve", data={"action": "confirm_submitted", "csrf_token": token}
     )
     stored = asyncio.run(env.store.get("asha", opp.id))
-    assert stored is not None and stored.state is _S.PREPARED
+    assert stored is not None
+    assert stored.state is _S.PREPARED
 
 
 def test_htmx_resolve_returns_fragment(laptop: TestClient, env: Env) -> None:
@@ -172,7 +197,8 @@ def test_member_cannot_resolve_another_members_job(server_app: FastAPI, env: Env
         )
         assert response.status_code == 404
     stored = asyncio.run(env.store.get("bo", theirs.id))
-    assert stored is not None and stored.parked is not None
+    assert stored is not None
+    assert stored.parked is not None
     assert env.runner.resumed == []
     bo = server_client(server_app, BO.tailscale_login)
     assert "Bo Role" in bo.get("/attention").text
@@ -206,3 +232,30 @@ def test_member_cannot_dismiss_another_members_alert(server_app: FastAPI, env: E
     response = asha.post(f"/attention/alerts/{record.id}/dismiss", data={"csrf_token": token})
     assert response.status_code == 404
     assert asyncio.run(env.log.recent("bo"))
+
+
+class _BrokenRunner(RecordingRunController):
+    async def resume_parked(
+        self,
+        member_id: str,
+        opportunity_id: str,
+        *,
+        step: str | None,
+        inputs: Mapping[str, str],
+    ) -> None:
+        msg = "spine unavailable"
+        raise RuntimeError(msg)
+
+
+def test_resume_reparks_when_the_spine_refuses(env: Env, laptop_settings: ConsoleSettings) -> None:
+    deps = dataclasses.replace(env.deps, runner=_BrokenRunner())
+    client = laptop_client(create_app(deps, laptop_settings))
+    opp = seed(env.store, "asha", "SDE", "Acme Testbed", parked=_parked())
+    token = csrf_of(client, "/attention")
+    client.post(f"/attention/{opp.id}/resolve", data={"action": "resume", "csrf_token": token})
+    stored = asyncio.run(env.store.get("asha", opp.id))
+    assert stored is not None
+    assert stored.parked is not None
+    assert stored.parked.step == "fill_form"
+    assert "it stays parked" in client.get("/attention").text
+    assert env.audit.events[-1].outcome == "failed"

@@ -43,7 +43,9 @@ def test_hsts_in_server_mode(server_app: FastAPI) -> None:
 def test_static_css_is_served_and_cacheable(laptop: TestClient) -> None:
     response = laptop.get("/static/app.css")
     assert response.status_code == 200
-    assert "cache-control" not in response.headers or response.headers["cache-control"] != "no-store"
+    assert (
+        "cache-control" not in response.headers or response.headers["cache-control"] != "no-store"
+    )
 
 
 def test_healthz_reveals_nothing(laptop_app: FastAPI) -> None:
@@ -65,7 +67,8 @@ def test_404_renders_page(laptop: TestClient) -> None:
     assert response.status_code == 404
     assert "Not found" in response.text
     htmx = laptop.get("/nope", headers={"HX-Request": "true"})
-    assert htmx.status_code == 404 and "<html" not in htmx.text
+    assert htmx.status_code == 404
+    assert "<html" not in htmx.text
 
 
 def test_no_docs_or_openapi(laptop: TestClient) -> None:
@@ -75,7 +78,7 @@ def test_no_docs_or_openapi(laptop: TestClient) -> None:
 
 def test_body_carries_csrf_for_htmx(laptop: TestClient) -> None:
     page = laptop.get("/sheet").text
-    assert "hx-headers='{\"X-CSRF-Token\": \"" in page
+    assert 'hx-headers=\'{"X-CSRF-Token": "' in page
 
 
 # --------------------------------------------------------------------------- settings model
@@ -90,9 +93,7 @@ def test_laptop_mode_needs_a_long_token() -> None:
 
 def test_session_secret_must_be_long() -> None:
     with pytest.raises(ValidationError):
-        ConsoleSettings(
-            mode=RunMode.SERVER, session_secret=SecretStr("too-short")
-        )
+        ConsoleSettings(mode=RunMode.SERVER, session_secret=SecretStr("too-short"))
 
 
 def test_novnc_template_must_be_https() -> None:
@@ -112,10 +113,13 @@ def test_novnc_template_must_be_https() -> None:
 
 
 def test_mode_defaults() -> None:
-    laptop = ConsoleSettings(session_secret=SecretStr(SESSION_SECRET), laptop_token=SecretStr(LAPTOP_TOKEN))
+    laptop = ConsoleSettings(
+        session_secret=SecretStr(SESSION_SECRET), laptop_token=SecretStr(LAPTOP_TOKEN)
+    )
     assert laptop.hosts == ("127.0.0.1", "localhost")
     assert not laptop.cookies_secure
-    assert laptop.novnc_url("asha") is None and laptop.frame_origin() is None
+    assert laptop.novnc_url("asha") is None
+    assert laptop.frame_origin() is None
     server = ConsoleSettings(mode=RunMode.SERVER, session_secret=SecretStr(SESSION_SECRET))
     assert server.hosts == ("*",)
     assert server.cookies_secure
@@ -141,12 +145,14 @@ def test_load_or_create_secret_is_private_and_stable(tmp_path: Path) -> None:
 def test_rate_limiter_window_and_reset() -> None:
     now = [0.0]
     limiter = SlidingWindowLimiter(2, 10, clock=lambda: now[0], max_keys=3)
-    assert limiter.allow("a") and limiter.allow("a")
+    assert limiter.allow("a")
+    assert limiter.allow("a")
     assert not limiter.allow("a")
     now[0] = 10.5
     assert limiter.allow("a")
     limiter.reset("a")
-    assert limiter.allow("a") and limiter.allow("a")
+    assert limiter.allow("a")
+    assert limiter.allow("a")
     for key in ("b", "c", "d", "e"):
         assert limiter.allow(key)
     with pytest.raises(ValueError, match="max_events"):

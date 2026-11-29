@@ -97,12 +97,17 @@ def create_app(deps: ConsoleDeps, settings: ConsoleSettings) -> FastAPI:
         app.include_router(webhook_router)
 
     csp = _csp(settings)
+    body_limit = settings.max_upload_bytes + 256 * 1024
 
     @app.middleware("http")
     async def _security_headers(  # pyright: ignore[reportUnusedFunction]
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        response = await call_next(request)
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > body_limit:
+            response: Response = HTMLResponse("Request too large.", status_code=413)
+        else:
+            response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy", csp)
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")

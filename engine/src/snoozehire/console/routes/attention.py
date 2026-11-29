@@ -114,7 +114,20 @@ async def _apply(
             raise _Refused(msg)
         await deps.store.unpark(member, opportunity.id, resolution=note or "resolved in console")
         inputs = {k: v for k, v in (("answer", answer), ("note", note)) if v}
-        await deps.runner.resume_parked(member, opportunity.id, step=parked.step, inputs=inputs)
+        try:
+            await deps.runner.resume_parked(member, opportunity.id, step=parked.step, inputs=inputs)
+        except Exception:
+            # The spine did not take the job: park it again so it is not lost (H9).
+            await deps.store.park(member, opportunity.id, parked)
+            await audit(
+                request,
+                principal,
+                "console.attention.resume",
+                target=opportunity.id,
+                outcome="failed",
+            )
+            msg = "Could not hand the job back to the engine; it stays parked. Try again."
+            raise _Refused(msg) from None
         await audit(
             request,
             principal,

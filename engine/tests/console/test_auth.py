@@ -125,7 +125,8 @@ def test_server_identity_header_maps_to_member(server_app: FastAPI) -> None:
     assert response.status_code == 200
     assert "Asha Test" in response.text
     cookie = response.headers["set-cookie"].lower()
-    assert "secure" in cookie and "samesite=strict" in cookie
+    assert "secure" in cookie
+    assert "samesite=strict" in cookie
 
 
 def test_server_login_match_is_case_insensitive(server_app: FastAPI) -> None:
@@ -187,9 +188,7 @@ def test_member_cannot_open_admin(server_app: FastAPI) -> None:
     client = server_client(server_app, ASHA.tailscale_login)
     assert client.get("/admin").status_code == 403
     token = csrf_of(client)
-    response = client.post(
-        "/admin/kill-switch", data={"action": "engage", "csrf_token": token}
-    )
+    response = client.post("/admin/kill-switch", data={"action": "engage", "csrf_token": token})
     assert response.status_code == 403
 
 
