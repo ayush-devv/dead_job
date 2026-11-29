@@ -23,11 +23,13 @@ production).
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +44,7 @@ from snoozehire.contracts.config import ConfigProvider, RunMode
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.driver import BrainDriver, ProcessRunner
 from snoozehire.contracts.jobs import PortalKind
+from snoozehire.contracts.policy import KillSwitchState
 from snoozehire.contracts.tools import ToolName
 from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
 from snoozehire.mail.connector import ImapSmtpConnector
@@ -83,6 +86,18 @@ from .outreach import EngineOutreach, MemberSendEmail
 from .sessions import BrowserSessionFactory, RunSessionProvider, SessionServices
 
 __all__ = ["Engine", "EngineSettings", "MailFactory", "build_engine", "playbook_for"]
+
+_log = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class Cancellable(Protocol):
+    """A driver that can kill its running model processes (H7)."""
+
+    async def cancel(self, member_id: str | None = None) -> int:
+        """Kill the member's running steps (every member's when None)."""
+        ...
+
 
 type MailFactory = Callable[[MemberId], MailConnector | None]
 """Returns one member's mail connector, or None when mail is not set up."""
@@ -208,6 +223,25 @@ class Engine:
         """Every tool with a registered handler."""
         return self.registry.names()
 
+    async def halt_runs(self, member_id: MemberId | None, reason: str) -> int:
+        """Stop running model work now (H7): revoke the job tokens of one member (every
+        member when None) and kill their running ``claude`` processes. The kill switch
+        calls this the moment it is engaged in this process; returns the processes
+        killed."""
+        if member_id is None:
+            revoked = self.tokens.revoke_all()
+        else:
+            revoked = self.tokens.revoke_member(member_id)
+        killed = await self.driver.cancel(member_id) if isinstance(self.driver, Cancellable) else 0
+        _log.warning(
+            "kill switch for %s (%s): %d token(s) revoked, %d run(s) killed",
+            member_id or "everyone",
+            reason,
+            revoked,
+            killed,
+        )
+        return killed
+
     async def close(self) -> None:
         """Stop the tool server and the browsers, and dispose of the database engine."""
         try:
@@ -310,7 +344,9 @@ def build_engine(
     # MCP tools (ADR-0003): every handler reaches only its own run (TM9).
     runs = ActiveRuns()
     tokens = JobTokenService(clock=clock)
-    registry = HandlerRegistry(audit=audit)
+    # H7: every tool call re-reads the kill switch, so an engage in any process stops a
+    # running model run's tools at once.
+    registry = HandlerRegistry(audit=audit, kill_switch=policy.kill_switch)
     register_spine_tools(registry, runs)
     register_browser_tools(registry, RunSessionProvider(runs))
     register_profile_tools(registry, answers.lookup)
@@ -397,7 +433,7 @@ def build_engine(
         clock=clock,
         adapter_health=auto_pause,
     )
-    return Engine(
+    engine = Engine(
         settings=settings,
         db=db,
         configs=configs,
@@ -424,3 +460,10 @@ def build_engine(
         send_email=send_email,
         outreach=outreach,
     )
+
+    async def on_kill(state: KillSwitchState) -> None:
+        await engine.halt_runs(state.member_id, state.reason)
+
+    # H7: engaging the switch (console, WhatsApp, the runtime) stops running work now.
+    policy.kill_switch.add_listener(on_kill)
+    return engine

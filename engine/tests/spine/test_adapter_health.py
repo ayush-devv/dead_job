@@ -232,3 +232,29 @@ async def test_repeated_adapter_failures_pause_apply(
     paused = [n for n in h.notifier.sent if "adapter failures" in n.title]
     assert len(paused) == 1
     assert "greenhouse" in paused[0].body
+
+
+async def test_a_run_the_kill_switch_cut_short_is_stopped_not_a_failure(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    """H7: the kill switch killed the model run, so the apply step ended FAILED. That is
+    a stop, not a failure of the adapter (R4) or of the job (BF9): nothing is counted,
+    no backoff, and the job waits as it was."""
+    health = RecordingHealth()
+    services = replace(h.services(), adapter_health=health)
+
+    async def killed_mid_run(job: ApplyJob) -> ApplyOutcome:
+        await h.policy.kill_switch.engage(member_id=ASHA, reason="member pressed stop", actor="x")
+        return failed("cancelled: the kill switch stopped this run (H7)", adapter=TIER2_ADAPTER)
+
+    h.executor.queue(killed_mid_run)
+    opp = await h.eligible(_posting(sample_posting, 1))
+    h.script_good_run()
+
+    report = await JobWorkflow(services).run(ASHA, opp.id)
+
+    assert report.status is JobRunStatus.STOPPED, report.model_dump_json()
+    assert health.results == []
+    attempt = await services.attempt_ledger().get(ASHA, opp.id)
+    assert attempt.apply_started_at is None  # no BF2 re-check park on the next run
+    assert attempt.due(h.clock())  # no BF9 backoff

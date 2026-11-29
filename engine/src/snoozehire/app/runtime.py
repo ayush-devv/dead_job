@@ -5,11 +5,17 @@ H1, H3, H7, H10, PV3, TM7).
 
 1. the engine's MCP tool server (tier-2 runs connect to it with per-job tokens);
 2. the DBOS spine (:class:`DbosSpine`) on the engine's database, sharing the engine's
-   job-token service so :meth:`halt` revokes the tokens of running jobs;
+   job-token service so a halt revokes the tokens of running jobs;
 3. every member's module schedules in their own time zone (H1);
 4. the maintenance timer (:class:`~snoozehire.app.maintenance.RuntimeMaintenance`):
    keep-awake while a run window is open (H10, laptop mode) and the daily retention
-   prune of third-party personal data (PV3).
+   prune of third-party personal data (PV3);
+5. the kill switch (H7): engaging it anywhere stops in-flight work, not only new work.
+   An engage in this process (console, WhatsApp, :meth:`EngineRuntime.halt`) reaches a
+   listener at once; an engage from another process (``snoozehire policy kill``) is
+   found by a short-interval watcher. Either way the engine revokes the member's job
+   tokens and kills their running model processes, and the spine cancels their
+   unfinished job workflows. Every MCP tool call also re-reads the switch.
 
 ``snoozehire console serve`` runs it for the lifetime of the console process (laptop
 and team server, ADR-0011). The apply tick is built into the spine; other modules plug
@@ -23,8 +29,10 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Mapping
+from datetime import datetime
 
 from snoozehire.contracts._base import MemberId, OpportunityId
+from snoozehire.contracts.policy import KillSwitchState
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.dbos_runtime import DbosSpine
 from snoozehire.spine.lanes import QueueLimits
@@ -37,14 +45,17 @@ from .maintenance import MemberLister, RuntimeMaintenance
 __all__ = ["EngineRuntime", "MemberLister"]
 
 _log = logging.getLogger(__name__)
+_GLOBAL = "*"
 
 
 class EngineRuntime:
-    """Starts and stops the tool server, the DBOS spine, the schedules and the
-    maintenance timer.
+    """Starts and stops the tool server, the DBOS spine, the schedules, the maintenance
+    timer and the kill-switch watcher.
 
     ``keep_awake`` is the H10 hold the maintenance timer manages; pass one in laptop
     mode (``build_console_deps`` does), leave it None on a server or in tests.
+    ``kill_switch_poll_s`` is how often the switch is re-read for an engage made by
+    another process (H7).
     """
 
     def __init__(
@@ -59,6 +70,7 @@ class EngineRuntime:
         extra_config: Mapping[str, object] | None = None,
         keep_awake: KeepAwakeController | None = None,
         maintenance_interval_s: float = 60.0,
+        kill_switch_poll_s: float = 2.0,
     ) -> None:
         self.engine = engine
         self._members = members
@@ -76,17 +88,24 @@ class EngineRuntime:
         self.maintenance = RuntimeMaintenance.for_engine(engine, members, keep_awake=keep_awake)
         self._maintenance_interval = max(maintenance_interval_s, 0.01)
         self._maintenance_task: asyncio.Task[None] | None = None
+        self._kill_poll = max(kill_switch_poll_s, 0.01)
+        self._kill_task: asyncio.Task[None] | None = None
+        self._halted: dict[str, datetime] = {}
+        """The engage (``changed_at``) each scope was last halted for."""
+        self._last_cancelled = 0
         self.running = False
 
     async def start(self) -> None:
         """Start the tool server, launch DBOS (recovering unfinished jobs, H3), apply
-        every active member's schedules (H1) and start the maintenance timer."""
+        every active member's schedules (H1), then the maintenance timer and the
+        kill-switch watcher."""
         await self.engine.start()
         await self.spine.start()
         self.running = True
         configs = [self.engine.configs.get(member) for member in await self._members()]
         await self.spine.apply_schedules(configs)
         self.start_maintenance()
+        await self.start_kill_switch_watch()
 
     def start_maintenance(self) -> None:
         """Start the maintenance timer: a tick now, then every interval (H10, PV3)."""
@@ -110,21 +129,89 @@ class EngineRuntime:
                 await task
         await self.maintenance.close()
 
+    # ------------------------------------------------------------------ kill switch (H7)
+
+    async def start_kill_switch_watch(self) -> None:
+        """Listen for engages in this process and watch the stored switch for engages
+        from other processes. A switch already engaged at start only blocks new work
+        (every job, tick and tool call checks it); nothing is running yet to stop."""
+        switch = self.engine.policy.kill_switch
+        for scope in [None, *await self._members()]:
+            state = await switch.state(scope)
+            if state.engaged:
+                self._halted[scope or _GLOBAL] = state.changed_at
+        switch.add_listener(self._on_engage)
+        if self._kill_task is None or self._kill_task.done():
+            self._kill_task = asyncio.create_task(self._watch_kill_switch())
+
+    async def stop_kill_switch_watch(self) -> None:
+        """Stop listening for and watching the kill switch."""
+        self.engine.policy.kill_switch.remove_listener(self._on_engage)
+        task, self._kill_task = self._kill_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _on_engage(self, state: KillSwitchState) -> None:
+        """An engage in this process: the engine's own listener already revoked the
+        tokens and killed the model runs; cancel the job workflows too."""
+        self._halted[state.member_id or _GLOBAL] = state.changed_at
+        self._last_cancelled = await self._cancel_workflows(state)
+
+    async def _cancel_workflows(self, state: KillSwitchState) -> int:
+        if not self.running:
+            return 0
+        return await self.spine.halt(state.member_id, state.reason)
+
+    async def check_kill_switch(self) -> list[KillSwitchState]:
+        """Halt every scope whose switch was engaged since it was last halted (an engage
+        from another process); returns the states it acted on."""
+        switch = self.engine.policy.kill_switch
+        acted: list[KillSwitchState] = []
+        for scope in [None, *await self._members()]:
+            key = scope or _GLOBAL
+            state = await switch.state(scope)
+            if not state.engaged:
+                self._halted.pop(key, None)
+                continue
+            if self._halted.get(key) == state.changed_at:
+                continue
+            self._halted[key] = state.changed_at
+            await self.engine.halt_runs(scope, state.reason)
+            self._last_cancelled = await self._cancel_workflows(state)
+            acted.append(state)
+        return acted
+
+    async def _watch_kill_switch(self) -> None:
+        while True:
+            try:
+                await self.check_kill_switch()
+            except Exception:
+                _log.exception("kill switch watch failed")
+            await asyncio.sleep(self._kill_poll)
+
+    # ------------------------------------------------------------------ jobs
+
     async def submit(self, member_id: MemberId, opportunity_id: OpportunityId) -> JobTicket:
         """Queue one job durably (at most one active workflow per opportunity)."""
         return await self.spine.submit_job(member_id, opportunity_id)
 
     async def halt(self, member_id: MemberId | None, reason: str) -> int:
-        """Kill switch (H7): engage it, revoke job tokens and cancel queued jobs."""
+        """Kill switch (H7): engage it. Its listeners revoke the job tokens, kill the
+        running model processes and cancel unfinished job workflows at once; returns
+        how many workflows were cancelled."""
+        self._last_cancelled = 0
         await self.engine.policy.kill_switch.engage(
             member_id=member_id, reason=reason, actor="engine"
         )
-        return await self.spine.halt(member_id, reason)
+        return self._last_cancelled
 
     async def stop(self) -> None:
-        """Stop the maintenance timer, DBOS (unfinished jobs resume at the next start)
-        and the engine."""
+        """Stop the watchers, DBOS (unfinished jobs resume at the next start) and the
+        engine."""
         try:
+            await self.stop_kill_switch_watch()
             await self.stop_maintenance()
             if self.running:
                 await self.spine.stop()

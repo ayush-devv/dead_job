@@ -47,5 +47,6 @@ async def test_durable_spine_applies_once_and_halts(world: World) -> None:
         await runtime.halt(MEMBER, "member pressed stop")
         assert await world.engine.policy.kill_switch.is_engaged(MEMBER)
     finally:
+        await runtime.stop_kill_switch_watch()
         await runtime.stop_maintenance()
         await runtime.spine.stop()  # the world fixture closes the engine

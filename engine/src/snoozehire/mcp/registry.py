@@ -5,10 +5,13 @@
 Every call is checked in this order, and audited whatever the outcome:
 
 1. the job token's claims allow the tool and have not expired (TM9);
-2. a handler is registered for it;
-3. the arguments validate against the tool's input model, which forbids extra
+2. the kill switch is not engaged for the token's member (H7). It is read from the
+   database on every call, so an engage from any process stops a running model run's
+   tools at once, whatever the tool;
+3. a handler is registered for it;
+4. the arguments validate against the tool's input model, which forbids extra
    fields (S3);
-4. the handler runs with the verified :class:`ToolContext`; it must scope everything
+5. the handler runs with the verified :class:`ToolContext`; it must scope everything
    to ``ctx.claims`` (TM2) and return the tool's output model.
 
 Audit records carry the argument *names* and a digest of the arguments, never their
@@ -24,8 +27,8 @@ from typing import Any
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from snoozehire.contracts.errors import SnoozeHireError, ToolAuthError
-from snoozehire.contracts.policy import AuditEvent, AuditSink
+from snoozehire.contracts.errors import KillSwitchEngaged, SnoozeHireError, ToolAuthError
+from snoozehire.contracts.policy import AuditEvent, AuditSink, KillSwitch
 from snoozehire.contracts.tools import (
     TOOL_SPECS,
     JobTokenClaims,
@@ -71,9 +74,12 @@ def _args_digest(arguments: Mapping[str, JsonValue]) -> str:
 class HandlerRegistry:
     """Maps tool names to handlers and dispatches calls (implements ``ToolRegistry``)."""
 
-    def __init__(self, *, audit: AuditSink | None = None) -> None:
+    def __init__(
+        self, *, audit: AuditSink | None = None, kill_switch: KillSwitch | None = None
+    ) -> None:
         self._handlers: dict[ToolName, ToolHandler[Any, BaseModel]] = {}
         self._audit = audit
+        self._kill_switch = kill_switch
 
     def register[I: BaseModel, O: BaseModel](
         self, name: ToolName, handler: ToolHandler[I, O]
@@ -104,7 +110,8 @@ class HandlerRegistry:
         """Authorise, validate, run and audit one tool call; return JSON-safe output.
 
         Raises :class:`ToolAuthError` when the token does not allow ``name``,
-        :class:`ToolNotRegistered`, :class:`ToolInputInvalid`, or whatever
+        :class:`KillSwitchEngaged`, :class:`ToolNotRegistered`,
+        :class:`ToolInputInvalid`, or whatever
         :class:`SnoozeHireError` the handler raises (gate refusals, parks...).
         """
         spec = TOOL_SPECS[name]
@@ -112,6 +119,11 @@ class HandlerRegistry:
             await self._record(ctx, name, arguments, "refused:tool_auth")
             msg = f"this run is not allowed to call {name.value}"
             raise ToolAuthError(msg)
+        switch = self._kill_switch
+        if switch is not None and await switch.is_engaged(ctx.claims.member_id):
+            await self._record(ctx, name, arguments, "refused:kill_switch")
+            msg = "the kill switch is engaged: this run is stopped (H7)"
+            raise KillSwitchEngaged(msg)
         handler = self._handlers.get(name)
         if handler is None:
             await self._record(ctx, name, arguments, "refused:tool_not_registered")

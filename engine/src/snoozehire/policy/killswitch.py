@@ -3,12 +3,18 @@ module of every process immediately (H7).
 
 ``scope`` is ``"*"`` for the global switch or a member ID; the global switch stops
 every member.
+
+Work already running is stopped by listeners (:meth:`SqlKillSwitch.add_listener`): the
+engine registers one that revokes job tokens, kills running model processes and
+cancels job workflows the moment the switch is engaged in this process. An engage from
+another process (the CLI) is picked up by the engine runtime's watcher, and every MCP
+tool call checks the stored switch itself.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import cast
 
@@ -20,9 +26,12 @@ from snoozehire.contracts.policy import AuditEvent, AuditSink, KillSwitchState
 from snoozehire.store.db import Database, insert_ignore
 from snoozehire.store.models import ALL, KillSwitchRow
 
-__all__ = ["SqlKillSwitch"]
+__all__ = ["KillSwitchListener", "SqlKillSwitch"]
 
 _log = logging.getLogger(__name__)
+
+type KillSwitchListener = Callable[[KillSwitchState], Awaitable[None]]
+"""Called with the new state after the switch is engaged in this process (H7)."""
 
 
 class SqlKillSwitch:
@@ -40,6 +49,24 @@ class SqlKillSwitch:
         self._audit = audit
         self._notifier = notifier
         self._clock = clock
+        self._listeners: list[KillSwitchListener] = []
+
+    def add_listener(self, listener: KillSwitchListener) -> None:
+        """Call ``listener`` after every engage in this process, to stop running work at
+        once (H7). A failing listener is logged; the switch stays engaged."""
+        self._listeners.append(listener)
+
+    def remove_listener(self, listener: KillSwitchListener) -> None:
+        """Stop calling ``listener`` (a no-op when it is not registered)."""
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    async def _tell_listeners(self, state: KillSwitchState) -> None:
+        for listener in list(self._listeners):
+            try:
+                await listener(state)
+            except Exception:
+                _log.exception("a kill switch listener failed")
 
     async def _set(
         self, member_id: str | None, *, engaged: bool, reason: str, actor: str
@@ -101,8 +128,11 @@ class SqlKillSwitch:
                 _log.exception("could not notify about the kill switch")
 
     async def engage(self, *, member_id: str | None, reason: str, actor: str) -> KillSwitchState:
-        """Engage globally (``member_id`` None) or for one member."""
-        return await self._set(member_id, engaged=True, reason=reason, actor=actor)
+        """Engage globally (``member_id`` None) or for one member, then tell the
+        listeners so running work stops now, not at its next check (H7)."""
+        state = await self._set(member_id, engaged=True, reason=reason, actor=actor)
+        await self._tell_listeners(state)
+        return state
 
     async def release(self, *, member_id: str | None, actor: str) -> KillSwitchState:
         """Release the switch at the same scope."""

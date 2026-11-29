@@ -26,7 +26,9 @@ Code docs read for ADR-0001 but are **settings**, because they are verified live
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -34,7 +36,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Protocol, cast, runtime_checkable
 
 from jsonschema import Draft202012Validator
 from jsonschema import validate as validate_json_schema
@@ -59,8 +61,10 @@ from snoozehire.mcp.server import MCP_SERVER_NAME
 from .prompt import render_prompt
 
 __all__ = [
+    "CANCELLED",
     "TOKEN_INVALID",
     "AsyncioProcessRunner",
+    "CancellableRunner",
     "ClaudeCodeDriver",
     "ClaudeCodeSettings",
     "CliResult",
@@ -71,9 +75,14 @@ __all__ = [
     "parse_cli_output",
 ]
 
+_log = logging.getLogger(__name__)
+
 TOKEN_INVALID = "token_invalid"  # noqa: S105 - an error label, not a secret
 """Prefix of :attr:`StepResult.error` when the member's Claude token is missing or
 rejected; the spine parks the job and alerts the member (TM3, E6)."""
+
+CANCELLED = "cancelled"
+"""Prefix of :attr:`StepResult.error` when the kill switch killed the run (H7)."""
 
 _SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _AUTH_HINTS = (
@@ -195,7 +204,22 @@ class AsyncioProcessRunner:
             proc.kill()
             out, err = await proc.communicate()
             return ProcessResult(proc.returncode, _decode(out), _decode(err), timed_out=True)
+        except asyncio.CancelledError:
+            # The kill switch (H7) or a shutdown: the child must not keep running.
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            raise
         return ProcessResult(proc.returncode, _decode(out), _decode(err))
+
+
+@runtime_checkable
+class CancellableRunner(Protocol):
+    """A process runner that can kill every run it started itself (a worker
+    supervisor, H7); a local runner is stopped by cancelling its task instead."""
+
+    async def cancel_all(self) -> int:
+        """Kill every run; returns how many were killed."""
+        ...
 
 
 def _decode(data: bytes | None) -> str:
@@ -395,6 +419,49 @@ class ClaudeCodeDriver:
         self._secrets = secrets
         self._tool_access = tool_access
         self._runner: ProcessRunner = runner or AsyncioProcessRunner()
+        self._active: dict[str, set[asyncio.Task[ProcessResult]]] = {}
+
+    async def cancel(self, member_id: str | None = None) -> int:
+        """Kill the running ``claude`` processes of one member (every member when None):
+        the kill switch (H7). Each killed step returns a ``cancelled`` error result."""
+        members = list(self._active) if member_id is None else [member_id]
+        tasks = [t for m in members for t in self._active.get(m, ()) if not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks and isinstance(self._runner, CancellableRunner):
+            try:  # a worker supervisor kills the remote process itself
+                await self._runner.cancel_all()
+            except Exception:
+                _log.exception("could not cancel the worker's runs")
+        return len(tasks)
+
+    async def _launch(
+        self,
+        member_id: str,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        cwd: Path,
+        stdin: str,
+        timeout_s: float,
+    ) -> ProcessResult | None:
+        """Run the process as a task :meth:`cancel` can kill; None when it was killed."""
+        task = asyncio.ensure_future(
+            self._runner.run(argv, env=env, cwd=cwd, stdin=stdin, timeout_s=timeout_s)
+        )
+        active = self._active.setdefault(member_id, set())
+        active.add(task)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise  # the caller itself is being cancelled: let it unwind
+            return None
+        finally:
+            active.discard(task)
+            if not active:
+                self._active.pop(member_id, None)
 
     @property
     def name(self) -> str:
@@ -514,13 +581,20 @@ class ClaudeCodeDriver:
             argv = build_argv(
                 spec, self._settings, system_prompt=prompt.system, model=model, mcp_config=mcp_path
             )
-            process = await self._runner.run(
+            process = await self._launch(
+                spec.member_id,
                 argv,
                 env=self._env(home, config, token),
                 cwd=work,
                 stdin=prompt.user,
                 timeout_s=spec.timeout_s,
             )
+            if process is None:
+                return StepResult.failed(
+                    StepStatus.ERROR,
+                    f"{CANCELLED}: the kill switch stopped this run (H7)",
+                    usage=none,
+                )
         finally:
             if grant is not None and access is not None:
                 access.release(grant)

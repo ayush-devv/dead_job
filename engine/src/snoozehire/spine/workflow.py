@@ -626,6 +626,14 @@ class JobWorkflow:
             # half-done to re-check. Any other exception is treated like a crash.
             await self._end_apply(member_id, opportunity_id)
             raise
+        if outcome.status is ApplyStatus.FAILED:
+            # H7: a run the kill switch (or a pause) cut short is stopped, not a failure
+            # of the adapter (R4) or of the job (BF9). FAILED means nothing was submitted.
+            try:
+                await self._ensure_running(member_id)
+            except (KillSwitchEngaged, ModulePaused):
+                await self._end_apply(member_id, opportunity_id)
+                raise
         return _dump(outcome)
 
     # ------------------------------------------------------------------ record
