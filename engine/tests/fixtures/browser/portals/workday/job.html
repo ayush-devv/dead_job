@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic single-page fixture shaped like a Workday candidate flow (*.myworkdayjobs.com). -->
+<head><meta charset="utf-8"><title>Backend Engineer II - Acme Careers Testbed Careers</title></head>
+<body>
+<div id="job" class="step">
+  <h2 data-automation-id="jobPostingHeader">Backend Engineer II</h2>
+  <a data-automation-id="adventureButton" href="#" onclick="show('choice'); return false">Apply</a>
+</div>
+<div id="choice" class="step" hidden>
+  <h2>Start Your Application</h2>
+  <a data-automation-id="applyManually" href="#" onclick="show(signIn ? 'signin' : 'myinfo'); return false">Apply Manually</a>
+</div>
+<div id="signin" class="step" hidden>
+  <h2>Sign In</h2>
+  <label for="wd-email">Email Address</label><input id="wd-email" data-automation-id="email" type="email">
+  <label for="wd-password">Password</label><input id="wd-password" data-automation-id="password" type="password">
+  <button type="button" data-automation-id="signInSubmitButton" onclick="show('myinfo')">Sign In</button>
+</div>
+<div id="myinfo" class="step" hidden>
+  <h2>My Information</h2>
+  <label for="source--source">How Did You Hear About Us? *</label>
+  <button type="button" id="source--source" data-automation-id="sourceDropdown" aria-haspopup="listbox" onclick="document.getElementById('list').hidden=false">Select One</button>
+  <div id="list" role="listbox" hidden>
+    <div role="option" data-automation-id="promptOption" data-automation-label="Company Website" onclick="choose(this)">Company Website</div>
+    <div role="option" data-automation-id="promptOption" data-automation-label="LinkedIn" onclick="choose(this)">LinkedIn</div>
+  </div>
+  <label for="name--legalName--firstName">First Name *</label>
+  <input id="name--legalName--firstName" data-automation-id="legalNameSection_firstName" required>
+  <label for="name--legalName--lastName">Last Name *</label>
+  <input id="name--legalName--lastName" data-automation-id="legalNameSection_lastName" required>
+  <label for="phoneNumber--phoneNumber">Phone Number *</label>
+  <input id="phoneNumber--phoneNumber" data-automation-id="phone-number" required>
+  <input name="beecatcher" id="beecatcher" aria-label="beecatcher">
+</div>
+<div id="questions" class="step" hidden>
+  <h2>Application Questions</h2>
+  <fieldset><legend>Are you legally authorized to work in India? *</legend>
+    <label><input type="radio" name="authorized" value="true" required> Yes</label>
+    <label><input type="radio" name="authorized" value="false"> No</label>
+  </fieldset>
+</div>
+<div id="review" class="step" hidden>
+  <h2>Review</h2>
+  <p>Please review your application.</p>
+</div>
+<div id="done" class="step" hidden>
+  <h2>Application Submitted</h2>
+  <p>Congratulations! Your application has been submitted.</p>
+</div>
+<div id="footer" hidden>
+  <button type="button" data-automation-id="pageFooterNextButton" onclick="next()">Save and Continue</button>
+</div>
+<script>
+  const signIn = location.search.includes('signin');
+  const order = ['myinfo', 'questions', 'review'];
+  function show(id) {
+    for (const s of document.querySelectorAll('.step')) s.hidden = s.id !== id;
+    const footer = document.getElementById('footer');
+    footer.hidden = !order.includes(id);
+    const button = footer.querySelector('button');
+    if (id === 'review') { button.textContent = 'Submit'; button.dataset.final = '1'; }
+  }
+  function choose(option) {
+    document.getElementById('source--source').textContent = option.dataset.automationLabel;
+    document.getElementById('list').hidden = true;
+  }
+  function next() {
+    const current = order.find((id) => !document.getElementById(id).hidden);
+    if (current === 'review') {
+      history.pushState({}, '', '/portals/workday/jobTasks/completed/application');
+      show('done');
+      document.getElementById('footer').hidden = true;
+      return;
+    }
+    show(order[order.indexOf(current) + 1]);
+  }
+</script>
+</body>
+</html>

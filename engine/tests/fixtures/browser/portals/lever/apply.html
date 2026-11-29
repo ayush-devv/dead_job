@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like a Lever application form (.../apply). -->
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Backend Engineer II - Apply</title></head>
+<body class="lever-jobs">
+<form id="application-form" class="application-form" action="/portals/lever/apply" method="post" enctype="multipart/form-data">
+  <h4>Submit your application</h4>
+  <ul>
+    <li class="application-question"><label for="resume-upload-input">Resume/CV *</label>
+      <input type="file" id="resume-upload-input" name="resume" required></li>
+    <li class="application-question"><label for="name">Full name *</label><input id="name" name="name" required></li>
+    <li class="application-question"><label for="email">Email *</label><input id="email" name="email" type="email" required></li>
+    <li class="application-question"><label for="phone">Phone</label><input id="phone" name="phone"></li>
+    <li class="application-question"><label for="location">Current location</label><input id="location" name="location" value="open to Pune"></li>
+    <li class="application-question"><label for="org">Current company</label><input id="org" name="org"></li>
+    <li class="application-question"><label for="urls-linkedin">LinkedIn URL</label><input id="urls-linkedin" name="urls[LinkedIn]"></li>
+  </ul>
+  <fieldset class="application-question">
+    <legend>Are you legally authorized to work in India? *</legend>
+    <label><input type="radio" name="cards[0a1b][field0]" value="Yes" required> Yes</label>
+    <label><input type="radio" name="cards[0a1b][field0]" value="No"> No</label>
+  </fieldset>
+  <label for="comments">Additional information</label>
+  <textarea id="comments" name="comments"></textarea>
+  <button id="hcaptchaSubmitBtn" type="button" style="display:none">Submit</button>
+  <button id="btn-submit" type="submit" data-qa="btn-submit">Submit application</button>
+</form>
+</body>
+</html>

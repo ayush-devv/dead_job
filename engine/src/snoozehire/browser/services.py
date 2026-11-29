@@ -1,0 +1,228 @@
+"""Services the gated session depends on, as small protocols plus default implementations.
+
+* :class:`AtsGate`: has the ATS loop finished for this job (C5-C7, C10)? Checked by
+  ``submit_application`` (ADR-0005).
+* :class:`ApplyEvents`: lifecycle side of a submit, an unplanned submit or a park (E2,
+  BF2). :class:`StoreApplyEvents` writes them to the opportunity store.
+* :class:`AccountLookup`: host -> portal account (BF4, B3, B5). :class:`VaultAccountService`
+  keeps accounts in memory with passwords in the vault and can create one (opt-in, B3).
+"""
+
+from __future__ import annotations
+
+import secrets as _secrets
+from typing import Protocol, runtime_checkable
+
+from pydantic import SecretStr
+
+from snoozehire.contracts.adapters import ApplyJob
+from snoozehire.contracts.connectors import PortalAccount, SecretRef, SecretStore
+from snoozehire.contracts.errors import SnoozeHireError
+from snoozehire.contracts.jobs import (
+    POST_SUBMIT_STATES,
+    LifecycleState,
+    OpportunityStore,
+    ParkInfo,
+    ParkReason,
+    can_transition,
+)
+from snoozehire.contracts.policy import (
+    AutonomyAction,
+    BudgetCharge,
+    BudgetKind,
+    IdempotencyKey,
+    ModuleName,
+    PolicyService,
+    SideEffectKind,
+    SideEffectOutcome,
+    SideEffectRequest,
+)
+
+from .hosts import host_matches
+
+__all__ = [
+    "AccountLookup",
+    "ApplyEvents",
+    "AtsGate",
+    "ProvenanceAtsGate",
+    "StoreApplyEvents",
+    "VaultAccountService",
+]
+
+
+@runtime_checkable
+class AtsGate(Protocol):
+    """Says whether the tailor/score loop is finished for ``job`` (C5-C7)."""
+
+    async def ready(self, job: ApplyJob) -> bool:
+        """True when the job's resume is the loop's chosen, parse-checked version."""
+        ...
+
+
+@runtime_checkable
+class ApplyEvents(Protocol):
+    """Lifecycle side effects of the session (E2, BF2, R3)."""
+
+    async def submitted(self, job: ApplyJob, *, unplanned: bool, confirmation: str) -> None:
+        """A confirmation was detected after a gated or an unplanned submit."""
+        ...
+
+    async def unknown(self, job: ApplyJob, *, detail: str) -> None:
+        """Submit was pressed but no confirmation appeared (BF2 ``unknown``)."""
+        ...
+
+    async def parked(self, job: ApplyJob, info: ParkInfo) -> None:
+        """The job must wait for the member."""
+        ...
+
+    async def already_submitted(self, job: ApplyJob) -> bool:
+        """Tracker re-check right before Submit (A7): True when it already went out."""
+        ...
+
+
+@runtime_checkable
+class AccountLookup(Protocol):
+    """Portal accounts by host (BF4, B5)."""
+
+    async def account_for(self, member_id: str, host: str) -> PortalAccount | None:
+        """Return the member's account for ``host`` (or a parent domain), or None."""
+        ...
+
+
+class ProvenanceAtsGate:
+    """ATS gate backed by the opportunity record (C10): the resume that is about to be
+    uploaded must be the one the loop recorded, and must have passed the parse check."""
+
+    def __init__(self, store: OpportunityStore) -> None:
+        self._store = store
+
+    async def ready(self, job: ApplyJob) -> bool:
+        """See :class:`AtsGate`."""
+        check = job.resume.parse_check
+        if check is not None and not check.passed:
+            return False
+        opp = await self._store.get(job.member_id, job.opportunity_id)
+        if opp is None:
+            return False
+        return opp.resume_sha256 == job.resume.sha256 and opp.ats_score is not None
+
+
+class StoreApplyEvents:
+    """Writes session events to the :class:`OpportunityStore` (E2). Moves that the
+    lifecycle does not allow from the current state are skipped, never forced (R3)."""
+
+    def __init__(self, store: OpportunityStore, *, actor: str = "browser") -> None:
+        self._store = store
+        self._actor = actor
+
+    async def _move(self, job: ApplyJob, target: LifecycleState, reason: str) -> None:
+        opp = await self._store.get(job.member_id, job.opportunity_id)
+        if opp is None or opp.state is target or not can_transition(opp.state, target):
+            return
+        await self._store.transition(
+            job.member_id, job.opportunity_id, target, reason=reason, actor=self._actor
+        )
+
+    async def submitted(self, job: ApplyJob, *, unplanned: bool, confirmation: str) -> None:
+        """See :class:`ApplyEvents`."""
+        target = LifecycleState.SUBMITTED_UNPLANNED if unplanned else LifecycleState.SUBMITTED
+        reason = "BF2 backstop: unplanned submit" if unplanned else "confirmed (BF2)"
+        await self._move(job, target, f"{reason}: {confirmation}"[:500])
+
+    async def unknown(self, job: ApplyJob, *, detail: str) -> None:
+        """See :class:`ApplyEvents`."""
+        await self._move(job, LifecycleState.UNKNOWN, f"submit not confirmed: {detail}"[:500])
+        await self._store.park(
+            job.member_id,
+            job.opportunity_id,
+            ParkInfo(
+                reason=ParkReason.UNCONFIRMED_SUBMIT,
+                detail=detail[:500],
+                action="check the portal or your email for a confirmation",
+            ),
+        )
+
+    async def parked(self, job: ApplyJob, info: ParkInfo) -> None:
+        """See :class:`ApplyEvents`."""
+        await self._store.park(job.member_id, job.opportunity_id, info)
+
+    async def already_submitted(self, job: ApplyJob) -> bool:
+        """See :class:`ApplyEvents`."""
+        opp = await self._store.get(job.member_id, job.opportunity_id)
+        return opp is not None and (
+            opp.state in POST_SUBMIT_STATES or opp.state is LifecycleState.UNKNOWN
+        )
+
+
+class VaultAccountService:
+    """Portal accounts with passwords in the vault (BF4, SEC1); optional creation (B3).
+
+    Creation is opt-in (autonomy ``account_creation``), keyed by
+    :meth:`IdempotencyKey.for_account` and capped by ``account_creations_per_day``.
+    """
+
+    def __init__(
+        self,
+        secrets: SecretStore,
+        policy: PolicyService,
+        *,
+        email: str | None = None,
+        auto_create: bool = False,
+    ) -> None:
+        self._secrets = secrets
+        self._policy = policy
+        self._email = email
+        self._auto_create = auto_create
+        self._accounts: dict[tuple[str, str], PortalAccount] = {}
+
+    def add(self, account: PortalAccount) -> None:
+        """Register an existing account (imported from the vault index)."""
+        self._accounts[(account.member_id, account.host.lower())] = account
+
+    async def account_for(self, member_id: str, host: str) -> PortalAccount | None:
+        """See :class:`AccountLookup`; creates one when ``auto_create`` is on."""
+        host = host.lower()
+        for (owner, acc_host), account in self._accounts.items():
+            if owner == member_id and host_matches(host, acc_host):
+                return account
+        if self._auto_create and self._email:
+            return await self.create(member_id, host)
+        return None
+
+    async def create(self, member_id: str, host: str) -> PortalAccount | None:
+        """Create a portal account record with a generated password (B3).
+
+        Returns None when the policy refuses (autonomy off, cap reached, duplicate).
+        """
+        if self._email is None:
+            return None
+        key = IdempotencyKey.for_account(member_id, host)
+        request = SideEffectRequest(
+            kind=SideEffectKind.CREATE_ACCOUNT,
+            member_id=member_id,
+            module=ModuleName.APPLY,
+            idempotency_key=key,
+            autonomy=AutonomyAction.ACCOUNT_CREATION,
+            charges=[BudgetCharge(kind=BudgetKind.ACCOUNT_CREATIONS_PER_DAY)],
+            reason=f"create portal account on {host}",
+        )
+        try:
+            auth = await self._policy.authorize(request)
+        except SnoozeHireError:
+            return None
+        ref = SecretRef(member_id=member_id, name=f"portal/{host}/password")
+        try:
+            await self._secrets.put(ref, SecretStr(_secrets.token_urlsafe(18) + "!A1"))
+        except Exception:
+            await self._policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
+            raise
+        await self._policy.complete(auth, SideEffectOutcome.DONE)
+        account = PortalAccount(
+            member_id=member_id,
+            host=host,
+            email=self._email,
+            password_ref=ref,
+            created_by_engine=True,
+        )
+        self.add(account)
+        return account
