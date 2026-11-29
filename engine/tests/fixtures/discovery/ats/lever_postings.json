@@ -1,0 +1,33 @@
+[
+  {
+    "id": "0b1c2d3e-0000-4000-8000-000000000101",
+    "text": "Backend Engineer (Python)",
+    "hostedUrl": "https://jobs.lever.co/globex/0b1c2d3e-0000-4000-8000-000000000101",
+    "applyUrl": "https://jobs.lever.co/globex/0b1c2d3e-0000-4000-8000-000000000101/apply",
+    "createdAt": 1764000000000,
+    "workplaceType": "hybrid",
+    "categories": {
+      "commitment": "Full-time",
+      "department": "Engineering",
+      "location": "Hyderabad",
+      "allLocations": ["Hyderabad", "Bengaluru"],
+      "team": "Platform"
+    },
+    "descriptionPlain": "Globex Labs builds fictional data tools.",
+    "lists": [
+      {"text": "Requirements", "content": "<li>3+ years of experience with Python</li><li>PostgreSQL and Redis</li>"},
+      {"text": "Nice to have", "content": "<li>Kafka</li>"}
+    ],
+    "additionalPlain": "We sponsor nothing and promise nothing; this is a fixture.",
+    "salaryRange": {"currency": "INR", "interval": "per-year-salary", "min": 2400000, "max": 3200000}
+  },
+  {
+    "id": "0b1c2d3e-0000-4000-8000-000000000102",
+    "text": "Office Manager",
+    "hostedUrl": "https://jobs.lever.co/globex/0b1c2d3e-0000-4000-8000-000000000102",
+    "createdAt": 1764000000000,
+    "workplaceType": "onsite",
+    "categories": {"location": "Hyderabad"},
+    "descriptionPlain": "Run the office."
+  }
+]

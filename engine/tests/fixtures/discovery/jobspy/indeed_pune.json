@@ -1,0 +1,43 @@
+[
+  {
+    "id": "in-0a1b2c3d4e5f6071",
+    "site": "indeed",
+    "job_url": "https://in.indeed.com/viewjob?jk=0a1b2c3d4e5f6071",
+    "job_url_direct": "https://boards.greenhouse.io/acme/jobs/5550101?gh_src=indeed",
+    "title": "Backend Engineer II",
+    "company": "Acme Careers Testbed",
+    "location": "Pune, MH, IN",
+    "date_posted": "2026-11-25",
+    "job_type": "fulltime",
+    "salary_source": "direct_data",
+    "interval": "yearly",
+    "min_amount": 2500000.0,
+    "max_amount": 3500000.0,
+    "currency": "INR",
+    "is_remote": false,
+    "job_level": null,
+    "emails": ["hiring.manager@example.com"],
+    "description": "Requirements:\n- 2+ years of experience with Python\n- FastAPI, PostgreSQL\n",
+    "company_url": "https://in.indeed.com/cmp/Acme-Careers-Testbed",
+    "company_description": "Acme Careers Testbed builds fictional test portals."
+  },
+  {
+    "id": "in-1122334455667788",
+    "site": "indeed",
+    "job_url": "https://in.indeed.com/viewjob?jk=1122334455667788",
+    "title": "Python Developer",
+    "company": "Globex Labs",
+    "location": "Remote",
+    "date_posted": "2026-11-20",
+    "is_remote": true,
+    "description": "Fully remote within India. Python and Django. Salary: INR 18-24 LPA."
+  },
+  {
+    "id": "in-nocompany",
+    "site": "indeed",
+    "job_url": "https://in.indeed.com/viewjob?jk=9999999999999999",
+    "title": "Mystery Role",
+    "company": "",
+    "location": "Pune, MH, IN"
+  }
+]
