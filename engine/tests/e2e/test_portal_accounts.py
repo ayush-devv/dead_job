@@ -6,10 +6,11 @@
   signs in to the Workday-shaped portal with it: the gated session reads the account
   and types the vault password itself (``fill_credential``), and the job is submitted
   exactly once. The password never reaches a page, the audit log or the evidence.
-* With ``autonomy.account_creation`` on, a portal that asks for a new account gets one
-  (B3): the policy layer allows it once per host, the generated password is stored in
-  the vault and the account in the table, so a fresh engine on the same database signs
-  in with it next time. With the switch off, the job parks for the member instead.
+* With ``autonomy.account_creation`` on (the default since 30 November 2026), a portal
+  that asks for a new account gets one (B3): the policy layer allows it once per host,
+  the generated password is stored in the vault and the account in the table, so a
+  fresh engine on the same database signs in with it next time. With the switch off,
+  the job parks for the member instead.
 
 The portal is the browser module's offline Workday fixture on 127.0.0.1; nothing
 leaves loopback and no model runs.
@@ -213,16 +214,16 @@ async def test_workday_signs_in_with_an_account_saved_on_the_settings_page(
         await engine.close()
 
 
-async def test_opt_in_account_creation_is_stored_and_reused(
-    tmp_path: Path, site: FixtureServer
-) -> None:
+async def test_account_creation_is_stored_and_reused(tmp_path: Path, site: FixtureServer) -> None:
     data_dir = tmp_path / "data"
     await _migrated(data_dir)
     secrets = MemorySecretStore()
     create_url = site.url("portals/workday/job.html?signin=1&create=1")
 
-    # Account creation off (the default): no account is made; the job waits (B3, B5).
-    _save_config(data_dir, asha_config(autonomy={"portal_sign_in": True}))
+    # Account creation switched off: no account is made; the job waits (B3, B5).
+    _save_config(
+        data_dir, asha_config(autonomy={"portal_sign_in": True, "account_creation": False})
+    )
     engine = _engine(data_dir, secrets)
     try:
         assert engine.accounts is not None
@@ -235,8 +236,9 @@ async def test_opt_in_account_creation_is_stored_and_reused(
     finally:
         await engine.close()
 
-    # Switched on: one account is created, stored and used to sign up (B3).
-    _save_config(data_dir, asha_config(autonomy={"portal_sign_in": True, "account_creation": True}))
+    # The default (both on since 30 November 2026): one account is created, stored and
+    # used to sign up (B3).
+    _save_config(data_dir, asha_config())
     engine = _engine(data_dir, secrets)
     try:
         assert engine.accounts is not None

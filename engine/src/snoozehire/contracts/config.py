@@ -473,13 +473,14 @@ class ScheduleConfig(ContractModel):
 
 
 class AutonomyConfig(ContractModel):
-    """Per-action autonomy switches (H6). Fully automatic after setup (Q3), except account
-    creation and portal sign-in, which are opt-in (B3, B5). Caps always apply."""
+    """Per-action autonomy switches (H6). Fully automatic after setup (Q3), portal sign-in
+    and account creation included (B3, B5; changed 30 November 2026 by the owner): each
+    switch can be turned off. Caps always apply (``caps.account_creations_per_day``)."""
 
     submit: bool = True
     otp: bool = True
-    account_creation: bool = False
-    portal_sign_in: bool = False
+    account_creation: bool = True
+    portal_sign_in: bool = True
     outreach_send: bool = True
 
     def allows(self, action: AutonomyAction) -> bool:

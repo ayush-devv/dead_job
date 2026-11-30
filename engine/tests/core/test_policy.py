@@ -446,30 +446,41 @@ async def test_run_window_holds_apply_but_not_inbox(db: Database, clock: Mutable
     await policy.authorize(submit("opp-1"))
 
 
+def _create_account(host: str) -> SideEffectRequest:
+    return SideEffectRequest(
+        kind=SideEffectKind.CREATE_ACCOUNT,
+        member_id=ASHA,
+        module=M.APPLY,
+        idempotency_key=IdempotencyKey.for_account(ASHA, host),
+    )
+
+
+_SIGN_IN = SideEffectRequest(
+    kind=SideEffectKind.FILL_CREDENTIAL,
+    member_id=ASHA,
+    module=M.APPLY,
+    autonomy=AutonomyAction.PORTAL_SIGN_IN,
+)
+
+
 async def test_autonomy_switches(db: Database, clock: MutableClock) -> None:
-    """H6: switches default to automatic except account creation and portal sign-in."""
+    """H6: every switch defaults to automatic, account creation and portal sign-in
+    included (B3, B5, since 30 November 2026); each one can be turned off."""
     policy = SqlPolicyService(
         db, StaticConfigProvider([_config(autonomy=AutonomyConfig(submit=False))]), clock=clock
     )
     with pytest.raises(AutonomyDisabled):
         await policy.authorize(submit("opp-1"))
-    account = SideEffectRequest(
-        kind=SideEffectKind.CREATE_ACCOUNT,
-        member_id=ASHA,
-        module=M.APPLY,
-        idempotency_key=IdempotencyKey.for_account(ASHA, "careers.example.com"),
-    )
-    with pytest.raises(AutonomyDisabled):
-        await policy.authorize(account)
-    sign_in = SideEffectRequest(
-        kind=SideEffectKind.FILL_CREDENTIAL,
-        member_id=ASHA,
-        module=M.APPLY,
-        autonomy=AutonomyAction.PORTAL_SIGN_IN,
-    )
-    with pytest.raises(AutonomyDisabled):
-        await policy.authorize(sign_in)
+    await policy.authorize(_create_account("careers.example.com"))
+    await policy.authorize(_SIGN_IN)
     await policy.authorize(email("contact-1"))
+
+    off = AutonomyConfig(account_creation=False, portal_sign_in=False)
+    policy = SqlPolicyService(db, StaticConfigProvider([_config(autonomy=off)]), clock=clock)
+    with pytest.raises(AutonomyDisabled):
+        await policy.authorize(_create_account("jobs.example.org"))
+    with pytest.raises(AutonomyDisabled):
+        await policy.authorize(_SIGN_IN)
 
 
 # --------------------------------------------------------------------------- recipients (O6)

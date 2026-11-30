@@ -212,15 +212,16 @@ Five-field cron expressions in your time zone.
 
 ## `autonomy` (H6)
 
-Fully automatic after setup (Q3), except account creation and portal sign-in. The caps
-always apply, whatever these say.
+Fully automatic after setup (Q3), portal sign-in and account creation included. Turn any
+switch off to have those jobs parked for you instead. The caps always apply, whatever
+these say.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `submit` | `true` | Submit applications without asking |
-| `otp` | `true` | Read verification codes from your mailbox |
-| `account_creation` | `false` | Create portal accounts (B3) |
-| `portal_sign_in` | `false` | Sign in to existing portal accounts (B5) |
+| `otp` | `true` | Read verification codes and links from your mailbox and enter them |
+| `account_creation` | `true` | Create a portal account when a site needs one (B3), within `caps.account_creations_per_day` |
+| `portal_sign_in` | `true` | Sign in to portal accounts kept in the vault (B5) |
 | `outreach_send` | `true` | Send outreach emails |
 
 ### Portal accounts (BF4, B3, B5)
@@ -239,10 +240,12 @@ snoozehire vault account remove acme.wd5.myworkdayjobs.com
 
 `add` prompts for the password without echoing it, or reads it from stdin with
 `--stdin`. An account kept for a parent domain (`myworkdayjobs.com`) serves every host
-under it. The engine signs in only while `portal_sign_in` is on. With
-`account_creation` also on, a portal that needs an account gets one: it is created once
-per host, with your mail address and a generated password, within
-`account_creations_per_day`, and listed with the others.
+under it. The engine signs in while `portal_sign_in` is on (the default). With
+`account_creation` on (also the default), a portal that needs an account gets one: it is
+created once per host, with your mail address and a generated password, verified through
+the emailed code or link, within `account_creations_per_day`, and listed with the
+others. Account creation needs the mailbox (`mail.enabled`) for that verification.
+Turn either switch off and those jobs are parked as "sign in required" for you.
 
 ## `mail` (M1, M3, ADR-0006)
 

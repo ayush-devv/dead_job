@@ -282,11 +282,13 @@ async def test_store_events_and_provenance_gate(tmp_path: Path) -> None:
     assert history[-1].to_state is LifecycleState.SUBMITTED_UNPLANNED
 
 
-async def test_vault_account_creation_is_opt_in_and_keyed() -> None:
+async def test_vault_account_creation_follows_the_switch_and_is_keyed() -> None:
     secrets = FakeSecrets()
     policy = InMemoryPolicy()
+    assert policy.autonomy.account_creation  # B3: on by default (30 November 2026)
     service = VaultAccountService(secrets, policy, email="asha.test@example.com", auto_create=True)
-    assert await service.account_for(MEMBER, "acme.wd5.myworkdayjobs.com") is None  # autonomy off
+    policy.autonomy = policy.autonomy.model_copy(update={"account_creation": False})
+    assert await service.account_for(MEMBER, "acme.wd5.myworkdayjobs.com") is None  # switched off
     policy.autonomy = policy.autonomy.model_copy(update={"account_creation": True})
     account = await service.account_for(MEMBER, "acme.wd5.myworkdayjobs.com")
     assert account is not None

@@ -138,7 +138,7 @@ Total: **2815 run, 24 live**.
 |---|---|---|
 | B1 | done | Portal detection; Greenhouse, Lever, Ashby, Workday and testbed adapters, with tier 2 for iCIMS, SmartRecruiters, Taleo and unknown portals. LinkedIn's off-site Apply leads to the careers adapter (e2e `test_linkedin_external_apply.py`). Live: real markup, and a signed-in Apply button with no href |
 | B2 | done | Tier-2 generic flow, then a proposed adapter or playbook as a diff (X6), never applied |
-| B3 | done | Opt-in account creation through the policy layer; the password goes to the vault (keychain on laptops) and the account is persisted. When on, it creates an account at any credential prompt on a host with no stored account (§7.3) |
+| B3 | done | Account creation (on by default since 30 November 2026, §7.0) through the policy layer; the password goes to the vault (keychain on laptops) and the account is persisted. When on, it creates an account at any credential prompt on a host with no stored account (§7.3) |
 | B4 | done | OTP scope: expected senders (Public Suffix List), DMARC or aligned DKIM, time window, at most 2 reads, never shown to the model, typed only into OTP-shaped fields. Live: Gmail `Authentication-Results` |
 | B5 | done | `fill_credential` from the vault. Portal accounts are added in console settings or with `snoozehire vault account`. Workday sign-in is covered end to end |
 | B6 | partial | CAPTCHA, bot wall and blocked uploads park with their materials. There is no 2FA-push or device-approval detection (a model run can still park `two_factor`) |
@@ -404,6 +404,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - The engine runs inside `snoozehire console serve`, but `/snoozehire:setup` and the quickstart only ran `console open`, which opened a dead page.
   - `console open` now checks the port and says how to start the console.
   - The setup command and the quickstart ("Start the engine") now cover starting it, along with the first-run order: `dry_run`, then one real application, then higher caps.
+- **Owner's decision: portal sign-in and account creation are on by default** (B3, B5, H6; requirements change log, 30 November 2026). Each can still be turned off, and `caps.account_creations_per_day` (default 3) still applies. Because of the B3 residual in §7.3, members should save the portal accounts they already have before the first live run, so the engine signs in with those and doesn't try to create new ones.
 - **A fresh laptop install could not start.**
   - `console serve` crashed at startup with `no such table: kill_switches`. Nothing in the laptop setup ran `snoozehire store migrate`, and every console test migrated first, which hid the problem.
   - The laptop console now migrates on startup (backup first when there is data). A server still migrates through `server install`/`update`.

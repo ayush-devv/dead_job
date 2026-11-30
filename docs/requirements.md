@@ -214,9 +214,9 @@ These would turn a personal assistant into an abuse tool, put users' accounts at
 |---|---|
 | B1 | Follow the external Apply link, detect the portal (Workday, Greenhouse, Lever, Ashby, iCIMS, SmartRecruiters, Taleo, unknown…), load its adapter |
 | B2 | Unknown portal: try the generic flow, then **propose** a new adapter or playbook (see X6) |
-| B3 | Create a portal account when needed (opt-in). The password is generated and stored in the OS keychain |
+| B3 | Create a portal account when needed (on by default since 30 Nov 2026; can be turned off). The password is generated and stored in the OS keychain |
 | B4 | **Email OTP / verification link.** Fetch it only from the expected sender domain, only in a short window after the request, only for the portal open right now, and enter it. `[A]` The OTP goes from the mail connector to the browser without entering the model's context where technically possible |
-| B5 | Sign in to existing portal accounts using credentials from the keychain (opt-in) |
+| B5 | Sign in to existing portal accounts using credentials from the keychain (on by default since 30 Nov 2026; can be turned off) |
 | B6 | On a CAPTCHA, a 2FA push, or an upload the network blocks: park the job with its reason and prepared materials |
 
 ### C: Tailor and screen loop
@@ -324,7 +324,7 @@ These would turn a personal assistant into an abuse tool, put users' accounts at
 | H3 | Resume after a crash, a closed laptop or an expired session, without repeating side effects |
 | H4 | Dry-run mode for every module: everything except submit and send |
 | H5 | Run report: applied, skipped by reason, parked by reason, errors, tokens/cost |
-| H6 | **Autonomy switches per action** (submit, OTP, account creation, outreach send). **Default after setup: fully automatic** (Q3). Each switch can be turned off. The safety caps (S1, S6) always apply |
+| H6 | **Autonomy switches per action** (submit, OTP, account creation, portal sign-in, outreach send). **Default after setup: fully automatic** (Q3), account creation and portal sign-in included. Each switch can be turned off. The safety caps (S1, S6) always apply |
 | H7 | **Kill switch and auto-pause.** One command stops every module immediately. Each module also pauses itself and notifies the user (E6) on any of these: a LinkedIn warning or restriction (S7), the bounce threshold (S6), the budget stop (T4), or repeated adapter failures (R4) |
 | H8 | **User commands** inside Claude Code: setup, status, run now, pause / resume, review parked items, resolve a parked item, export, delete, doctor |
 | H10 | **Run window and keep-awake** (change log, 29 November 2026): a configurable active window (for example overnight), with the machine kept awake on macOS, Linux and Windows during it, and resume after sleep (H3) |
@@ -507,5 +507,6 @@ Pre-lock review added these, all consistent with the plan:
 | 29 Nov 2026 | **TM1 refined (ADR-0002):** the team server is a home or office Linux machine (4 cores / 8 GB / ≥50 GB) on a residential or office connection, reachable **only over a private network (Tailscale)**, with no public ports. **K6 added:** development happens on a personal laptop with a personal Claude account, personal GitHub and a personal commit email; never the employer's device, account or network | TM1, SEC4, K6 | The owner chose all the recommended location options |
 | 29 Nov 2026 | **Clarifications from ADR-0005 to ADR-0011** (architecture closed by the owner's delegation):<br>• **M1:** Gmail uses an app password over IMAP/SMTP. OAuth is deferred.<br>• **E6:** the email digest is added as a zero-setup fallback. WhatsApp uses the official Cloud API only.<br>• **E7:** Google Sheets sync is one-way, through a service account.<br>• **TM5:** console sign-in uses Tailscale identity. On a laptop it binds to localhost.<br>• **TM6:** "the admin never sees secrets" is guaranteed by the application, not cryptographically against root on the server. This limit is documented.<br>• **OS1:** the license is Apache-2.0 with DCO sign-off | M1, E6, E7, TM5, TM6, OS1 | Accepted ADRs 0005–0011 |
 | 29 Nov 2026 | **PV6 added:** evidence retention. Keep confirmation and error screenshots (compressed), gzip saved pages, expire step traces after `[A]` 30 days | PV6 | Sizing §5: about 16 GB a year raw vs about 3 GB with the policy |
+| 30 Nov 2026 | **B3, B5 and H6 changed:** portal sign-in and account creation are **on by default** (they were opt-in). Each can still be turned off; `caps.account_creations_per_day` (default 3) still applies, and account creation verifies through the B4 mailbox flow | B3, B5, H6 | The owner wants careers-portal sign-in and account creation to run automatically after setup |
 
 **Already settled by the user's plan (28 November 2026):** the product *can* auto-submit, auto-fill email OTPs, auto-email posters who ask for email, let the collector trigger applies, use a configurable persistent page count, and run a max-3 tailor/scan loop with a 90 target.

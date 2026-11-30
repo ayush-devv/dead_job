@@ -62,8 +62,11 @@ def test_autonomy_defaults() -> None:
     assert autonomy.allows(AutonomyAction.SUBMIT)  # Q3 fully automatic
     assert autonomy.allows(AutonomyAction.OTP)
     assert autonomy.allows(AutonomyAction.OUTREACH_SEND)
-    assert not autonomy.allows(AutonomyAction.ACCOUNT_CREATION)  # B3 opt-in
-    assert not autonomy.allows(AutonomyAction.PORTAL_SIGN_IN)  # B5 opt-in
+    assert autonomy.allows(AutonomyAction.ACCOUNT_CREATION)  # B3, on by default (30 Nov 2026)
+    assert autonomy.allows(AutonomyAction.PORTAL_SIGN_IN)  # B5, on by default (30 Nov 2026)
+    off = AutonomyConfig(account_creation=False, portal_sign_in=False)
+    assert not off.allows(AutonomyAction.ACCOUNT_CREATION)  # each switch can be turned off
+    assert not off.allows(AutonomyAction.PORTAL_SIGN_IN)
     for action in AutonomyAction:
         autonomy.allows(action)
 
