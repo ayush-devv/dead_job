@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel, JsonValue
 
+from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.resume import ContactInfo, FactBank
 from snoozehire.contracts.tools import (
     JobTokenClaims,
@@ -20,18 +21,21 @@ from snoozehire.contracts.tools import (
 from snoozehire.outreach.tool import SendEmailTool, register_tools
 from tests.contracts.fakes import InMemoryAuditSink
 from tests.outreach.conftest import MEMBER, SenderFactory, Setup
-from tests.outreach.helpers import T0, FakeMailConnector, StaticFactBanks
+from tests.outreach.helpers import FakeMailConnector, StaticFactBanks
 
 
 def claims(opportunity_id: str | None, *, tools: frozenset[ToolName] | None = None) -> ToolContext:
+    # The handler checks the token's expiry against the real clock (TM9), so the token
+    # is issued now; a fixed date would expire an hour after it and fail from then on.
+    issued = utc_now()
     return ToolContext(
         claims=JobTokenClaims(
             token_id="tok-1",
             member_id=MEMBER,
             opportunity_id=opportunity_id,
             tools=tools if tools is not None else frozenset({ToolName.SEND_EMAIL}),
-            issued_at=T0,
-            expires_at=T0 + timedelta(hours=1),
+            issued_at=issued,
+            expires_at=issued + timedelta(hours=1),
         ),
         request_id="req-1",
     )

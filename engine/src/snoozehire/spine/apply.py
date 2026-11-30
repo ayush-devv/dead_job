@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
-from snoozehire.adapters.base import SubmittedDuringFill
+from snoozehire.adapters.base import MODEL_REPORT_LABEL, QUESTION_SEPARATOR, SubmittedDuringFill
 from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.browser.services import ObservedSession
 from snoozehire.browser.values import KnownValues, TracesAnswers
@@ -153,10 +153,6 @@ class DeclaresResumeFormats(Protocol):
         """The accepted resume formats, most preferred first."""
         ...
 
-
-MODEL_REPORT_LABEL = "Unverified report from the apply run (page text, not checked): "
-"""Prefix of every park detail a model wrote (``park_job``), so the member never reads
-it as the engine's own finding in the console or a notification (S3)."""
 
 _ADAPTER_BROKEN = frozenset({ParkReason.ADAPTER_FAILED, ParkReason.SELECTOR_BROKEN})
 """Parks that mean the adapter itself broke (R4), not the job or the portal."""
@@ -417,7 +413,7 @@ def outcome_from_run(
         action: str | None = None
         if park.question is not None:
             # The member must see what to answer (BF11, H9). Page text: shown, never run.
-            detail = f"{detail} | question: {park.question.text}"
+            detail = f"{detail}{QUESTION_SEPARATOR}{park.question.text}"
             action = "answer the question, then resume the job"
         return parked_outcome(reason, f"{MODEL_REPORT_LABEL}{detail}", action=action)
     untraced = _untraced_park(observed)

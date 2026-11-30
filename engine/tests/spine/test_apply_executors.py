@@ -7,6 +7,7 @@ from contextlib import AbstractAsyncContextManager
 
 import pytest
 
+from snoozehire.adapters.base import needs_answer_question
 from snoozehire.contracts.adapters import (
     ApplyJob,
     ApplyOutcome,
@@ -228,6 +229,21 @@ async def test_tier2_park_keeps_the_question_for_the_member(job: ApplyJob) -> No
     assert outcome.park is not None
     assert "Will you need visa sponsorship?" in outcome.park.detail
     assert outcome.park.action == "answer the question, then resume the job"
+    # ON8: the member's answer is saved under the question itself, never under the
+    # model's words or the unverified label.
+    assert needs_answer_question(outcome.park.detail) == "Will you need visa sponsorship?"
+    noted = f"escalated once to the strong model (BF6): {outcome.park.detail}"
+    assert needs_answer_question(noted) == "Will you need visa sponsorship?"
+
+
+def test_a_tier2_park_without_a_question_is_saved_without_the_label() -> None:
+    record = RunRecord(
+        parks=[ParkJobInput(reason=ParkReason.NEEDS_ANSWER, detail="Notice period in days?")]
+    )
+    outcome = outcome_from_run(record, None)
+    assert outcome.park is not None
+    assert needs_answer_question(outcome.park.detail) == "Notice period in days?"
+    assert needs_answer_question("no saved answer for: Notice period") == "Notice period"
 
 
 async def test_tier2_model_claims_are_not_trusted(job: ApplyJob) -> None:

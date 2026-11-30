@@ -57,7 +57,9 @@ from .forms import (
 )
 
 __all__ = [
+    "MODEL_REPORT_LABEL",
     "NEEDS_ANSWER_PREFIX",
+    "QUESTION_SEPARATOR",
     "BaseFormAdapter",
     "FillProgress",
     "ScriptStep",
@@ -81,6 +83,14 @@ _NEXT_TEXT = re.compile(
 )
 NEEDS_ANSWER_PREFIX = "no saved answer for: "
 """How a ``needs_answer`` park names its question (``ParkInfo.detail``, BF11, ON8)."""
+
+MODEL_REPORT_LABEL = "Unverified report from the apply run (page text, not checked): "
+"""Prefix of every park detail a model wrote (``park_job``), so the member never reads
+it as the engine's own finding in the console or a notification (S3)."""
+
+QUESTION_SEPARATOR = " | question: "
+"""Joins a tier-2 park's detail and the question it asks (``park_job`` with a question,
+BF11); :func:`needs_answer_question` reads the question back after it."""
 
 _YES = frozenset({"yes", "y", "true"})
 _NO = frozenset({"no", "n", "false"})
@@ -126,9 +136,18 @@ def report_from(progress: FillProgress, *, ready: bool) -> FillReport:
 
 def needs_answer_question(detail: str) -> str | None:
     """The question a ``needs_answer`` park asks, from its ``ParkInfo.detail``: the
-    tier-1 form (:data:`NEEDS_ANSWER_PREFIX` plus the question) or a tier-2 run's own
-    one-line detail. None when the detail names no question."""
+    tier-1 form (:data:`NEEDS_ANSWER_PREFIX` plus the question), a tier-2 park's
+    question (after :data:`QUESTION_SEPARATOR`), or else a tier-2 run's own one-line
+    detail without the :data:`MODEL_REPORT_LABEL` (and any note before it), so the
+    member's answer is saved under the question itself (ON8). None when the detail
+    names no question."""
     text = detail.strip()
+    _, separated, asked = text.rpartition(QUESTION_SEPARATOR)
+    if separated:
+        text = asked
+    elif MODEL_REPORT_LABEL in text:
+        text = text.split(MODEL_REPORT_LABEL, 1)[1]
+    text = text.strip()
     if text.lower().startswith(NEEDS_ANSWER_PREFIX):
         text = text[len(NEEDS_ANSWER_PREFIX) :].strip()
     text = " ".join(text.split())
