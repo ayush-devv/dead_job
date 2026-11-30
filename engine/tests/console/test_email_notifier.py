@@ -10,6 +10,7 @@ import pytest
 from snoozehire.console.memory import InMemoryConfigStore
 from snoozehire.contracts.config import MailConfig, NotifyConfig, SnoozeHireConfig
 from snoozehire.contracts.connectors import Notification, NotificationKind, Priority
+from snoozehire.contracts.errors import ConfigError
 from snoozehire.contracts.policy import (
     BudgetKind,
     ModuleName,
@@ -50,10 +51,14 @@ class Setup:
         self.mail = mail or FakeMailConnector()
         self.queue = InMemoryDigestQueue()
         self.asked: list[str] = []
+        self.open_error: Exception | None = None
+        """Raised by the connector factory instead of returning the mailbox."""
         configs = InMemoryConfigStore([config or _config()])
 
         async def mail_for(member_id: str) -> FakeMailConnector:
             self.asked.append(member_id)
+            if self.open_error is not None:
+                raise self.open_error
             return self.mail
 
         self.notifier = EmailNotifier(
@@ -172,6 +177,64 @@ async def test_connector_error_keeps_the_key_consumed() -> None:
     assert s.policy.completed[0][1] is SideEffectOutcome.UNCERTAIN
     retry = await s.notifier.notify(_note(NotificationKind.OFFER, "x"))
     assert retry.detail == "policy:idempotency_conflict"
+
+
+@pytest.mark.parametrize(
+    ("kind", "key"),
+    [
+        (NotificationKind.OFFER, "offer:opp-1"),
+        (NotificationKind.PARKED, "park:asha:opp-1:needs_answer"),  # HIGH, digest off
+        (NotificationKind.KILL_SWITCH, "kill:asha"),  # a safety alert (H7)
+    ],
+)
+async def test_missing_mailbox_releases_the_alert_key(kind: NotificationKind, key: str) -> None:
+    """No mailbox set up yet: nothing was sent, so the alert's dedupe key stays free and
+    the same alert goes out once the mailbox exists."""
+    s = Setup(_config(digest=False))
+    s.open_error = ConfigError("mail is not set up for this member")
+    note = _note(kind, key, priority=Priority.HIGH)
+    first = await s.notifier.notify(note)
+    assert not first.delivered
+    assert first.detail == "mail_not_configured"
+    assert [outcome for _, outcome in s.policy.completed] == [SideEffectOutcome.NOT_PERFORMED]
+    [(authorization, _)] = s.policy.completed
+    assert authorization.request.idempotency_key is not None
+    assert await s.policy.key_status("asha", authorization.request.idempotency_key) is None
+    assert s.mail.sent == []
+
+    s.open_error = None
+    retry = await s.notifier.notify(note)
+    assert retry.delivered, retry.detail
+    assert len(s.mail.sent) == 1
+
+
+async def test_error_opening_the_mailbox_releases_the_key() -> None:
+    s = Setup()
+    s.open_error = RuntimeError("vault locked")
+    first = await s.notifier.notify(_note(NotificationKind.INTERVIEW, "interview:opp-2"))
+    assert first.detail == "error:RuntimeError"
+    assert s.policy.completed[0][1] is SideEffectOutcome.NOT_PERFORMED
+    s.open_error = None
+    retry = await s.notifier.notify(_note(NotificationKind.INTERVIEW, "interview:opp-2"))
+    assert retry.delivered, retry.detail
+
+
+async def test_digest_without_a_mailbox_keeps_the_day_and_the_items() -> None:
+    s = Setup()
+    await s.notifier.notify(_note(NotificationKind.PARKED, "parked:1"))
+    s.open_error = ConfigError("mail is not set up for this member")
+    missed = await s.notifier.send_digest("asha")
+    assert not missed.delivered
+    assert missed.detail == "mail_not_configured"
+    assert s.policy.completed[0][1] is SideEffectOutcome.NOT_PERFORMED
+
+    s.open_error = None
+    later = await s.notifier.send_digest("asha")  # the same local day
+    assert later.delivered, later.detail
+    [digest] = s.mail.sent
+    assert digest.subject == "[SnoozeHire] Daily summary for 2026-11-29"
+    assert "parked at Acme Testbed" in digest.body_text
+    assert await s.queue.drain("asha") == []
 
 
 async def test_failed_send_releases_the_key() -> None:

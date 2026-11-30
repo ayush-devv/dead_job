@@ -716,6 +716,11 @@ class AdapterApplyExecutor:
                 "no adapter handles this portal yet",
                 action="apply by hand",
             )
+        if job.portal is PortalKind.UNKNOWN:
+            # B1: a careers link found elsewhere (LinkedIn's off-site Apply, a post) names
+            # no portal by its host; the adapter that claims it knows which portal it is,
+            # so the session scopes the OTP fetch to that portal's senders (B4, BF4).
+            job = job.model_copy(update={"portal": adapter.portal})
         outcome = await self._apply_with(adapter, job)
         return outcome.model_copy(update={"adapter": adapter.name})
 

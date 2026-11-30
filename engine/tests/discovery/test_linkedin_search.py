@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from testbed.export import SNAPSHOT_DIR
 
 from snoozehire.contracts.adapters import DiscoveryStatus, SearchQuery, SourceContext
 from snoozehire.contracts.errors import (
@@ -18,7 +19,14 @@ from snoozehire.contracts.errors import (
     KillSwitchEngaged,
     ModulePaused,
 )
-from snoozehire.contracts.jobs import ApplyRouteKind, JobPosting, ParkReason, PortalKind, SourceKind
+from snoozehire.contracts.jobs import (
+    ApplyRoute,
+    ApplyRouteKind,
+    JobPosting,
+    ParkReason,
+    PortalKind,
+    SourceKind,
+)
 from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason
 from snoozehire.contracts.resume import Level
 from snoozehire.discovery.fetch import FetchedPage, HttpPageFetcher
@@ -139,6 +147,49 @@ def test_parse_job_pages() -> None:
     assert external.apply_url == "https://boards.greenhouse.io/hooli/jobs/5550001?gh_src=linkedin"
     closed = parse_job_page((LI / "job_closed.html").read_text())
     assert closed.closed
+
+
+def test_parse_testbed_job_pages() -> None:
+    """The testbed's LinkedIn job page (kept current by testbed/tests/test_snapshots.py):
+    the top card's off-site Apply link is the careers-portal URL (B1)."""
+    offsite = parse_job_page((SNAPSHOT_DIR / "linkedin_job_offsite.html").read_text())
+    assert not offsite.easy_apply
+    assert offsite.apply_url == "http://127.0.0.1:8000/jobs/backend-1"
+    assert offsite.title == "Backend Engineer II"
+    easy = parse_job_page((SNAPSHOT_DIR / "linkedin_job_easy_apply.html").read_text())
+    assert easy.easy_apply
+    assert easy.apply_url is None
+    closed = parse_job_page((SNAPSHOT_DIR / "linkedin_job_closed.html").read_text())
+    assert closed.closed
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        '<a class="jobs-apply-button apply-button--offsite" data-apply-type="offsite"'
+        ' href="https://careers.example.com/jobs/7">Apply</a>',
+        '<a class="artdeco-button apply-button--offsite" href="https://careers.example.com/jobs/7">'
+        "Apply</a>",
+        '<a class="jobs-apply-button" data-apply-type="offsite"'
+        ' href="https://www.linkedin.com/jobs/view/externalApply/7?url=https%3A%2F%2Fcareers'
+        '.example.com%2Fjobs%2F7">Apply</a>',
+    ],
+)
+def test_offsite_apply_link_variants(button: str) -> None:
+    details = parse_job_page(f"<html><body><section>{button}</section></body></html>")
+    assert details.apply_url == "https://careers.example.com/jobs/7"
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        '<a class="jobs-apply-button apply-button--offsite" href="/jobs/backend-1">Apply</a>',
+        '<a class="apply-button--offsite" href="javascript:void(0)">Apply</a>',
+        '<button class="jobs-apply-button" data-apply-type="easy_apply">Easy Apply</button>',
+    ],
+)
+def test_no_offsite_url_without_an_absolute_http_link(button: str) -> None:
+    assert parse_job_page(f"<html><body>{button}</body></html>").apply_url is None
 
 
 def test_classify_pages() -> None:
@@ -365,6 +416,31 @@ async def test_enrich_keeps_direct_external_apply_url(sleeps: list[float]) -> No
         enriched.apply_route.url
         == "https://boards.greenhouse.io/hooli/jobs/5550001?gh_src=linkedin"
     )
+
+
+async def test_enrich_routes_testbed_offsite_job_to_the_careers_portal(
+    sleeps: list[float],
+) -> None:
+    """B1: a LinkedIn job whose Apply goes off-site becomes an EXTERNAL_PORTAL route to
+    the careers page, so the careers adapter (not LinkedIn Easy Apply) applies."""
+    html = (SNAPSHOT_DIR / "linkedin_job_offsite.html").read_text()
+    fetcher = FixtureFetcher(lambda url: FetchedPage(url=url, status=200, html=html))
+    # What a search card without "Easy Apply" carries before its job page is read.
+    card = _card("4100000001").model_copy(
+        update={
+            "apply_route": ApplyRoute(
+                kind=ApplyRouteKind.UNKNOWN,
+                url="https://www.linkedin.com/jobs/view/4100000001/",
+                portal=PortalKind.LINKEDIN,
+            )
+        }
+    )
+    enriched = await _source(fetcher, sleeps).enrich(card, _ctx(InMemoryPolicy()))
+    assert enriched.apply_route.kind is ApplyRouteKind.EXTERNAL_PORTAL
+    assert enriched.apply_route.url == "http://127.0.0.1:8000/jobs/backend-1"
+    assert enriched.apply_route.portal is PortalKind.UNKNOWN  # the adapter detects it (B1)
+    assert enriched.extras[EASY_APPLY_EXTRA] == "false"
+    assert "FastAPI and PostgreSQL" in enriched.description
 
 
 async def test_enrich_closed_posting(sleeps: list[float]) -> None:

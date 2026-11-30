@@ -18,13 +18,15 @@ from snoozehire.adapters import (
     run_apply,
 )
 from snoozehire.adapters.base import BaseFormAdapter
-from snoozehire.contracts.adapters import ApplyAdapter, ApplyContext, ApplyStatus
+from snoozehire.contracts.adapters import ApplyAdapter, ApplyContext, ApplyJob, ApplyStatus
 from snoozehire.contracts.connectors import PortalAccount, SecretRef
-from snoozehire.contracts.jobs import ParkReason, PortalKind
-from snoozehire.contracts.policy import BudgetKind
+from snoozehire.contracts.jobs import JobPosting, ParkReason, PortalKind
+from snoozehire.contracts.policy import BudgetKind, IdempotencyKey
+from snoozehire.contracts.resume import OutputFormat, ResumeArtifact
 from tests.browser.conftest import ASHA_ANSWERS, Harness, browser_settings
 from tests.browser.helpers import MEMBER, OTP_CODE, PASSWORD, StaticAccounts
-from tests.contracts.fakes import StaticAnswerProvider
+from tests.contracts.fakes import InMemoryPolicy, StaticAnswerProvider
+from tests.spine.browser_fakes import FakeSession
 
 pytestmark = pytest.mark.slow
 
@@ -203,6 +205,62 @@ async def test_linkedin_external_apply_parks(harness: Harness) -> None:
     )
     assert status is ApplyStatus.PARKED
     assert outcome.park.reason is ParkReason.UNKNOWN_PORTAL
+
+
+class _Page(FakeSession):
+    """A session sitting on one fixed page."""
+
+    def __init__(self, url: str, html: str) -> None:
+        super().__init__(MEMBER, "opp-1")
+        self._url = url
+        self._html = html
+
+    async def current_url(self) -> str:
+        return self._url
+
+    async def html(self) -> str:
+        return self._html
+
+
+_POSTING = "http://acme-careers.localhost:8000/jobs/backend-1"
+
+
+@pytest.mark.parametrize(
+    ("url", "link", "opened"),
+    [
+        # B1: LinkedIn's off-site Apply lands on the posting; its own link opens the form.
+        (_POSTING, "/jobs/backend-1/apply", [f"goto:{_POSTING}/apply"]),
+        # Another origin, or any other link, is never followed.
+        (_POSTING, "http://localhost:8000/jobs/backend-1/apply", []),
+        (_POSTING, "/jobs/backend-1/share", []),
+        # Already on a form step: nothing to open.
+        (f"{_POSTING}/apply/a1/personal", None, []),
+    ],
+)
+async def test_testbed_opens_the_application_from_the_posting_page(
+    sample_posting: JobPosting, url: str, link: str | None, opened: list[str]
+) -> None:
+    html = "<main><h1>Backend Engineer II</h1>"
+    if link is not None:
+        html += f'<p><a class="apply-button" href="{link}">Apply for this job</a></p>'
+    page = _Page(url, html + "</main>")
+    job = ApplyJob(
+        member_id=MEMBER,
+        opportunity_id="opp-1",
+        posting=sample_posting,
+        apply_url=url,
+        portal=PortalKind.TESTBED,
+        allowed_hosts=["acme-careers.localhost"],
+        idempotency_key=IdempotencyKey.for_submit(MEMBER, "opp-1"),
+        resume=ResumeArtifact(
+            path="/r/resume.pdf", sha256="a" * 64, format=OutputFormat.PDF, page_count=1
+        ),
+    )
+    ctx = ApplyContext(
+        job=job, session=page, answers=StaticAnswerProvider({}), policy=InMemoryPolicy()
+    )
+    assert await LocalTestbedAdapter().prepare(ctx) is None
+    assert page.actions == opened
 
 
 async def test_testbed_multistep_with_otp(harness: Harness) -> None:

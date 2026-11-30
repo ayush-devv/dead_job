@@ -541,6 +541,38 @@ async def test_tier1_detect_fill_submit(job: ApplyJob, sample_posting: JobPostin
     assert sessions.opened[0].actions == ["submit:e9"]
 
 
+@pytest.mark.parametrize(
+    ("route_portal", "session_portal"),
+    [
+        (PortalKind.UNKNOWN, PortalKind.TESTBED),  # B1: the claiming adapter names it
+        (PortalKind.GREENHOUSE, PortalKind.GREENHOUSE),  # a known portal is kept
+    ],
+)
+async def test_tier1_session_gets_the_claiming_adapters_portal(
+    job: ApplyJob, route_portal: PortalKind, session_portal: PortalKind
+) -> None:
+    """A careers link from LinkedIn's off-site Apply names no portal by its host; the
+    session (which scopes the OTP fetch to the portal's senders, BF4) gets the portal of
+    the adapter that claimed the link."""
+    opened: list[ApplyJob] = []
+
+    def make(opened_job: ApplyJob) -> FakeSession:
+        opened.append(opened_job)
+        return FakeSession(opened_job.member_id, opened_job.opportunity_id)
+
+    executor = AdapterApplyExecutor(
+        [FakeAdapter()],
+        FakeSessions(make),
+        lambda member: StaticAnswerProvider({}),
+        InMemoryPolicy(),
+    )
+    outcome = await executor.apply(
+        job.model_copy(update={"portal": route_portal}), driver=NO_DRIVER
+    )
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert [j.portal for j in opened] == [session_portal]
+
+
 async def test_tier1_unconfirmed_submit_is_verified(job: ApplyJob) -> None:
     adapter = FakeAdapter(
         submit=ApplyOutcome(status=ApplyStatus.UNKNOWN),

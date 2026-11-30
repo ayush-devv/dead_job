@@ -29,14 +29,15 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
+from sqlalchemy import select
 from testbed.catalog import job_posting
 from typer.testing import CliRunner
 
-from snoozehire.app import EngineSettings, build_engine
-from snoozehire.app.console import ConsoleEngine, build_console
+from snoozehire.app import Engine, EngineSettings, build_engine
+from snoozehire.app.console import ConsoleEngine, FileConfigStore, build_console, email_channel
 from snoozehire.app.maintenance import RuntimeMaintenance
 from snoozehire.app.notifications import WHATSAPP_CONFIG_ENV, DigestSender, SheetSyncer
-from snoozehire.config import StaticConfigProvider
+from snoozehire.config import FileConfigProvider, StaticConfigProvider
 from snoozehire.config.paths import DATABASE_FILE
 from snoozehire.console import cli as console_cli
 from snoozehire.console import wiring
@@ -61,6 +62,7 @@ from snoozehire.notify.whatsapp_webhook import WEBHOOK_PATH, create_webhook_app,
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
+from snoozehire.store.models import IdempotencyKeyRow
 from tests.console.fakes import FakeMailConnector, FakeSheetsBackend
 from tests.console.graph_fake import ACCESS_TOKEN, GraphFake, serve_on_localhost
 from tests.core.conftest import MutableClock
@@ -459,3 +461,61 @@ async def test_the_daily_digest_goes_out_from_maintenance_once(tmp_path: Path) -
         assert len(mail.sent) == 1  # one digest per member per local day
     finally:
         await engine.close()
+
+
+async def test_console_email_channel_spends_no_key_before_the_mailbox_exists(
+    tmp_path: Path,
+) -> None:
+    """The console's ``email`` channel on the engine's SQL policy (E6, H7): while the
+    member's mailbox is not set up, an alert and the digest come back
+    ``mail_not_configured`` and their idempotency keys are released, so both still go
+    out, once, when the mailbox exists the same day."""
+    data_dir = tmp_path / "data"
+    provider = FileConfigProvider(data_dir)
+    configs = FileConfigStore(provider)
+    await configs.save(asha_config())
+    holder: dict[MemberId, FakeMailConnector] = {}
+    engine = build_engine(
+        EngineSettings(data_dir=data_dir),
+        configs=provider,
+        driver=FakeDriver(),
+        mail=lambda member_id: holder.get(member_id),
+        sleeper=no_sleep,
+    )
+    await engine.prepare(migrate=True)
+    email = email_channel(engine, configs)
+    alert = Notification(
+        member_id=MEMBER,
+        kind=NotificationKind.KILL_SWITCH,
+        title="SnoozeHire stopped everything",
+        dedupe_key="kill_switch:asha:1",
+    )
+    try:
+        missed = await email.notify(alert)
+        assert not missed.delivered
+        assert missed.detail == "mail_not_configured"
+        missed_digest = await email.send_digest(MEMBER)
+        assert missed_digest.detail == "mail_not_configured"
+        assert await _send_email_keys(engine) == {}, "no key may stay reserved or uncertain"
+
+        mail = FakeMailConnector()
+        holder[MEMBER] = mail
+        sent = await email.notify(alert)
+        assert sent.delivered, sent.detail
+        digest = await email.send_digest(MEMBER)
+        assert digest.delivered, digest.detail
+        assert mail.sent[0].subject == "[SnoozeHire] SnoozeHire stopped everything"
+        assert mail.sent[1].subject.startswith("[SnoozeHire] Daily summary for ")
+        # Each went out exactly once: the keys are now spent.
+        assert (await email.notify(alert)).detail == "policy:idempotency_conflict"
+        assert (await email.send_digest(MEMBER)).detail == "policy:idempotency_conflict"
+        assert len(mail.sent) == 2
+    finally:
+        await engine.close()
+
+
+async def _send_email_keys(engine: Engine) -> dict[str, str]:
+    """Every ``send_email`` idempotency key in the engine's database, with its status."""
+    async with engine.db.session() as session:
+        rows = (await session.execute(select(IdempotencyKeyRow))).scalars().all()
+    return {r.key: r.status for r in rows if r.key.startswith("send_email:")}

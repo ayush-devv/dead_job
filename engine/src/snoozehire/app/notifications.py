@@ -62,8 +62,11 @@ _log = logging.getLogger(__name__)
 
 _DONE_FOR_TODAY = frozenset({"policy:idempotency_conflict", "mail_not_configured", "digest_off"})
 """Digest outcomes not worth retrying today: already sent (the key is the local date),
-no mailbox, or digests switched off. Anything else (the kill switch, a pause, an SMTP
-error) is retried on the next maintenance tick."""
+no mailbox (none in the config, or no connector set up for it), or digests switched off.
+Anything else is retried on the next maintenance tick: the kill switch, a pause, a send
+that provably failed (the key was released), or an error opening the mailbox. A send
+that may have left (an exception from the send itself) keeps the day's key, so its
+retry is refused as ``idempotency_conflict`` and no second digest can go out."""
 
 WHATSAPP_CONFIG_ENV = "SNOOZEHIRE_WHATSAPP_CONFIG"
 """Overrides where the server's WhatsApp settings file is read from."""

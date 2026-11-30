@@ -8,8 +8,12 @@ plus a daily digest of everything else (E6, H7, ADR-0008, ADR-0006).
   ``send_email`` side effect with a deterministic idempotency key and
   ``self_notice`` set, send through the member's :class:`MailConnector`, then
   ``complete`` it with :func:`~snoozehire.mail.connector.send_outcome` (an uncertain send
-  keeps its key). A refusal (kill switch, paused ``monitor`` module, duplicate key) comes
-  back as an undelivered :class:`NotifyResult`, never as an exception.
+  keeps its key). The connector is opened only after ``authorize``; when it cannot be
+  (no mailbox set up: ``mail_not_configured``, or any other error) nothing was sent, so
+  the key is released (``NOT_PERFORMED``) and a later attempt can still mail it. Only an
+  exception from the send itself is ``UNCERTAIN``. A refusal (kill switch, paused
+  ``monitor`` module, duplicate key) comes back as an undelivered :class:`NotifyResult`,
+  never as an exception.
 * **Safety alerts** (:data:`~snoozehire.notify.dispatcher.SAFETY_KINDS`: kill switch,
   pause, invalid token) are mailed at once, digest or not, as ``SelfNotice.SAFETY``: the
   policy lets them past the kill switch and the pauses they report (H7). A member whose
@@ -40,7 +44,7 @@ from snoozehire.contracts.connectors import (
     Priority,
     deterministic_message_id,
 )
-from snoozehire.contracts.errors import SnoozeHireError
+from snoozehire.contracts.errors import ConfigError, SnoozeHireError
 from snoozehire.contracts.policy import (
     IdempotencyKey,
     ModuleName,
@@ -281,10 +285,8 @@ class EmailNotifier:
             recipient=address,
             self_notice=notice,
         )
-        try:
-            authorization = await self._policy.authorize(request)
-        except SnoozeHireError as exc:
-            return NotifyResult(channel=self.name, delivered=False, detail=f"policy:{exc.code}")
+        # Built before the key is reserved: nothing between ``authorize`` and the send
+        # may fail without the policy hearing how it ended.
         message = OutgoingEmail(
             member_id=member_id,
             to=address,
@@ -294,7 +296,22 @@ class EmailNotifier:
             idempotency_key=key,
         )
         try:
+            authorization = await self._policy.authorize(request)
+        except SnoozeHireError as exc:
+            return NotifyResult(channel=self.name, delivered=False, detail=f"policy:{exc.code}")
+        try:
+            # Opened only after the policy allowed the send (never under the kill switch).
             connector = await self._mail_for(member_id)
+        except Exception as exc:
+            # No mailbox, so nothing left: release the key for a later attempt.
+            await self._policy.complete(authorization, SideEffectOutcome.NOT_PERFORMED)
+            detail = (
+                "mail_not_configured"
+                if isinstance(exc, ConfigError)
+                else f"error:{type(exc).__name__}"
+            )
+            return NotifyResult(channel=self.name, delivered=False, detail=detail)
+        try:
             sent = await connector.send(message)
         except Exception as exc:
             # The mail may or may not have left: keep the key consumed (BF2-style).

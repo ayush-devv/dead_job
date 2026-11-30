@@ -136,6 +136,15 @@ _SIGN_IN_TEXT = re.compile(
     r"\b(?:sign in to (?:view|see)|join (?:now )?to see|sign in to continue|join linkedin)\b",
     re.IGNORECASE,
 )
+_OFFSITE_APPLY = (
+    "a[href*='externalApply']",
+    "a.jobs-apply-button[data-apply-type='offsite'][href]",
+    "a.apply-button--offsite[href]",
+    "a.apply-button[href]",
+    "[data-apply-url]",
+)
+"""Off-site "Apply" controls of a job page, most specific first (B1): the guest page's
+``externalApply`` redirect, the top card's off-site apply link, and older layouts."""
 _CLOSED_TEXT = re.compile(r"\bno longer accepting applications\b", re.IGNORECASE)
 _EASY_APPLY = re.compile(r"\beasy apply\b", re.IGNORECASE)
 
@@ -290,17 +299,18 @@ def parse_search_page(
 
 
 def _apply_url(soup: BeautifulSoup) -> str | None:
+    """The off-site apply URL (B1), unwrapped from LinkedIn's redirect; absolute http(s)
+    links only, so a relative or script link never becomes an apply route."""
     code = soup.select_one("code#applyUrl")
     if code is not None:
         raw = code.string or code.get_text()
         match = re.search(r"https?://[^\"'\s<>]+", str(raw))
         if match:
             return unwrap_redirect(match.group(0).replace("&amp;", "&"))
-    for selector in ("a[href*='externalApply']", "a.apply-button[href]", "[data-apply-url]"):
-        tag = soup.select_one(selector)
-        if tag is not None:
-            href = _attr(tag, "href") or _attr(tag, "data-apply-url")
-            if href:
+    for selector in _OFFSITE_APPLY:
+        for tag in soup.select(selector):
+            href = (_attr(tag, "href") or _attr(tag, "data-apply-url")).strip()
+            if href.lower().startswith(("http://", "https://")):
                 return unwrap_redirect(href)
     return None
 
