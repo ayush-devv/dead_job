@@ -75,7 +75,9 @@ def personal_mail_hits(text: str) -> list[str]:
 def phone_hits(text: str) -> list[str]:
     """Real-format phone numbers: Indian mobiles, or international numbers outside 555-01xx."""
     hits = [m.group(0).strip() for m in _INDIAN_MOBILE.finditer(text)]
-    hits += [m.group(0) for m in _INTERNATIONAL.finditer(text) if not is_fictional_phone(m.group(0))]
+    hits += [
+        m.group(0) for m in _INTERNATIONAL.finditer(text) if not is_fictional_phone(m.group(0))
+    ]
     return list(dict.fromkeys(hits))
 
 

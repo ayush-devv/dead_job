@@ -365,7 +365,9 @@ def test_genuineness_needs_both_company_and_domain() -> None:
     assert wrong_company.domain_match
     assert not wrong_company.company_match
     personal = check_genuineness(
-        post_company="Acme Robotics", poster_company="Acme Robotics", email="priya_fixture@gmail.com"
+        post_company="Acme Robotics",
+        poster_company="Acme Robotics",
+        email="priya_fixture@gmail.com",
     )
     assert not personal.passed
     assert "personal mailbox" in personal.reasons[0]

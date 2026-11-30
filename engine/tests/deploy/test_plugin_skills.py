@@ -313,6 +313,19 @@ def test_user_docs_exist() -> None:
         assert (docs / f"{name}.md").is_file(), name
 
 
+def test_readme_links_the_user_docs_and_states_the_real_status() -> None:
+    """OS4: the public README points at the user docs, and every relative link in it
+    resolves; its status line no longer says there is no code."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "no code yet" not in readme.lower()
+    links = set(re.findall(r"\]\(([^)#]+)\)", readme))
+    for name in ("quickstart", "configuration", "safety", "server"):
+        assert f"docs/user/{name}.md" in links, name
+    for link in links:
+        if "://" not in link:
+            assert (REPO_ROOT / link).exists(), link
+
+
 # --------------------------------------------------------------------------- L1 and X7
 
 
