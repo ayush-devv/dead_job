@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from typer.testing import CliRunner
 
+from snoozehire.browser.settings import LIVE_ENV
 from snoozehire.cli import get_app
 from snoozehire.console import cli as console_cli
 from snoozehire.console import wiring
@@ -115,11 +116,16 @@ def test_serve_server_mode_has_no_laptop_token(
     assert wiring.session_secret_path(tmp_path).exists()
 
 
+def _console_up(monkeypatch: pytest.MonkeyPatch, *, up: bool = True) -> None:
+    monkeypatch.setattr(console_cli, "console_running", lambda port, **kwargs: up)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+
+
 def test_open_signs_in_without_printing_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import webbrowser
 
+    _console_up(monkeypatch)
     opened: list[str] = []
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType, reportUnknownMemberType]
     result = runner.invoke(console_cli.app, ["open", "--data-dir", str(tmp_path), "--port", "8799"])
@@ -134,11 +140,83 @@ def test_open_without_browser_points_to_file(
 ) -> None:
     import webbrowser
 
+    _console_up(monkeypatch)
     monkeypatch.setattr(webbrowser, "open", lambda url: False)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     result = runner.invoke(console_cli.app, ["open", "--data-dir", str(tmp_path)])
     token = wiring.token_path(tmp_path).read_text(encoding="utf-8")
     assert "Could not open a browser" in result.output
     assert token not in result.output
+
+
+def test_open_when_the_console_is_not_running_says_how_to_start_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import webbrowser
+
+    _console_up(monkeypatch, up=False)
+    opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType, reportUnknownMemberType]
+    result = runner.invoke(console_cli.app, ["open", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "not running" in result.output
+    assert "snoozehire console serve --live" in result.output
+    assert opened == []
+    assert not wiring.token_path(tmp_path).exists()
+
+
+def test_console_running_checks_the_loopback_port() -> None:
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert console_cli.console_running(port)
+    assert not console_cli.console_running(port)
+
+
+def _serve(
+    tmp_path: Path, env: Env, monkeypatch: pytest.MonkeyPatch, *args: str
+) -> tuple[int, str]:
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    wiring.set_deps_factory(lambda settings: env.deps)
+    result = runner.invoke(console_cli.app, ["serve", "--data-dir", str(tmp_path), *args])
+    return result.exit_code, result.output
+
+
+def test_serve_live_flag_turns_on_real_sites(
+    tmp_path: Path, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.setenv(LIVE_ENV, "0")  # restored after the test
+    code, output = _serve(tmp_path, env, monkeypatch, "--live")
+    assert code == 0, output
+    assert os.environ[LIVE_ENV] == "1"
+    assert "real sites allowed" in output
+
+
+def test_serve_without_the_flag_stays_on_test_sites(
+    tmp_path: Path, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    code, output = _serve(tmp_path, env, monkeypatch)
+    assert code == 0, output
+    assert LIVE_ENV not in os.environ
+    assert "test sites only" in output
+
+
+def test_serve_refuses_an_unclear_live_value(
+    tmp_path: Path, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(LIVE_ENV, "maybe")
+    code, output = _serve(tmp_path, env, monkeypatch)
+    assert code == 2
+    assert LIVE_ENV in output
 
 
 def test_default_data_dir_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.posting import HttpPostingChecker
-from snoozehire.browser.settings import BrowserSettings
+from snoozehire.browser.settings import BrowserSettings, live_from_env
 from snoozehire.browser.tools import register_browser_tools
 from snoozehire.collector.sql_store import SqlPostStore
 from snoozehire.config.paths import DATABASE_FILE, member_dir, sent_log_path
@@ -161,7 +161,8 @@ class EngineSettings(BaseModel):
     ) -> EngineSettings:
         """Settings for ``data_dir`` plus the variables the server compose file sets
         (``SNOOZEHIRE_MCP_HOST/PORT/ALLOWED_HOSTS``, ``SNOOZEHIRE_RUNS_DIR``,
-        ``SNOOZEHIRE_SKILLS_DIR``, ``SNOOZEHIRE_WORKERS_FILE``; ADR-0011)."""
+        ``SNOOZEHIRE_SKILLS_DIR``, ``SNOOZEHIRE_WORKERS_FILE``,
+        ``SNOOZEHIRE_BROWSER_LIVE``; ADR-0011)."""
         env = os.environ if environ is None else environ
         hosts = [h for h in env.get("SNOOZEHIRE_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
         runs = env.get("SNOOZEHIRE_RUNS_DIR")
@@ -169,6 +170,7 @@ class EngineSettings(BaseModel):
         return cls(
             data_dir=data_dir,
             mode=mode,
+            browser=BrowserSettings(live=live_from_env(env)),
             tool_host=env.get("SNOOZEHIRE_MCP_HOST", "127.0.0.1"),
             tool_port=int(env.get("SNOOZEHIRE_MCP_PORT", "0") or 0),
             tool_allowed_hosts=[h.strip() for h in hosts] or None,

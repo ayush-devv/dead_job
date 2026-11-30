@@ -101,8 +101,14 @@ Issues = "https://github.com/ayush-devv/dead_job/issues"
 packages = ["src/snoozehire"]
 
 [tool.hatch.build.targets.wheel.force-include]
-# Ship the Alembic migrations (core: snoozehire.store.migrations.alembic_dir) and the
-# skills/playbooks (deploy: snoozehire.server.skills.skills_root) inside the wheel, so
-# `uvx snoozehire` and `uv tool install snoozehire` work without a source checkout.
+# Ship the Alembic migrations (core: snoozehire.store.migrations.alembic_dir) inside the
+# wheel, so `uvx snoozehire` and `uv tool install snoozehire` work without a checkout.
 "alembic" = "snoozehire/store/_alembic"
-"../skills" = "snoozehire/_skills"
+
+# The skills/playbooks (deploy: snoozehire.server.skills.skills_root) go into the wheel as
+# snoozehire/_skills through hatch_build.py, which finds them in a checkout (../skills)
+# and in the sdist (skills/, below) alike.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../skills" = "skills"

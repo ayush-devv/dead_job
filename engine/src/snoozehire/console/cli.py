@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
+import socket
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Protocol
@@ -24,7 +26,7 @@ from snoozehire.contracts.config import RunMode
 if TYPE_CHECKING:  # pragma: no cover
     from fastapi import FastAPI
 
-__all__ = ["DEFAULT_WEBHOOK_PORT", "app", "serve_apps"]
+__all__ = ["DEFAULT_WEBHOOK_PORT", "app", "console_running", "serve_apps"]
 
 DEFAULT_WEBHOOK_PORT = 8767
 """Where ``console serve --server`` serves the WhatsApp webhook (deploy's Funnel target)."""
@@ -49,14 +51,33 @@ def serve(
         int,
         typer.Option(help="Port of the WhatsApp webhook (server mode, Tailscale Funnel)."),
     ] = DEFAULT_WEBHOOK_PORT,
+    live: Annotated[
+        bool | None,
+        typer.Option(
+            "--live/--no-live",
+            help="Let the browser reach real sites (sets SNOOZEHIRE_BROWSER_LIVE). "
+            "Default: the environment variable, else test sites only.",
+        ),
+    ] = None,
 ) -> None:
-    """Serve the console. Laptop mode only binds to localhost."""
+    """Serve the console and run the engine. Laptop mode only binds to localhost."""
+    # Imported here: the browser package loads Playwright, and every CLI start imports this.
+    from snoozehire.browser.settings import LIVE_ENV, live_from_env
+
     from .wiring import ConsoleNotWired, build_deps, default_data_dir, make_settings
 
     mode = RunMode.SERVER if server else RunMode.LAPTOP
     if mode is RunMode.LAPTOP and host not in _LOCAL_HOSTS:
         typer.echo("Laptop mode binds to localhost only (use --server behind Tailscale).", err=True)
         raise typer.Exit(2)
+    if live is not None:
+        # The engine reads the switch from the environment (EngineSettings.from_env).
+        os.environ[LIVE_ENV] = "1" if live else "0"
+    try:
+        real_sites = live_from_env(os.environ)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from None
     settings = make_settings(
         data_dir or default_data_dir(), mode=mode, novnc_url_template=novnc_url
     )
@@ -75,6 +96,10 @@ def serve(
     deps = dataclasses.replace(deps, whatsapp_webhook=None)
     console = create_app(deps, settings)
     typer.echo(f"SnoozeHire console on http://{host}:{port} ({mode.value} mode).")
+    if real_sites:
+        typer.echo("Browser: real sites allowed (live).")
+    else:
+        typer.echo("Browser: test sites only. Restart with --live to apply on real sites.")
     if mode is RunMode.LAPTOP:
         typer.echo("Sign in with: snoozehire console open")
     if mode is RunMode.SERVER and webhook is not None:
@@ -150,6 +175,15 @@ def uvicorn_log_config() -> dict[str, object]:
     return config
 
 
+def console_running(port: int, *, timeout: float = 0.5) -> bool:
+    """Whether something accepts connections on the laptop console's port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 @app.command("open")
 def open_console(
     port: Annotated[int, typer.Option(help="Port the console listens on.")] = 8765,
@@ -161,6 +195,16 @@ def open_console(
     from .settings import load_or_create_secret
     from .wiring import default_data_dir, token_path
 
+    if not console_running(port):
+        # The engine runs inside `console serve`; opening a dead page helps nobody.
+        typer.echo(
+            f"The console is not running on port {port}. Start it in another terminal "
+            "and leave that terminal open (it also runs the engine):\n"
+            "  snoozehire console serve          # test sites only\n"
+            "  snoozehire console serve --live   # real sites",
+            err=True,
+        )
+        raise typer.Exit(1)
     path = token_path(data_dir or default_data_dir())
     token = load_or_create_secret(path).get_secret_value()
     if webbrowser.open(f"http://127.0.0.1:{port}/auth?token={token}"):

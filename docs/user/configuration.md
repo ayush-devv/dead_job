@@ -9,6 +9,12 @@ editing is ever needed.
 - Team server: each member edits their settings in the console; the file lives at
   `data/members/<member>/config.yaml`.
 
+**Real sites are a process switch, not a config key.** The browser reaches real portals
+and LinkedIn only when the engine starts with `SNOOZEHIRE_BROWSER_LIVE=1`: on a laptop,
+`snoozehire console serve --live`; on the team server the compose file sets it. Without
+it every real host is unreachable (test sites only). Values other than `1`/`0` (or
+`true`/`false`, `yes`/`no`, `on`/`off`) are refused at start.
+
 Unknown keys are errors (a typo never gets silently ignored). Write times as quoted
 strings (`"23:00"`): an unquoted `23:00` is a number in YAML. Defaults below are the
 product defaults; values marked *[A]* are assumptions you may tune.

@@ -9,12 +9,33 @@ LinkedIn by accident (BUILD_BRIEF rule 2).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["BrowserMode", "BrowserSettings"]
+__all__ = ["LIVE_ENV", "BrowserMode", "BrowserSettings", "live_from_env"]
+
+LIVE_ENV = "SNOOZEHIRE_BROWSER_LIVE"
+"""The production switch for :attr:`BrowserSettings.live`: ``1`` lets the running engine
+reach real sites (the server's compose file sets it; ``console serve --live`` sets it on a
+laptop). Unset or ``0`` keeps every real host unreachable."""
+
+_LIVE_ON = frozenset({"1", "true", "yes", "on"})
+_LIVE_OFF = frozenset({"", "0", "false", "no", "off"})
+
+
+def live_from_env(env: Mapping[str, str]) -> bool:
+    """Read :data:`LIVE_ENV`. Off unless it is ``1``/``true``/``yes``/``on``; any other
+    value is an error, so a typo never leaves the engine on a setting nobody chose."""
+    raw = env.get(LIVE_ENV, "").strip().lower()
+    if raw in _LIVE_ON:
+        return True
+    if raw in _LIVE_OFF:
+        return False
+    msg = f"{LIVE_ENV} must be 1 (real sites) or 0 (test sites only), not {raw!r}"
+    raise ValueError(msg)
 
 
 class BrowserMode(StrEnum):

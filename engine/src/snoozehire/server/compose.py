@@ -167,6 +167,9 @@ def _engine_service(state: ServerState) -> dict[str, JsonValue]:
         "SNOOZEHIRE_MCP_PORT": str(state.ports.mcp),
         "SNOOZEHIRE_MCP_ALLOWED_HOSTS": mcp_hosts,
         "SNOOZEHIRE_SERVER_CONCURRENCY": str(state.server_concurrency),
+        # The installed server is the real deployment: its browser may reach real sites.
+        # A member's first runs should use dry_run: true (configuration.md, quickstart).
+        "SNOOZEHIRE_BROWSER_LIVE": "1",
     }
     return {
         "image": "${SNOOZEHIRE_ENGINE_IMAGE:?run snoozehire server install}",

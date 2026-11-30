@@ -12,6 +12,7 @@ from typing import cast
 import pytest
 import yaml
 
+from snoozehire.browser.settings import live_from_env
 from snoozehire.contracts.config import MemberRole, ServerConfig
 from snoozehire.server.compose import (
     ENGINE_SERVICE,
@@ -109,6 +110,11 @@ def test_runs_directory_has_the_same_path_in_engine_and_worker() -> None:
         assert runs["target"] == f"{engine_runs['target']}/{member}"
         env = cast("dict[str, str]", service["environment"])
         assert env["SNOOZEHIRE_RUNS_DIR"] == runs["target"]
+
+
+def test_the_installed_engine_may_reach_real_sites() -> None:
+    env = cast("dict[str, str]", _services()[ENGINE_SERVICE]["environment"])
+    assert live_from_env(env) is True
 
 
 def test_only_the_console_and_webhook_are_published_and_only_on_loopback() -> None:

@@ -97,6 +97,11 @@ The member then finishes setup in the console: resume, roles, cities, salary, th
 `claude setup-token`, their Gmail app password, and **signing in to LinkedIn
 themselves** in their browser through the noVNC view (including 2FA).
 
+The generated `compose.yaml` starts the engine with `SNOOZEHIRE_BROWSER_LIVE=1`, so the
+installed server can reach real sites. Each member's first runs should still use
+`dry_run: true`, then one real application with `caps.applications_per_day: 1`, as in
+the [quickstart](quickstart.md#start-the-engine).
+
 ## 5. Updates, backups, rollback
 
 ```sh

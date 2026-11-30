@@ -5,13 +5,14 @@ Run by hand with ``uv run pytest engine/tests/mail -m live`` and, for the mailbo
 * ``SNOOZEHIRE_LIVE_GMAIL_ADDRESS``: a test Gmail address with 2-Step Verification,
 * ``SNOOZEHIRE_LIVE_GMAIL_APP_PASSWORD``: its app password.
 
-For the model eval also set ``SNOOZEHIRE_LIVE_DRIVER=1`` (uses the spine's
-``ClaudeCodeDriver`` once it exists). These tests only read; they never send mail.
+For the model eval (QA3) also set ``SNOOZEHIRE_LIVE_DRIVER=1`` and
+``SNOOZEHIRE_LIVE_CLAUDE_TOKEN`` (a ``claude setup-token`` token; the real
+``ClaudeCodeDriver`` from :func:`snoozehire.driver.live_driver_for_tests`). These tests
+only read; they never send mail.
 """
 
 from __future__ import annotations
 
-import importlib
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ import pytest
 from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.connectors import MailFilter, SecretRef
 from snoozehire.contracts.driver import BrainDriver
+from snoozehire.driver import live_driver_for_tests
 from snoozehire.mail.classifier import MailClassifier
 from snoozehire.mail.connector import ImapSmtpConnector
 from snoozehire.mail.eval import evaluate, load_samples, passes_qa3
@@ -65,15 +67,13 @@ async def test_live_gmail_fetch_is_read_only() -> None:
     assert all(m.received_at >= utc_now() - timedelta(days=2) for m in messages)
 
 
-async def test_live_model_classifier_meets_qa3() -> None:
+async def test_live_model_classifier_meets_qa3(tmp_path: Path) -> None:
     if os.environ.get("SNOOZEHIRE_LIVE_DRIVER") != "1":
         pytest.skip("set SNOOZEHIRE_LIVE_DRIVER=1 to run the model eval")
     try:
-        module = importlib.import_module("snoozehire.driver")
-        driver_cls = getattr(module, "ClaudeCodeDriver")  # noqa: B009 - optional at build time
-    except (ImportError, AttributeError):
-        pytest.skip("the spine's ClaudeCodeDriver is not available")
-    driver = driver_cls()
+        driver = live_driver_for_tests(tmp_path)  # needs SNOOZEHIRE_LIVE_CLAUDE_TOKEN
+    except LookupError as exc:
+        pytest.skip(str(exc))
     assert isinstance(driver, BrainDriver)
     report = await evaluate(MailClassifier(driver), load_samples(EVAL_SET))
     assert passes_qa3(report), report.misses

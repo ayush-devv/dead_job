@@ -20,6 +20,8 @@ snoozehire --version
 snoozehire doctor --install-browsers   # downloads Chromium, then checks everything
 ```
 
+From a checkout instead of PyPI: `uv tool install ./engine` in the repo root.
+
 The plugin runs this installed `snoozehire` (also as its MCP server, `snoozehire mcp
 serve`); Claude Code never downloads it at session start. Upgrade on purpose with
 `uv tool upgrade snoozehire`.
@@ -46,6 +48,28 @@ Setup shows a responsible-use notice and asks you to accept it. Then it:
    expected salary, notice period, work authorisation per country;
 4. opens the local console (`snoozehire console open`, localhost only) where you add
    your Claude token, your Gmail app password and sign in to LinkedIn yourself.
+
+### Start the engine
+
+The engine runs inside the console process. Start it in its own terminal window and
+leave that window open (closing it stops the engine; runs resume where they stopped):
+
+```sh
+snoozehire console serve          # test sites only: nothing real can be reached
+snoozehire console serve --live   # real sites: portals, LinkedIn, the posting checks
+snoozehire console open           # in another terminal: opens it, already signed in
+```
+
+The browser can reach real sites only with `--live` (or `SNOOZEHIRE_BROWSER_LIVE=1`);
+`console serve` says which one is on when it starts.
+
+**First runs, in this order:**
+
+1. `dry_run: true` in the config: everything except submit and send. Check the tailored
+   resumes and the filled answers in the console.
+2. One real application: `dry_run: false` with `caps.applications_per_day: 1`. Check
+   the monitoring sheet shows exactly one application and its confirmation.
+3. Raise the caps a little at a time, and set a `run_window`.
 
 After that SnoozeHire is fully automatic inside your caps and run window (Q3). Each
 autonomy switch can be turned off in the config ([configuration.md](configuration.md)).

@@ -1,6 +1,6 @@
 # SnoozeHire build report
 
-_30 November 2026 · branch `main` · built on `d1946ab` (this report is the next commit) · **nothing has been pushed**_
+_30 November 2026 · branch `main` · built on `d1946ab` (this report is the next commit) · pushed to GitHub; follow-up fixes in §7.0_
 
 ## 1. Summary
 
@@ -15,12 +15,12 @@ The automated multi-agent build (`docs/build/BUILD_BRIEF.md`) is finished for ev
 | `uv run snoozehire --version` | `snoozehire 0.1.0.dev0` |
 | `uv lock --check` | lock file up to date (137 packages) |
 
-Each number above comes from one run on 30 November 2026, with no reruns. CI on Windows and Ubuntu has never run, because nothing has been pushed.
+Each number above comes from one run on 30 November 2026, with no reruns. The owner's session re-ran all four checks independently on `ece92c9` and got the same results. CI on Windows and Ubuntu had not run when this report was written.
 
 **Where it stands:**
 - §5 covers all 174 requirement and constraint IDs in `docs/requirements.md` (K1–K6 included). **148 are done**, 16 are partial, 6 are live-only, 2 are missing (C9, BF26) and 2 are deferred by the requirements themselves (M2, BF27). Many "done" rows still need a live check from §8.
 - The code is offline-complete. It has **not** been run against a real account, portal, mailbox, LinkedIn or server. §8 lists the manual live steps.
-- **Before any live step,** add a production switch for `browser.live` (§7.1, item 1). Without it, the running engine cannot reach any real host.
+- The `browser.live` production switch that this report first listed as missing is now in place: `SNOOZEHIRE_BROWSER_LIVE`, `console serve --live`, and the server compose file (§7.0).
 
 ## 2. How the build ran
 
@@ -393,13 +393,26 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
 
 ## 7. Known gaps
 
+### 7.0 Fixed after this report
+- **Production switch for real sites** (was §7.1 item 1).
+  - `EngineSettings.from_env` reads `SNOOZEHIRE_BROWSER_LIVE` (`browser.settings.live_from_env`). It is off unless set to `1`/`true`/`yes`/`on`, and any other value is refused at start.
+  - `snoozehire console serve --live/--no-live` sets it and prints which mode is on.
+  - The server's generated `compose.yaml` sets it to `1`.
+  - Tests: `engine/tests/browser/test_live_switch.py`, `engine/tests/console/test_cli.py`, `engine/tests/deploy/test_compose.py`.
+- **The QA3 live eval** (was §7.1 item 6) now uses `live_driver_for_tests(tmp_path)` and skips without `SNOOZEHIRE_LIVE_CLAUDE_TOKEN`.
+- **Laptop: nothing told the user to start the engine.**
+  - The engine runs inside `snoozehire console serve`, but `/snoozehire:setup` and the quickstart only ran `console open`, which opened a dead page.
+  - `console open` now checks the port and says how to start the console.
+  - The setup command and the quickstart ("Start the engine") now cover starting it, along with the first-run order: `dry_run`, then one real application, then higher caps.
+- **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
+
 ### 7.1 Fix before the live checklist
-1. **No production switch for `browser.live`.** `BrowserSettings.live` defaults to False. Nothing in production turns it on: `EngineSettings.from_env` never sets it, `SnoozeHireConfig` has no `browser` section (a change request that was deferred), there is no console or CLI option, and the compose file and `.env` template set no browser variable either. As a result, `snoozehire console serve` cannot reach any real host: apply sessions, the BF1 check, and LinkedIn discovery, collector and inbox pages. Add an env var such as `SNOOZEHIRE_BROWSER_LIVE`, or the `browser` config section, before §8 step 4.
+1. ~~No production switch for `browser.live`.~~ Fixed (§7.0).
 2. **PyPI name `snoozehire` is not registered.** Until the owner registers it, `uv tool install snoozehire` could resolve someone else's package. Until then, install from the checkout.
 3. **CI never ran on Windows or Ubuntu,** and there is no nightly Postgres job, although ADR-0009 calls for one. The Postgres code paths have never executed.
 4. **HTMX is not vendored** (`console/static/` has only `app.css`). Every page works as plain forms; partial updates switch on once a pinned `htmx.min.js` is added.
 5. **No spike reports.** Stage 1's exit asks for `docs/spikes/Sx.md`; none exist. `docs/architecture.md` §8 records what the build verified for S1 and S4.
-6. **The QA3 live eval cannot run.** `engine/tests/mail/test_live.py::test_live_model_classifier_meets_qa3` calls `ClaudeCodeDriver()` with no arguments, so with `SNOOZEHIRE_LIVE_DRIVER=1` it raises `TypeError` instead of running. Pyright misses it because the class comes from `getattr`. Switch it to `snoozehire.driver.live_driver_for_tests(tmp_path)`, as the QA4 test does. QA2 has no real-model live test at all.
+6. ~~The QA3 live eval cannot run.~~ Fixed (§7.0). QA2 still has no real-model live test.
 
 ### 7.2 Low-severity review findings not taken into the fix rounds
 - **T6:** no end-to-end time limit per job; only one tier-2 step is capped at 30 minutes, and a BF6 escalation starts another.
@@ -473,9 +486,9 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
 Run these in order on the personal laptop and the team server, with the owner's or a synthetic account. Every `pytest -m live` test skips unless its environment variables are set. Run live tests with `-rs` so the skips are listed, and count a skipped test as not done. On this machine, Playwright downloads may need `NODE_OPTIONS=--use-system-ca`.
 
 **Before you start**
-1. Review this report, then `git push`. Let the first CI run finish on macOS, Windows and Ubuntu, and fix any OS-specific failures.
-2. Add the `browser.live` production switch (§7.1, item 1), and fix the QA3 live eval (§7.1, item 6).
-3. Register `snoozehire` on PyPI, or install from the checkout. Optionally vendor `htmx.min.js` and add the nightly Postgres CI job.
+1. Review this report. Let the first CI run finish on macOS, Windows and Ubuntu, and fix any OS-specific failures.
+2. Done: the `browser.live` production switch and the QA3 live eval fix (§7.0). Live steps that open real sites need `console serve --live` or `SNOOZEHIRE_BROWSER_LIVE=1`.
+3. Register `snoozehire` on PyPI, or install from the checkout (`uv tool install ./engine`). Optionally vendor `htmx.min.js` and add the nightly Postgres CI job.
 
 **Live steps**
 

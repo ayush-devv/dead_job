@@ -34,6 +34,7 @@ services:
       SNOOZEHIRE_MCP_PORT: '8766'
       SNOOZEHIRE_MCP_ALLOWED_HOSTS: 10.89.1.2:8766,10.89.2.2:8766
       SNOOZEHIRE_SERVER_CONCURRENCY: '3'
+      SNOOZEHIRE_BROWSER_LIVE: '1'
     volumes:
     - type: bind
       source: ./data

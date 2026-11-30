@@ -30,7 +30,14 @@ Use the `conductor` skill.
    `--no-relocate`. Leave out anything they did not answer; never guess. Jobs in a
    country without a work-authorisation answer are skipped. Run `snoozehire profile show`
    and read the result back for the user to confirm.
-5. Run `snoozehire console open` and tell the user to finish there: roles, cities and
-   salary in the setup wizard, a review of "Profile and standing answers" (EEO answers
-   default to "prefer not to say"), then the Claude token, Gmail app password and the
-   LinkedIn sign-in (they type passwords themselves, never in chat).
+5. Run `snoozehire console open`. If it says the console is not running, tell the user
+   to start it in a separate terminal window and leave that window open, because it
+   also runs the engine: `snoozehire console serve` (test sites only) or
+   `snoozehire console serve --live` (real sites). Then run `snoozehire console open`
+   again. Tell the user to finish there: roles, cities and salary in the setup wizard,
+   a review of "Profile and standing answers" (EEO answers default to "prefer not to
+   say"), then the Claude token, Gmail app password and the LinkedIn sign-in (they type
+   passwords themselves, never in chat).
+6. Recommend `dry_run: true` in the config for the first runs (everything except submit
+   and send), then one real application with `caps.applications_per_day: 1` before
+   raising the caps.
