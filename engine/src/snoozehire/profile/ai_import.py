@@ -12,12 +12,16 @@ lines:
 * its parent, if any, is an existing fact.
 
 Everything else is returned as rejected, with the reason, for the member to review.
+
+Nothing here saves. :meth:`AiImportResult.proposal` packs the accepted and rejected
+facts as an :class:`AiProposal` for the member to confirm (ON1); :func:`add_ai_facts`
+then adds the facts the member kept to their current fact bank.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -36,9 +40,12 @@ from .readers import SourceLine
 __all__ = [
     "EXTRACT_RESUME_STEP",
     "AiImportResult",
+    "AiProposal",
     "ExtractedFact",
     "ExtractedFacts",
     "LlmResumeExtractor",
+    "RejectedFact",
+    "add_ai_facts",
     "verify_fact",
 ]
 
@@ -76,6 +83,28 @@ class ExtractedFacts(ContractModel):
     facts: list[ExtractedFact] = Field(default_factory=list[ExtractedFact])
 
 
+class RejectedFact(ContractModel):
+    """A proposed fact the resume does not support, with the reason (shown, never saved)."""
+
+    kind: FactKind
+    text: str
+    lines: list[int] = Field(default_factory=list[int])
+    reason: str
+
+
+class AiProposal(ContractModel):
+    """What the AI pass found, held for the member to confirm before saving (ON1).
+
+    ``accepted`` facts are traceable to the resume (:func:`verify_fact`); ``rejected``
+    ones are not. ``ran`` is False when the pass could not run, and ``note`` says why."""
+
+    ran: bool = False
+    note: str = ""
+    accepted: list[FactBankItem] = Field(default_factory=list[FactBankItem])
+    rejected: list[RejectedFact] = Field(default_factory=list[RejectedFact])
+    usage: Usage = Field(default_factory=Usage)
+
+
 @dataclass(slots=True)
 class AiImportResult:
     """The merged import and what was refused."""
@@ -86,6 +115,55 @@ class AiImportResult:
         default_factory=list[tuple[ExtractedFact, str]]
     )
     usage: Usage = field(default_factory=Usage)
+
+    def proposal(self) -> AiProposal:
+        """The accepted and rejected facts, for the member to confirm (ON1)."""
+        return AiProposal(
+            ran=True,
+            accepted=list(self.accepted),
+            rejected=[
+                RejectedFact(kind=f.kind, text=f.text, lines=list(f.lines), reason=reason)
+                for f, reason in self.rejected
+            ],
+            usage=self.usage,
+        )
+
+
+def _free_id(kind: FactKind, taken: Collection[str]) -> str:
+    stem = f"ai-{kind.value.replace('_', '-')}"
+    n = 1
+    while f"{stem}-{n}" in taken:
+        n += 1
+    return f"{stem}-{n}"
+
+
+def add_ai_facts(
+    bank: FactBank, facts: Sequence[FactBankItem]
+) -> tuple[FactBank, list[FactBankItem]]:
+    """``bank`` with the AI ``facts`` the member kept, and the facts actually added.
+
+    The bank may have changed since the proposal (years per skill edited, an earlier
+    confirmation), so each fact is checked again: one already in the bank (same kind
+    and text) or whose parent is gone is skipped, and a taken ID gets the next free
+    ``ai-<kind>-<n>``. The result is validated as a whole."""
+    items = list(bank.items)
+    ids = {i.id for i in items}
+    known = {(i.kind, fold(i.text)) for i in items}
+    added: list[FactBankItem] = []
+    for fact in facts:
+        if (fact.kind, fold(fact.text)) in known:
+            continue
+        if fact.parent_id is not None and fact.parent_id not in ids:
+            continue
+        item = fact
+        if item.id in ids:
+            item = fact.model_copy(update={"id": _free_id(fact.kind, ids)})
+        ids.add(item.id)
+        known.add((item.kind, fold(item.text)))
+        items.append(item)
+        added.append(item)
+    merged = bank.model_copy(update={"items": items})
+    return FactBank.model_validate(merged.model_dump()), added
 
 
 def _number_in(value: float, text: str) -> bool:
@@ -172,10 +250,7 @@ class LlmResumeExtractor:
                 rejected.append((proposed, reason or "no source format"))
                 continue
             cited = [lines[n - 1] for n in proposed.lines]
-            n = 1
-            while f"ai-{proposed.kind.value.replace('_', '-')}-{n}" in ids:
-                n += 1
-            fid = f"ai-{proposed.kind.value.replace('_', '-')}-{n}"
+            fid = _free_id(proposed.kind, ids)
             ids.add(fid)
             item = FactBankItem(
                 id=fid,

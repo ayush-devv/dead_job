@@ -11,9 +11,15 @@ Use the `conductor` skill.
 2. Run `snoozehire config init` (it never overwrites an existing config), then
    `snoozehire config validate`. Explain any error in plain words.
 3. If the user gave a resume path ($ARGUMENTS), run `snoozehire profile import "$ARGUMENTS"`
-   (a preview: nothing is stored yet) and summarise the facts it found. Ask the user to
-   confirm or correct them; never add a fact they did not confirm. Only after they
-   confirm, run `snoozehire profile import "$ARGUMENTS" --save` to store the fact bank.
+   with `--ai` (a preview: nothing is stored yet). The script reads the resume, then the
+   AI proposes what it missed; only facts copied from the resume's own lines are listed
+   under `ai.accepted`, and `ai.rejected` gives the refused ones with the reason. If
+   `ai.note` says the AI could not read it (no Claude token yet), carry on with the
+   script's facts: the console's resume step can let the AI read it later. Summarise the
+   facts it found, the AI's ones included. Ask the user to confirm or correct them;
+   never add a fact they did not confirm. Only after they confirm, run
+   `snoozehire profile import "$ARGUMENTS" --ai --save` to store the fact bank exactly as
+   shown, adding `--drop ID` for each AI fact the user did not confirm.
 4. Ask only what can't be inferred: target roles, cities (or "anywhere"), remote
    preference, expected salary, notice period and work authorisation per country.
    Store the profile answers the user gave, exactly as given, with one

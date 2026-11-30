@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from pydantic import SecretStr
 
-from snoozehire.console.ports import ResumeImportSummary
+from snoozehire.console.ports import ProposedFact, ResumeImportSummary
 from snoozehire.contracts.connectors import (
     ConnectorHealth,
     MailFilter,
@@ -143,10 +143,17 @@ class RecordingRunController:
 
 
 class FakeResumeImporter:
-    """A :class:`ResumeImporter` that counts skill-like lines of a text resume."""
+    """A :class:`ResumeImporter` that counts skill-like lines of a text resume.
+
+    Tests set :attr:`ai_facts` and :attr:`ai_rejected` to what "the AI" proposes; the
+    facts wait for :meth:`confirm_ai`, which records what was kept in :attr:`kept`."""
 
     def __init__(self) -> None:
         self.imports: list[tuple[str, str, int, ImportFormat]] = []
+        self.ai_facts: list[ProposedFact] = []
+        self.ai_rejected: list[ProposedFact] = []
+        self.ai_reads: list[str] = []
+        self.kept: list[tuple[str, list[str]]] = []
         self._latest: dict[str, ResumeImportSummary] = {}
 
     async def import_resume(
@@ -159,7 +166,49 @@ class FakeResumeImporter:
         text = content.decode("utf-8", "replace")
         skills = [line[2:].strip() for line in text.splitlines() if line.startswith("- ")]
         summary = ResumeImportSummary(
-            file_name=file_name, format=fmt, facts=len(skills), skills=skills, fact_bank_version=1
+            file_name=file_name,
+            format=fmt,
+            facts=len(skills),
+            skills=skills,
+            fact_bank_version=1,
+            ai_ran=bool(self.ai_facts or self.ai_rejected),
+            ai_facts=list(self.ai_facts),
+            ai_rejected=list(self.ai_rejected),
+        )
+        self._latest[member_id] = summary
+        return summary
+
+    async def read_with_ai(self, member_id: str) -> ResumeImportSummary:
+        summary = self._latest.get(member_id)
+        if summary is None:
+            msg = "Upload your resume first: there is no uploaded file to read."
+            raise LookupError(msg)
+        self.ai_reads.append(member_id)
+        summary = summary.model_copy(
+            update={
+                "ai_ran": True,
+                "ai_facts": list(self.ai_facts),
+                "ai_rejected": list(self.ai_rejected),
+            }
+        )
+        self._latest[member_id] = summary
+        return summary
+
+    async def confirm_ai(self, member_id: str, keep: Sequence[str]) -> ResumeImportSummary:
+        summary = self._latest.get(member_id)
+        if summary is None or not summary.ai_facts:
+            msg = "No facts from the AI are waiting for you."
+            raise LookupError(msg)
+        kept = [f.id for f in summary.ai_facts if f.id in set(keep)]
+        self.kept.append((member_id, kept))
+        version = (summary.fact_bank_version or 1) + (1 if kept else 0)
+        summary = summary.model_copy(
+            update={
+                "ai_facts": [],
+                "ai_added": len(kept),
+                "facts": summary.facts + len(kept),
+                "fact_bank_version": version,
+            }
         )
         self._latest[member_id] = summary
         return summary

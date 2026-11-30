@@ -11,7 +11,9 @@ console's ports on the real engine: the SQL store, policy, audit log and vault, 
   durable spine (inline when the runtime is not running); "resume parked" saves a
   ``needs_answer`` answer to the Q&A bank, then hands the job back; a failed
   background run is logged, audited and alerted;
-* :class:`EngineResumeImporter`: resume upload -> fact bank (ON1, ON2);
+* :class:`EngineResumeImporter`: resume upload -> fact bank, read by script + AI on
+  the member's metered driver; the AI's facts wait for the member to confirm them
+  (ON1, ON2, T7);
 * :class:`EngineHealthProbe`: store, mailbox and Claude token checks (ON7);
 * the notification dispatcher (E6, H7): the durable console log
   (:class:`~snoozehire.notify.sql_log.SqlNotificationLog`), the ``email`` channel to the
@@ -39,8 +41,8 @@ import os
 import uuid
 from collections.abc import AsyncGenerator, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePath
 from typing import cast
 
 import yaml
@@ -51,7 +53,7 @@ from snoozehire.adapters.base import needs_answer_question
 from snoozehire.config import FileConfigProvider
 from snoozehire.config.paths import DATABASE_FILE, kek_path, member_dir
 from snoozehire.console.context import ConsoleDeps
-from snoozehire.console.ports import ResumeImportSummary, RunRefused
+from snoozehire.console.ports import ProposedFact, ResumeImportSummary, RunRefused
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.console.wiring import default_data_dir
 from snoozehire.contracts._base import MemberId, OpportunityId
@@ -73,15 +75,18 @@ from snoozehire.contracts.connectors import (
     SecretStore,
     is_reserved_member_id,
 )
+from snoozehire.contracts.driver import BrainDriver
 from snoozehire.contracts.errors import ConfigError
 from snoozehire.contracts.jobs import LifecycleState, ParkReason
 from snoozehire.contracts.policy import AuditEvent, ModuleName
-from snoozehire.contracts.resume import ImportFormat, Profile
+from snoozehire.contracts.resume import FactBank, FactBankItem, FactKind, ImportFormat, Profile
 from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.email_digest import EmailNotifier, InMemoryDigestQueue
 from snoozehire.notify.sql_log import SqlNotificationLog
-from snoozehire.profile import import_resume
+from snoozehire.profile.ai_import import AiProposal, RejectedFact, add_ai_facts
+from snoozehire.profile.importer import ImportResult
+from snoozehire.profile.readers import SourceLine
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker
 from snoozehire.spine.workflow import JobRunStatus
@@ -96,6 +101,8 @@ from .notifications import (
     load_whatsapp_settings,
     sheet_sync,
 )
+from .resume_import import read_resume
+from .resume_import import read_with_ai as read_resume_with_ai
 from .runtime import EngineRuntime
 from .workers import WorkerDriver
 
@@ -123,6 +130,7 @@ _SUFFIX = {
     ImportFormat.DOCX: ".docx",
     ImportFormat.LATEX: ".tex",
     ImportFormat.MARKDOWN: ".md",
+    ImportFormat.TEXT: ".txt",
 }
 
 
@@ -479,52 +487,166 @@ class EngineRunController:
         )
 
 
+def _shown(fact: FactBankItem) -> ProposedFact:
+    return ProposedFact(
+        id=fact.id, kind=fact.kind.value, text=fact.text, source=fact.source.locator
+    )
+
+
+def _refused(fact: RejectedFact) -> ProposedFact:
+    lines = ", ".join(str(n) for n in fact.lines)
+    return ProposedFact(
+        kind=fact.kind.value, text=fact.text, source=f"line {lines}", reason=fact.reason
+    )
+
+
 class EngineResumeImporter:
-    """Resume upload -> versioned fact bank (ON1, ON2); the profile's contact details
-    are seeded from the resume only when the member has no profile yet."""
+    """Resume upload -> versioned fact bank, read by script + AI (ON1, ON2).
+
+    * The script's facts are saved at once as a new fact-bank version; the profile's
+      contact details are seeded from the resume only when the member has no profile.
+    * The AI then reads the same lines on the member's metered driver
+      (:func:`~snoozehire.app.resume_import.read_with_ai`: T7 budget through the policy
+      layer, kill switch checked first). Its facts traceable to the resume wait, with
+      the refused ones and their reasons, until the member ticks the ones to keep
+      (:meth:`confirm_ai`); only those are saved, as one more version.
+    * The wizard asks for the Claude token after the resume, so :meth:`read_with_ai`
+      lets the AI read the kept upload again once the token is there."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
         self._latest: dict[MemberId, ResumeImportSummary] = {}
+        self._pending: dict[MemberId, AiProposal] = {}
+
+    def _folder(self, member_id: MemberId) -> Path:
+        return member_dir(self._engine.settings.data_dir, member_id) / "imports"
 
     async def import_resume(
         self, member_id: MemberId, file_name: str, content: bytes, fmt: ImportFormat
     ) -> ResumeImportSummary:
         """Import ``content``; raises ``ValueError`` with a readable message."""
-        folder = member_dir(self._engine.settings.data_dir, member_id) / "imports"
+        folder = self._folder(member_id)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"resume-{uuid.uuid4().hex[:8]}{_SUFFIX.get(fmt, '.bin')}"
         path.write_bytes(content)
         latest = await self._engine.fact_banks.latest(member_id)
         version = (latest.version + 1) if latest is not None else 1
         try:
-            result = await asyncio.to_thread(
-                import_resume, path, member_id=member_id, version=version
+            result, lines = await asyncio.to_thread(
+                read_resume, path, member_id=member_id, fmt=fmt, version=version
             )
         except Exception as exc:
             path.unlink(missing_ok=True)  # an unreadable upload is not kept (PV3)
             msg = f"could not read {file_name}: {exc}"
             raise ValueError(msg) from exc
+        self._pending.pop(member_id, None)  # a new resume replaces the old proposal
         saved = await self._engine.fact_banks.save(result.fact_bank)
         if result.contact is not None and await self._engine.profiles.latest(member_id) is None:
             await self._engine.profiles.save(
                 Profile(member_id=member_id, version=1, contact=result.contact)
             )
-        skills = sorted({i.text for i in saved.items if i.kind.value == "skill"})
-        summary = ResumeImportSummary(
-            file_name=file_name,
-            format=fmt,
-            facts=len(saved.items),
-            skills=skills,
-            fact_bank_version=saved.version,
-            detail="; ".join(result.warnings[:3]),
+        summary = _bank_summary(saved, file_name, fmt, "; ".join(result.warnings[:3]))
+        return await self._read_with_ai(member_id, summary, replace(result, fact_bank=saved), lines)
+
+    async def read_with_ai(self, member_id: MemberId) -> ResumeImportSummary:
+        """Let the AI read the member's latest upload again (kept under ``imports``);
+        raises ``LookupError`` when there is none."""
+        bank = await self._engine.fact_banks.latest(member_id)
+        source = bank.items[0].source if bank is not None and bank.items else None
+        name = source.file_name if source is not None else ""
+        path = self._folder(member_id) / name if name and PurePath(name).name == name else None
+        if bank is None or source is None or path is None or not path.is_file():
+            msg = "Upload your resume first: there is no uploaded file to read."
+            raise LookupError(msg)
+        try:
+            result, lines = await asyncio.to_thread(
+                read_resume, path, member_id=member_id, fmt=source.format, version=bank.version
+            )
+        except Exception as exc:
+            msg = f"The uploaded resume can no longer be read ({type(exc).__name__})."
+            raise LookupError(msg) from exc
+        previous = self._latest.get(member_id)
+        summary = _bank_summary(
+            bank,
+            previous.file_name if previous is not None else source.file_name,
+            source.format,
+            previous.detail if previous is not None else "",
         )
+        # The AI sees the current bank (edited years, facts kept earlier), not a re-parse.
+        return await self._read_with_ai(member_id, summary, replace(result, fact_bank=bank), lines)
+
+    async def _read_with_ai(
+        self,
+        member_id: MemberId,
+        summary: ResumeImportSummary,
+        result: ImportResult,
+        lines: Sequence[SourceLine],
+    ) -> ResumeImportSummary:
+        proposal = await read_resume_with_ai(self._engine, member_id, result, lines)
+        if proposal.accepted:
+            self._pending[member_id] = proposal
+        else:
+            self._pending.pop(member_id, None)
+        summary = summary.model_copy(
+            update={
+                "ai_ran": proposal.ran,
+                "ai_note": proposal.note,
+                "ai_facts": [_shown(f) for f in proposal.accepted],
+                "ai_rejected": [_refused(r) for r in proposal.rejected],
+                "ai_added": 0,
+            }
+        )
+        self._latest[member_id] = summary
+        return summary
+
+    async def confirm_ai(self, member_id: MemberId, keep: Sequence[str]) -> ResumeImportSummary:
+        """Save the waiting AI facts whose IDs are in ``keep`` as a new fact-bank version
+        (checked again against the current bank) and drop the rest; raises
+        ``LookupError`` when none are waiting."""
+        proposal = self._pending.pop(member_id, None)
+        summary = self._latest.get(member_id)
+        if proposal is None or summary is None:
+            msg = "No facts from the AI are waiting for you."
+            raise LookupError(msg)
+        wanted = set(keep)
+        chosen = [f for f in proposal.accepted if f.id in wanted]
+        bank = await self._engine.fact_banks.latest(member_id)
+        files = {i.source.file_name for i in bank.items} if bank is not None else set[str]()
+        if chosen and (bank is None or chosen[0].source.file_name not in files):
+            self._latest[member_id] = summary.model_copy(update={"ai_facts": []})
+            msg = "Your resume changed since the AI read it; let the AI read it again."
+            raise LookupError(msg)
+        update: dict[str, object] = {"ai_facts": [], "ai_added": 0}
+        if chosen and bank is not None:
+            merged, added = add_ai_facts(bank, chosen)
+            if added:
+                saved = await self._engine.fact_banks.save(merged)
+                update.update(
+                    _bank_summary(saved, summary.file_name, summary.format).model_dump(
+                        include={"facts", "skills", "fact_bank_version"}
+                    )
+                )
+                update["ai_added"] = len(added)
+        summary = summary.model_copy(update=update)
         self._latest[member_id] = summary
         return summary
 
     async def latest(self, member_id: MemberId) -> ResumeImportSummary | None:
         """The member's latest import in this process, or None."""
         return self._latest.get(member_id)
+
+
+def _bank_summary(
+    bank: FactBank, file_name: str, fmt: ImportFormat, detail: str = ""
+) -> ResumeImportSummary:
+    return ResumeImportSummary(
+        file_name=file_name,
+        format=fmt,
+        facts=len(bank.items),
+        skills=sorted({i.text for i in bank.items if i.kind is FactKind.SKILL}),
+        fact_bank_version=bank.version,
+        detail=detail,
+    )
 
 
 class EngineHealthProbe:
@@ -586,12 +708,16 @@ def build_console_deps(settings: ConsoleSettings) -> ConsoleDeps:
 
 
 def build_console(
-    settings: ConsoleSettings, *, secrets: SecretStore | None = None
+    settings: ConsoleSettings,
+    *,
+    secrets: SecretStore | None = None,
+    driver: BrainDriver | None = None,
 ) -> ConsoleEngine:
     """The console's dependencies on the real engine (see the module docstring).
 
     ``secrets`` defaults to the vault for the run mode: the OS keychain on a laptop
-    (encrypted database store when there is none), the encrypted store on a server."""
+    (encrypted database store when there is none), the encrypted store on a server.
+    ``driver`` defaults to the engine's Claude Code driver (tests pass a FakeDriver)."""
     data_dir = settings.data_dir or default_data_dir()
     mode = settings.mode
     provider = FileConfigProvider(data_dir, mode=mode)
@@ -599,7 +725,9 @@ def build_console(
     db = open_database(engine_settings)
     vault = secrets or open_secret_store(mode, db=db, kek_file=kek_path(data_dir))
     relay = DispatchRelay()
-    engine = build_engine(engine_settings, configs=provider, secrets=vault, db=db, notifier=relay)
+    engine = build_engine(
+        engine_settings, configs=provider, secrets=vault, db=db, notifier=relay, driver=driver
+    )
     configs = FileConfigStore(provider)
     seed = (
         MemberInfo(

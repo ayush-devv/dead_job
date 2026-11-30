@@ -7,8 +7,47 @@
   <h2>Imported: {{ summary.file_name }}</h2>
   <p>{{ summary.facts }} facts found{% if summary.skills %}, including {{ summary.skills[:12] | join(", ") }}{% endif %}.</p>
   {% if summary.detail %}<p class="muted">{{ summary.detail }}</p>{% endif %}
+  {% if summary.ai_note %}<p class="muted">{{ summary.ai_note }}</p>{% endif %}
+  {% if summary.ai_added %}<p>{{ summary.ai_added }} more fact(s) the AI found were added.</p>{% endif %}
+  {% if summary.ai_facts %}
+  <form method="post" action="/setup/resume/confirm">
+    {% include "_csrf.html" %}
+    <h3>The AI also found these in your resume</h3>
+    <p>Each one is copied from the resume lines shown. Untick anything that is wrong: only ticked facts are saved, and SnoozeHire only ever uses what is in your fact bank.</p>
+    <ul>
+      {% for fact in summary.ai_facts %}
+      <li><label><input type="checkbox" name="keep" value="{{ fact.id }}" checked>
+        <strong>{{ fact.kind }}</strong>: {{ fact.text }}
+        {% if fact.source %}<span class="muted">({{ fact.source }})</span>{% endif %}</label></li>
+      {% endfor %}
+    </ul>
+    <button type="submit" name="action" value="save">Save the ticked facts</button>
+    <button type="submit" name="action" value="discard">Add none of them</button>
+  </form>
+  {% endif %}
+  {% if summary.ai_rejected %}
+  <details>
+    <summary>Not added: {{ summary.ai_rejected | length }} suggestion(s) the resume does not support</summary>
+    <ul>
+      {% for fact in summary.ai_rejected %}
+      <li><strong>{{ fact.kind }}</strong>: {{ fact.text }} <span class="muted">({{ fact.source }}: {{ fact.reason }})</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% if not summary.ai_facts %}
   <p>Check the facts in your profile; SnoozeHire only ever uses what is in your resume.</p>
+  <form method="post" action="/setup/resume/ai">
+    {% include "_csrf.html" %}
+    {% if summary.ai_ran %}
+    <button type="submit">Let the AI read it again</button>
+    {% else %}
+    <p>{% if not status.claude %}Save your <a href="/setup/claude">Claude Code token</a> first, then come back to{% else %}Next,{% endif %} let the AI read your resume for skills, years and links the script missed.</p>
+    <button type="submit">Read it with AI</button>
+    {% endif %}
+  </form>
   <p><a class="button" href="/setup/roles">Looks right, next</a></p>
+  {% endif %}
 </section>
 {% endif %}
 <form method="post" action="/setup/resume" enctype="multipart/form-data" class="card">

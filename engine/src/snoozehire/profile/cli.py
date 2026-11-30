@@ -2,7 +2,10 @@
 ON9, ON11, BF10, BF13).
 
 * ``snoozehire profile import resume.pdf`` reads the resume and shows the facts found
-  for the member to confirm; ``--save`` stores them as a new fact-bank version.
+  for the member to confirm; ``--save`` stores them as a new fact-bank version. With
+  ``--ai`` the AI also reads it (ON1: script + AI) on the member's metered driver, and
+  only facts copied from the resume's own lines are offered; ``--ai --save`` stores
+  the facts the last ``--ai`` run showed for the same file, without asking the AI again.
 * ``snoozehire profile show`` prints the latest profile (or ``--version N``) and the
   years per skill as JSON.
 * ``snoozehire profile edit`` changes contact details, work authorization per country
@@ -20,19 +23,22 @@ engine's data directory, ``$SNOOZEHIRE_DATA_DIR`` or the per-OS user data direct
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, cast
+from typing import TYPE_CHECKING, Annotated, cast
 
 import typer
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from snoozehire.config.paths import default_data_dir
+from snoozehire.contracts.config import RunMode
 from snoozehire.contracts.errors import NotFound
 from snoozehire.contracts.resume import FactBank, Profile
 
+from .ai_import import AiProposal, add_ai_facts
 from .editing import (
     AuthStatus,
     answer_key,
@@ -49,9 +55,23 @@ from .editing import (
 )
 from .importer import ImportResult, ResumeImporter
 from .qa_bank import FileQaBankStore
+from .readers import SourceLine, read_lines
 from .store import FileFactBankProvider, FileProfileStore
 
+if TYPE_CHECKING:
+    from snoozehire.app.engine import Engine
+
 __all__ = ["COMMAND_NAME", "app"]
+
+
+class _StoredProposal(BaseModel):
+    """The AI proposal one ``import --ai`` run showed, kept until ``--save`` (ON1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sha256: str
+    proposal: AiProposal
+
 
 COMMAND_NAME = "profile"
 
@@ -92,6 +112,74 @@ def _summary(result: ImportResult) -> dict[str, object]:
     }
 
 
+def _open_engine(data_root: Path, mode: RunMode) -> Engine:
+    """The engine ``console serve`` builds for ``data_root`` (the driver, the policy
+    layer and the vault the AI reading needs); tests replace it."""
+    from snoozehire.doctor.checks import open_engine
+
+    return open_engine(data_root, mode)
+
+
+async def _read_with_ai(
+    data_root: Path, mode: RunMode, member_id: str, result: ImportResult, lines: list[SourceLine]
+) -> AiProposal:
+    """The AI pass on the member's metered driver (ON1, T7); never raises."""
+    from snoozehire.app.resume_import import read_with_ai
+    from snoozehire.store.migrations import current_revision, head_revision
+
+    try:
+        engine = _open_engine(data_root, mode)
+    except Exception as exc:
+        return AiProposal(note=f"The engine could not start ({type(exc).__name__}).")
+    try:
+        if await current_revision(engine.db) != head_revision():
+            return AiProposal(
+                note="The database is not set up yet: run 'snoozehire store migrate' first."
+            )
+        return await read_with_ai(engine, member_id, result, lines)
+    except Exception as exc:
+        return AiProposal(note=f"The AI reading did not finish ({type(exc).__name__}).")
+    finally:
+        await engine.close()
+
+
+def _proposal_path(root: Path, member_id: str) -> Path:
+    return root / member_id / "imports" / "ai-proposal.json"
+
+
+def _shown_proposal(root: Path, member_id: str, digest: str) -> AiProposal | None:
+    """The proposal shown for this very file by the last ``--ai`` run, if any."""
+    path = _proposal_path(root, member_id)
+    try:
+        stored = _StoredProposal.model_validate_json(path.read_text("utf-8"))
+    except (OSError, ValidationError):
+        return None
+    return stored.proposal if stored.sha256 == digest else None
+
+
+def _ai_summary(proposal: AiProposal) -> dict[str, object]:
+    return {
+        "ran": proposal.ran,
+        "note": proposal.note,
+        "accepted": [
+            {
+                "id": i.id,
+                "kind": i.kind.value,
+                "text": i.text,
+                "parent": i.parent_id,
+                "skills": i.skills,
+                "years": i.years,
+                "source": i.source.locator,
+            }
+            for i in proposal.accepted
+        ],
+        "rejected": [
+            {"kind": r.kind.value, "text": r.text, "lines": r.lines, "reason": r.reason}
+            for r in proposal.rejected
+        ],
+    }
+
+
 @app.command("import")
 def import_command(
     resume: Annotated[
@@ -100,15 +188,68 @@ def import_command(
     member_id: MemberOpt = "local",
     data_dir: DataDir = None,
     save: Annotated[bool, typer.Option(help="Store the facts as a new fact-bank version.")] = False,
+    ai: Annotated[
+        bool,
+        typer.Option(
+            "--ai",
+            help="Also let the AI read the resume for what the script missed (ON1). Only "
+            "facts copied from your own lines are offered; needs the member's Claude Code "
+            "token, and the usage counts against the model budget (T7).",
+        ),
+    ] = False,
+    mode: Annotated[
+        RunMode, typer.Option("--mode", help="laptop or server layout (for --ai).")
+    ] = RunMode.LAPTOP,
+    drop: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--drop", help="With --ai --save: an AI fact ID the member did not confirm; repeatable."
+        ),
+    ] = None,
 ) -> None:
-    """Read a resume into facts with source references (ON2) and show them (ON1)."""
-    result = ResumeImporter().import_file(resume, member_id=member_id)
-    typer.echo(json.dumps(_summary(result), indent=2, ensure_ascii=False))
-    if save:
-        stored = asyncio.run(FileFactBankProvider(_root(data_dir)).save(result.fact_bank))
-        typer.echo(
-            f"saved fact bank version {stored.version} ({len(stored.items)} facts)", err=True
-        )
+    """Read a resume into facts with source references (ON2) and show them (ON1).
+
+    With ``--ai`` the AI's facts are listed under ``ai`` (accepted, and rejected with
+    the reason). ``--save`` then stores the script's facts plus the accepted AI facts
+    exactly as shown by the last ``--ai`` run of the same file (the AI is not asked
+    again), less any ``--drop`` ones."""
+    root = _root(data_dir)
+    fmt, lines = read_lines(resume)
+    result = ResumeImporter().parse(lines, member_id=member_id, file_name=resume.name, fmt=fmt)
+    summary = _summary(result)
+    proposal: AiProposal | None = None
+    if ai:
+        digest = hashlib.sha256(resume.read_bytes()).hexdigest()
+        proposal = _shown_proposal(root, member_id, digest) if save else None
+        if proposal is None:
+            proposal = asyncio.run(_read_with_ai(root.parent, mode, member_id, result, lines))
+        if not save:
+            path = _proposal_path(root, member_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            stored = _StoredProposal(sha256=digest, proposal=proposal)
+            path.write_text(stored.model_dump_json(indent=2), "utf-8")
+        summary["ai"] = _ai_summary(proposal)
+    typer.echo(json.dumps(summary, indent=2, ensure_ascii=False))
+    if not save:
+        if proposal is not None and proposal.accepted:
+            typer.echo(
+                "check the 'ai' facts above; '--ai --save' stores them as shown, with the "
+                "script's facts",
+                err=True,
+            )
+        return
+    bank = result.fact_bank
+    if proposal is not None:
+        dropped = set(drop or [])
+        kept = [f for f in proposal.accepted if f.id not in dropped]
+        bank, added = add_ai_facts(bank, kept)
+        typer.echo(f"added {len(added)} fact(s) the AI found", err=True)
+    stored_bank = asyncio.run(FileFactBankProvider(root).save(bank))
+    _proposal_path(root, member_id).unlink(missing_ok=True)
+    typer.echo(
+        f"saved fact bank version {stored_bank.version} ({len(stored_bank.items)} facts)",
+        err=True,
+    )
 
 
 @qa_app.command("list")

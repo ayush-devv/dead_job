@@ -6,6 +6,7 @@
   {% include "_csrf.html" %}
   <p>Run <code>claude setup-token</code> on your own computer and paste the token here. It is stored encrypted, used only for your runs and never shown again.</p>
   {% if status.claude %}<p class="flash ok">A token is stored. Paste a new one to replace it.</p>{% endif %}
+  <p class="muted">With the token saved, the AI can also read your resume: choose "Read it with AI" on the <a href="/setup/resume">resume step</a>.</p>
   <label>Claude Code token <input type="password" name="token" autocomplete="off" required></label>
   <button type="submit">Save token</button>
 </form>

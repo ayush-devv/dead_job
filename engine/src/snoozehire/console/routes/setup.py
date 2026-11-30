@@ -2,6 +2,12 @@
 applications, Claude token, Gmail, LinkedIn sign-in and alerts (ON1, ON3, ON4, ON6,
 ON10, ON11, TM3, TM4, G1, G2, SEC1).
 
+* The resume is read by script + AI (ON1). The script's facts are saved at upload; the
+  facts the AI found (only those copied from the member's own lines) are listed with
+  the refused ones and their reasons, and only the ones the member ticks are saved
+  (``/setup/resume/confirm``). Before the Claude token is saved the AI cannot read;
+  ``/setup/resume/ai`` lets it read the kept upload later.
+
 * Each step saves straight into the member's config, **re-validated as a whole** (G2),
   so a bad value is reported on the page and nothing half-valid is stored.
 * Secrets (the Claude token, the Gmail app password) go only into the vault through
@@ -262,9 +268,66 @@ async def open_linkedin(request: Request, principal: CurrentUser) -> Response:
     return see_other("/setup/linkedin")
 
 
+@router.post("/setup/resume/ai")
+async def read_resume_with_ai(request: Request, principal: CurrentUser) -> Response:
+    """Let the AI read the latest upload again, e.g. once the Claude token is saved
+    (ON1); what it finds waits on the resume page for the member to confirm."""
+    deps = get_console(request).deps
+    try:
+        summary = await deps.resumes.read_with_ai(principal.member_id)
+    except LookupError as exc:
+        flash(request, str(exc), "error")
+        return see_other("/setup/resume")
+    await audit(
+        request,
+        principal,
+        "console.resume.ai_read",
+        details={
+            "ran": summary.ai_ran,
+            "proposed": len(summary.ai_facts),
+            "refused": len(summary.ai_rejected),
+        },
+    )
+    return see_other("/setup/resume")
+
+
+@router.post("/setup/resume/confirm")
+async def confirm_resume_facts(request: Request, principal: CurrentUser) -> Response:
+    """Save the AI facts the member ticked; the others are dropped (ON1). Only counts
+    are audited, never fact text."""
+    deps = get_console(request).deps
+    form = await request.form()
+    discard = form_str(form, "action") == "discard"
+    keep: list[str] = [] if discard else form_list(form, "keep")
+    pending = await deps.resumes.latest(principal.member_id)
+    offered = len(pending.ai_facts) if pending is not None else 0
+    try:
+        summary = await deps.resumes.confirm_ai(principal.member_id, keep)
+    except LookupError as exc:
+        flash(request, str(exc), "error")
+        return see_other("/setup/resume")
+    await audit(
+        request,
+        principal,
+        "console.resume.confirm",
+        details={"offered": offered, "kept": summary.ai_added},
+    )
+    if summary.ai_added:
+        flash(
+            request,
+            f"Added {summary.ai_added} fact(s) the AI found; fact bank version "
+            f"{summary.fact_bank_version} saved.",
+            "ok",
+        )
+    else:
+        flash(request, "No facts from the AI were added.", "info")
+    return see_other(_next_url("resume"))
+
+
 @router.post("/setup/{slug}")
 async def save_step(request: Request, principal: CurrentUser, slug: str) -> Response:
-    """Validate and save one step, then go to the next."""
+    """Validate and save one step, then go to the next (a resume whose AI facts wait
+    for the member stays on the resume page)."""
     step = _BY_SLUG.get(slug)
     if step is None:
         raise HTTPException(status_code=404)
@@ -279,6 +342,10 @@ async def save_step(request: Request, principal: CurrentUser, slug: str) -> Resp
         return render(request, f"setup/{slug}.html", context, principal=principal, status_code=422)
     await audit(request, principal, f"console.setup.{slug}", details={"fields": [*fields]})
     flash(request, f"Saved: {step.title}.", "ok")
+    if slug == "resume":
+        summary = await deps.resumes.latest(principal.member_id)
+        if summary is not None and (summary.ai_facts or summary.ai_rejected):
+            return see_other("/setup/resume")
     return see_other(_next_url(slug))
 
 
@@ -353,7 +420,14 @@ async def _save_resume(request: Request, principal: Principal, form: FormData) -
         principal,
         "console.resume.import",
         target=summary.file_name,
-        details={"format": fmt.value, "bytes": len(content), "facts": summary.facts},
+        details={
+            "format": fmt.value,
+            "bytes": len(content),
+            "facts": summary.facts,
+            "ai_ran": summary.ai_ran,
+            "ai_proposed": len(summary.ai_facts),
+            "ai_refused": len(summary.ai_rejected),
+        },
     )
     return ["resume"]
 

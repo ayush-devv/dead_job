@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from snoozehire.console.ports import ProposedFact
 from snoozehire.console.routes.setup import CLAUDE_TOKEN_SECRET, CONSOLE_SEARCH, STEPS
 from snoozehire.contracts.config import RemoteMode, RoleFamily, SnoozeHireConfig
 from snoozehire.contracts.connectors import ConnectorHealth
@@ -105,6 +106,114 @@ def test_resume_upload_needs_csrf(laptop: TestClient, env: Env) -> None:
     )
     assert response.status_code == 403
     assert env.resumes.imports == []
+
+
+_AI_FACTS = [
+    ProposedFact(id="ai-skill-1", kind="skill", text="Kafka", source="l5"),
+    ProposedFact(id="ai-skill-2", kind="skill", text="<b>Terraform</b>", source="l5"),
+]
+_AI_REFUSED = [
+    ProposedFact(
+        kind="skill", text="Kubernetes", source="line 5", reason="its words are not in the lines"
+    )
+]
+
+
+def _upload_with_ai(laptop: TestClient, env: Env) -> None:
+    env.resumes.ai_facts = list(_AI_FACTS)
+    env.resumes.ai_rejected = list(_AI_REFUSED)
+    token = csrf_of(laptop, "/setup/resume")
+    response = laptop.post(
+        "/setup/resume",
+        data={"csrf_token": token},
+        files={"resume": ("asha.md", b"- Python\n", "text/markdown")},
+    )
+    assert response.status_code == 303
+    # ON1: the AI's facts wait for the member on the resume page.
+    assert response.headers["location"] == "/setup/resume"
+
+
+def test_ai_facts_are_listed_for_the_member_to_confirm(laptop: TestClient, env: Env) -> None:
+    _upload_with_ai(laptop, env)
+    page = laptop.get("/setup/resume").text
+    assert "The AI also found these in your resume" in page
+    assert 'name="keep" value="ai-skill-1" checked' in page
+    assert 'name="keep" value="ai-skill-2" checked' in page
+    # Model output is shown as text, never as markup.
+    assert "&lt;b&gt;Terraform&lt;/b&gt;" in page
+    assert "<b>Terraform</b>" not in page
+    # The refused suggestion is shown with its reason and cannot be ticked.
+    assert "Kubernetes" in page
+    assert "its words are not in the lines" in page
+    assert 'value="Kubernetes"' not in page
+    event = next(e for e in env.audit.events if e.action == "console.resume.import")
+    assert (event.details["ai_proposed"], event.details["ai_refused"]) == (2, 1)
+
+
+def test_only_the_ticked_ai_facts_are_saved(laptop: TestClient, env: Env) -> None:
+    _upload_with_ai(laptop, env)
+    token = csrf_of(laptop, "/setup/resume")
+    response = laptop.post(
+        "/setup/resume/confirm",
+        data={"csrf_token": token, "keep": ["ai-skill-1", "ai-skill-404"], "action": "save"},
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/setup/roles"
+    assert env.resumes.kept == [("asha", ["ai-skill-1"])]
+    page = laptop.get("/setup/resume").text
+    assert "1 more fact(s) the AI found were added" in page
+    assert 'name="keep"' not in page
+    event = next(e for e in env.audit.events if e.action == "console.resume.confirm")
+    assert (event.details["offered"], event.details["kept"]) == (2, 1)
+    assert "Kafka" not in str(event.details)  # counts only, never fact text
+
+
+def test_adding_none_of_the_ai_facts_saves_nothing(laptop: TestClient, env: Env) -> None:
+    _upload_with_ai(laptop, env)
+    token = csrf_of(laptop, "/setup/resume")
+    response = laptop.post(
+        "/setup/resume/confirm",
+        data={"csrf_token": token, "keep": ["ai-skill-1"], "action": "discard"},
+    )
+    assert response.status_code == 303
+    assert env.resumes.kept == [("asha", [])]
+    # Nothing waits any more: a second confirm is refused with a message.
+    token = csrf_of(laptop, "/setup/resume")
+    again = laptop.post("/setup/resume/confirm", data={"csrf_token": token, "keep": "ai-skill-1"})
+    assert again.headers["location"] == "/setup/resume"
+    assert "No facts from the AI are waiting" in laptop.get("/setup/resume").text
+
+
+def test_confirming_and_reading_with_ai_need_csrf(laptop: TestClient, env: Env) -> None:
+    _upload_with_ai(laptop, env)
+    assert laptop.post("/setup/resume/confirm", data={"keep": "ai-skill-1"}).status_code == 403
+    assert laptop.post("/setup/resume/ai").status_code == 403
+    assert env.resumes.kept == []
+    assert env.resumes.ai_reads == []
+
+
+def test_read_with_ai_reads_the_kept_upload_again(laptop: TestClient, env: Env) -> None:
+    token = csrf_of(laptop, "/setup/resume")
+    missing = laptop.post("/setup/resume/ai", data={"csrf_token": token})
+    assert missing.headers["location"] == "/setup/resume"
+    assert "Upload your resume first" in laptop.get("/setup/resume").text
+    token = csrf_of(laptop, "/setup/resume")
+    laptop.post(
+        "/setup/resume",
+        data={"csrf_token": token},
+        files={"resume": ("asha.md", b"- Python\n", "text/markdown")},
+    )
+    page = laptop.get("/setup/resume").text
+    # Before the Claude token is saved the page points to that step first.
+    assert "Read it with AI" in page
+    assert 'href="/setup/claude"' in page
+    env.resumes.ai_facts = list(_AI_FACTS)
+    token = csrf_of(laptop, "/setup/resume")
+    response = laptop.post("/setup/resume/ai", data={"csrf_token": token})
+    assert response.status_code == 303
+    assert env.resumes.ai_reads == ["asha"]
+    assert 'name="keep" value="ai-skill-1" checked' in laptop.get("/setup/resume").text
+    assert any(e.action == "console.resume.ai_read" for e in env.audit.events)
 
 
 def test_roles_step_saves_search_and_screening(laptop: TestClient, env: Env) -> None:

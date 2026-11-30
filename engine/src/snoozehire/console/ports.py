@@ -8,7 +8,8 @@ console also needs a few things no contract defines yet; they are small protocol
 * :class:`ConfigStore`: read *and save* a member's config (G1, G2). ``ConfigProvider``
   only reads. Core.
 * :class:`RunController`: "run now" and resume-a-parked-job (H8, H9). Spine.
-* :class:`ResumeImporter`: resume upload -> fact bank (ON1, ON2). Resume.
+* :class:`ResumeImporter`: resume upload -> fact bank, read by script + AI; the AI's
+  facts wait for the member to confirm them (ON1, ON2). Resume.
 * :class:`HealthProbe`: connector and server health for the admin page (ON7, TM6).
 * :class:`SignInLauncher`: open the local headed browser for LinkedIn sign-in on a
   laptop (ON6, TM4). Browser.
@@ -18,7 +19,7 @@ console also needs a few things no contract defines yet; they are small protocol
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
@@ -34,6 +35,7 @@ __all__ = [
     "HealthProbe",
     "MemberDirectory",
     "PortalAccounts",
+    "ProposedFact",
     "ResumeImportSummary",
     "ResumeImporter",
     "RunController",
@@ -109,8 +111,25 @@ class RunController(Protocol):
         ...
 
 
+class ProposedFact(BaseModel):
+    """A fact the AI read from the resume (ON1), shown to the member. Model output:
+    the page shows it as text only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = ""
+    kind: str
+    text: str
+    source: str = Field(default="", description="The resume lines it was copied from.")
+    reason: str = Field(default="", description="Why it was refused; empty when it may be kept.")
+
+
 class ResumeImportSummary(BaseModel):
-    """What the setup wizard shows after a resume upload (ON1: the member confirms)."""
+    """What the setup wizard shows after a resume upload (ON1: the member confirms).
+
+    The script's facts are saved at upload (``facts``, ``fact_bank_version``). The AI's
+    traceable facts (``ai_facts``) wait for the member to tick the ones to keep; the
+    refused ones (``ai_rejected``) are shown with the reason and never saved."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -121,17 +140,34 @@ class ResumeImportSummary(BaseModel):
     fact_bank_version: int | None = Field(default=None, ge=1)
     detail: str = ""
     imported_at: AwareDatetime = Field(default_factory=utc_now)
+    ai_ran: bool = False
+    ai_note: str = Field(default="", description="Why the AI did not read it, when it did not.")
+    ai_facts: list[ProposedFact] = Field(default_factory=list[ProposedFact])
+    ai_rejected: list[ProposedFact] = Field(default_factory=list[ProposedFact])
+    ai_added: int = Field(default=0, ge=0, description="AI facts the member kept and saved.")
 
 
 @runtime_checkable
 class ResumeImporter(Protocol):
-    """Resume upload -> fact bank (ON1, ON2). Implemented by the resume module."""
+    """Resume upload -> fact bank, read by script + AI (ON1, ON2). Implemented on the
+    engine (:class:`snoozehire.app.console.EngineResumeImporter`)."""
 
     async def import_resume(
         self, member_id: MemberId, file_name: str, content: bytes, fmt: ImportFormat
     ) -> ResumeImportSummary:
-        """Import ``content``; raise ``ValueError`` with a member-readable message when
-        the file cannot be read."""
+        """Import ``content``: save the script's facts, then let the AI read it and hold
+        its facts for :meth:`confirm_ai`. Raise ``ValueError`` with a member-readable
+        message when the file cannot be read."""
+        ...
+
+    async def read_with_ai(self, member_id: MemberId) -> ResumeImportSummary:
+        """Let the AI read the member's latest upload again (for example once the Claude
+        token is saved); raise ``LookupError`` when there is no upload to read."""
+        ...
+
+    async def confirm_ai(self, member_id: MemberId, keep: Sequence[str]) -> ResumeImportSummary:
+        """Save the waiting AI facts whose IDs are in ``keep`` as a new fact-bank version
+        and drop the others; raise ``LookupError`` when no AI facts are waiting."""
         ...
 
     async def latest(self, member_id: MemberId) -> ResumeImportSummary | None:

@@ -36,7 +36,12 @@ Setup shows a responsible-use notice and asks you to accept it. Then it:
 
 1. creates your config (`snoozehire config init`) and validates it;
 2. imports your resume into a **fact bank** (every role, bullet, skill and date, with
-   its source) and asks you to confirm it; nothing you don't confirm is ever used;
+   its source) and asks you to confirm it; nothing you don't confirm is ever used. A
+   script reads the resume first, then the AI looks for what it missed (skills with
+   years written in prose, unusual layouts). Only facts copied from your own lines are
+   offered, the refused ones are listed with the reason, and the AI's facts are saved
+   only once you tick them. The AI needs your Claude token: if it isn't saved yet, the
+   console's resume step has a "Read it with AI" button for later;
 3. asks the few things it can't infer: roles, cities (or "anywhere"), remote preference,
    expected salary, notice period, work authorisation per country;
 4. opens the local console (`snoozehire console open`, localhost only) where you add

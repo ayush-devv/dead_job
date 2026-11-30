@@ -12,6 +12,7 @@ from snoozehire.profile.ai_import import (
     ExtractedFact,
     ExtractedFacts,
     LlmResumeExtractor,
+    add_ai_facts,
 )
 from snoozehire.profile.readers import text_lines
 
@@ -100,3 +101,38 @@ async def test_duplicates_are_rejected(fake_driver: FakeDriver) -> None:
     merged = await LlmResumeExtractor().extend(base, lines, fake_driver)
     assert merged.accepted == []
     assert merged.rejected[0][1] == "already in the fact bank"
+
+
+async def test_kept_facts_are_checked_again_against_the_current_bank(
+    fake_driver: FakeDriver,
+) -> None:
+    lines = text_lines(RESUME)
+    base = ResumeImporter().parse(
+        lines, member_id="asha", file_name="asha.txt", fmt=ImportFormat.TEXT
+    )
+    python_line = next(i for i, ln in enumerate(lines, start=1) if "Python for 4" in ln.text)
+    fake_driver.queue(
+        StepResult.ok(
+            ExtractedFacts(
+                facts=[
+                    ExtractedFact(kind=FactKind.SKILL, text="Python", lines=[python_line], years=4),
+                    ExtractedFact(kind=FactKind.SKILL, text="Go", lines=[python_line], years=1),
+                ]
+            )
+        )
+    )
+    original = base.fact_bank
+    merged = await LlmResumeExtractor().extend(base, lines, fake_driver)
+    proposal = merged.proposal()
+    assert proposal.ran
+    assert [f.text for f in proposal.accepted] == ["Python", "Go"]
+    # Since the proposal, the member's bank gained a fact with a clashing ID and Python.
+    clash = proposal.accepted[1].model_copy(update={"text": "Rust"})
+    python = proposal.accepted[0].model_copy(update={"id": "skill-python-typed"})
+    current = original.model_copy(update={"items": [*original.items, clash, python]})
+    bank, added = add_ai_facts(current, proposal.accepted)
+    assert [(f.id, f.text) for f in added] == [("ai-skill-1", "Go")]
+    assert bank.get("ai-skill-2") is not None  # the clash keeps its own ID
+    orphan = proposal.accepted[1].model_copy(update={"text": "Java", "parent_id": "role-404"})
+    _, none_added = add_ai_facts(original, [orphan])
+    assert none_added == []
