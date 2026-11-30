@@ -25,6 +25,7 @@ from .ports import (
     PortalAccounts,
     ResumeImporter,
     RunController,
+    RunReports,
     SignInLauncher,
 )
 from .ratelimit import SlidingWindowLimiter
@@ -64,6 +65,8 @@ class ConsoleDeps:
     """The member's portal accounts for sign-in (BF4, B5), edited on the settings page;
     None hides the section."""
     sheet_sync: SheetSync | None = None
+    runs: RunReports | None = None
+    """Recent run reports for the run controls page (H5, T4); None hides the section."""
     whatsapp_webhook: WhatsAppWebhook | None = None
     lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None
     """Runs for the app's lifetime: the composition root starts the engine's tool

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import zipfile
 from pathlib import Path
@@ -13,6 +14,8 @@ from snoozehire.cli import discover_command_groups
 from snoozehire.config.cli import app as config_app
 from snoozehire.policy.cli import app as policy_app
 from snoozehire.store.cli import app as store_app
+from snoozehire.store.db import Database
+from snoozehire.store.repositories import RunLogRepository
 from snoozehire.vault.cli import app as vault_app
 from tests.core.conftest import MemoryKeyring
 
@@ -118,3 +121,39 @@ def test_policy_kill_pause_and_status(data_dir: Path) -> None:
     assert runner.invoke(policy_app, ["resume", "all"]).exit_code == 0
     assert "paused: nothing" in runner.invoke(policy_app, ["status"]).output
     assert runner.invoke(policy_app, ["pause", "everything"]).exit_code == 2
+
+
+def test_policy_status_shows_recent_run_reports(data_dir: Path) -> None:
+    """H5/T4: ``policy status`` (the plugin's /snoozehire:status) lists recent runs."""
+    assert runner.invoke(store_app, ["migrate"]).exit_code == 0
+    empty = runner.invoke(policy_app, ["status"])
+    assert "recent runs: none yet" in empty.output
+
+    async def record() -> None:
+        url = f"sqlite+aiosqlite:///{(data_dir / 'snoozehire.db').resolve().as_posix()}"
+        db = Database.open(url)
+        try:
+            repo = RunLogRepository(db, "local")
+            await repo.open("local:apply:20261130T173000", "apply", jobs=2)
+            await repo.add_job(
+                "local:apply:20261130T173000",
+                "o-1",
+                {"status": "submitted"},
+                {"input_tokens": 900_000, "output_tokens": 12_000},
+            )
+            await repo.add_job(
+                "local:apply:20261130T173000",
+                "o-2",
+                {"status": "parked", "park_reason": "needs_answer"},
+                {"input_tokens": 300_000, "output_tokens": 3_000},
+            )
+        finally:
+            await db.dispose()
+
+    asyncio.run(record())
+    shown = runner.invoke(policy_app, ["status"])
+    assert shown.exit_code == 0, shown.output
+    assert "recent runs:" in shown.output
+    assert "apply finished: 1 applied; parked 1 (needs answer 1); 0 errors" in shown.output
+    assert "tokens 1.2M in / 15k out" in shown.output
+    assert "recent runs" not in runner.invoke(policy_app, ["status", "--runs", "0"]).output

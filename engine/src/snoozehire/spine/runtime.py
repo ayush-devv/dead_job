@@ -11,16 +11,22 @@ time zone (H1). Every tick first checks the kill switch, the module's pause and 
 run window (H7, H10). The ``apply`` tick is the spine's own: it enqueues the member's
 eligible and prepared jobs (the queue then enforces the concurrency limits). Other
 modules' ticks run the :data:`ModuleRunner` that module registered.
+
+Every tick that runs is reported in the run log (H5, T4; ``JobServices.run_log``): a
+module run opens a row and closes it with the counts of the report its runner returns
+(:func:`report_summary`); an apply run opens a row with the number of jobs it started,
+and each job workflow adds its outcome and model usage to it.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import datetime
-from enum import StrEnum
-from typing import Literal, Protocol, runtime_checkable
+from datetime import date, datetime
+from enum import Enum, StrEnum
+from typing import Literal, Protocol, cast, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.config import SnoozeHireConfig
@@ -41,8 +47,11 @@ __all__ = [
     "SpineRuntime",
     "Ticker",
     "due_opportunities",
+    "report_summary",
     "run_id_for",
 ]
+
+_log = logging.getLogger(__name__)
 
 
 class ScheduledModule(StrEnum):
@@ -66,8 +75,9 @@ MODULE_FOR: dict[ScheduledModule, ModuleName] = {
 }
 """Which pausable module (H7) each schedule belongs to."""
 
-type ModuleRunner = Callable[[MemberId, datetime], Awaitable[None]]
-"""One scheduled run of a module for one member, registered by that module."""
+type ModuleRunner = Callable[[MemberId, datetime], Awaitable[object]]
+"""One scheduled run of a module for one member, registered by that module. What it
+returns (its report, or None) is summarised into the run log (H5)."""
 
 
 class JobTicket(BaseModel):
@@ -169,6 +179,58 @@ def run_id_for(member_id: MemberId, module: ScheduledModule, scheduled_at: datet
     return f"{member_id}:{module.value}:{scheduled_at:%Y%m%dT%H%M%S}"
 
 
+_SUMMARY_DEPTH = 2
+_TEXT_LIMIT = 120
+
+
+def _summary_value(value: object, depth: int) -> JsonValue | None:
+    """A bounded, count-only view of one report field: numbers and short words stay,
+    lists become their length, mappings of counts (``skip_reasons``) stay, nested
+    reports are summarised one level down. Free text that could carry page or mail
+    content is cut short."""
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if isinstance(value, Enum):
+        return str(value.value)
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    if isinstance(value, str):
+        return value[:_TEXT_LIMIT]
+    if isinstance(value, list | tuple | set | frozenset):
+        return len(cast("Sequence[object]", value))
+    if isinstance(value, Mapping):
+        items = list(cast("Mapping[object, object]", value).items())
+        counts: dict[str, JsonValue] = {
+            str(k): v for k, v in items if isinstance(v, int) and not isinstance(v, bool)
+        }
+        return counts if len(counts) == len(items) else len(items)
+    if depth >= _SUMMARY_DEPTH:
+        return None
+    nested = report_summary(value, depth=depth + 1)
+    return nested or None
+
+
+def report_summary(report: object, *, depth: int = 0) -> dict[str, JsonValue]:
+    """The run-log summary of a module's report (H5): its counts, never its content."""
+    if report is None:
+        return {}
+    if isinstance(report, BaseModel):
+        fields: dict[str, object] = {
+            name: getattr(report, name) for name in type(report).model_fields
+        }
+    else:
+        names = getattr(type(report), "__slots__", None) or vars(report).keys()
+        fields = {str(n): getattr(report, str(n), None) for n in cast("Sequence[str]", list(names))}
+    out: dict[str, JsonValue] = {}
+    for name, value in fields.items():
+        if name.startswith("_"):
+            continue
+        summary = _summary_value(value, depth)
+        if summary is not None:
+            out[name] = summary
+    return out
+
+
 class _Submit(Protocol):
     def __call__(
         self, member_id: MemberId, opportunity_id: OpportunityId, *, run_id: str | None = None
@@ -231,27 +293,35 @@ class Ticker:
     async def tick(
         self, member_id: MemberId, module: ScheduledModule, scheduled_at: datetime
     ) -> ModuleTickReport:
-        """Run one tick if the kill switch, pause and run window allow it."""
+        """Run one tick if the kill switch, pause and run window allow it, and report it
+        in the run log (H5)."""
         blocked = await self.check(member_id, module)
         if blocked is not None:
             return blocked
+        run_id = run_id_for(member_id, module, scheduled_at)
         if module is ScheduledModule.APPLY:
             config = self._s.config.get(member_id)
-            return await self._apply_tick(
-                member_id, config, run_id_for(member_id, module, scheduled_at)
-            )
+            return await self._apply_tick(member_id, config, run_id)
         runner = self._runners.get(module)
         if runner is None:
             return ModuleTickReport(
                 member_id=member_id, module=module, status="skipped", detail="no runner registered"
             )
-        await runner(member_id, scheduled_at)
+        await self.log_open(member_id, run_id, module)
+        try:
+            result = await runner(member_id, scheduled_at)
+        except Exception as exc:
+            # Only the error type: a message can carry page or mail text (SEC1).
+            await self.log_close(member_id, run_id, "failed", {"error": type(exc).__name__})
+            raise
+        await self.log_close(member_id, run_id, "finished", report_summary(result))
         return ModuleTickReport(member_id=member_id, module=module, status="ran")
 
     async def _apply_tick(
         self, member_id: MemberId, config: SnoozeHireConfig, run_id: str
     ) -> ModuleTickReport:
         due = await due_opportunities(self._s, member_id, config.caps.applications_per_day)
+        await self.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         enqueued: list[str] = []
         for opp in due:
             ticket = await self._submit(member_id, opp.id, run_id=run_id)
@@ -263,3 +333,27 @@ class Ticker:
             detail=f"{len(enqueued)} job(s) enqueued",
             enqueued=enqueued,
         )
+
+    async def log_open(
+        self, member_id: MemberId, run_id: str, module: ScheduledModule, *, jobs: int | None = None
+    ) -> None:
+        """Open the run's report row (H5); a run-log failure never stops the run."""
+        log = self._s.run_log
+        if log is None:
+            return
+        try:
+            await log.open_run(member_id, run_id, module.value, jobs=jobs)
+        except Exception as exc:
+            _log.warning("could not open the run log for %s (%s)", run_id, type(exc).__name__)
+
+    async def log_close(
+        self, member_id: MemberId, run_id: str, status: str, summary: dict[str, JsonValue]
+    ) -> None:
+        """Close the run's report row (H5); a run-log failure never stops the run."""
+        log = self._s.run_log
+        if log is None:
+            return
+        try:
+            await log.close_run(member_id, run_id, status=status, summary=summary)
+        except Exception as exc:
+            _log.warning("could not close the run log for %s (%s)", run_id, type(exc).__name__)

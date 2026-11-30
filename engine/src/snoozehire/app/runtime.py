@@ -194,9 +194,12 @@ class EngineRuntime:
 
     # ------------------------------------------------------------------ jobs
 
-    async def submit(self, member_id: MemberId, opportunity_id: OpportunityId) -> JobTicket:
-        """Queue one job durably (at most one active workflow per opportunity)."""
-        return await self.spine.submit_job(member_id, opportunity_id)
+    async def submit(
+        self, member_id: MemberId, opportunity_id: OpportunityId, *, run_id: str | None = None
+    ) -> JobTicket:
+        """Queue one job durably (at most one active workflow per opportunity);
+        ``run_id`` reports it on that run (H5) and charges its run budget (T4)."""
+        return await self.spine.submit_job(member_id, opportunity_id, run_id=run_id)
 
     async def halt(self, member_id: MemberId | None, reason: str) -> int:
         """Kill switch (H7): engage it. Its listeners revoke the job tokens, kill the

@@ -1,4 +1,5 @@
-"""``snoozehire policy ...``: the kill switch, pauses and today's budgets (H7, S1, T4).
+"""``snoozehire policy ...``: the kill switch, pauses, today's budgets and the recent run
+reports (H5, H7, S1, T4).
 
 ``snoozehire policy kill`` is the one command that stops every module immediately: the
 switch lives in the database, so running jobs in every process see it before their
@@ -20,6 +21,7 @@ from snoozehire.contracts.policy import ModuleName, PauseReason
 from snoozehire.store.audit import SqlAuditSink
 from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
+from snoozehire.store.runlog import SqlRunLog
 
 from .killswitch import SqlKillSwitch
 from .report import policy_status
@@ -139,13 +141,26 @@ def resume(
 
 
 @app.command()
-def status(member: Member = "local", data_dir: DataDir = None, mode: Mode = RunMode.LAPTOP) -> None:
-    """Show the kill switch, pauses and today's budget use."""
+def status(
+    member: Member = "local",
+    data_dir: DataDir = None,
+    mode: Mode = RunMode.LAPTOP,
+    runs: Annotated[
+        int, typer.Option("--runs", min=0, max=50, help="How many recent runs to show.")
+    ] = 5,
+) -> None:
+    """Show the kill switch, pauses, today's budget use and the recent run reports:
+    what each run applied to, skipped and parked by reason, errors and tokens (H5, T4)."""
     runtime = Runtime.create(data_dir, mode)
 
     async def work(db: Database) -> list[str]:
         report = await policy_status(SqlPolicyService(db, runtime.configs), member)
-        return report.lines()
+        lines = report.lines()
+        if runs:
+            recent = await SqlRunLog(db).recent_runs(member, limit=runs)
+            lines.append("recent runs:" if recent else "recent runs: none yet")
+            lines.extend(f"  {run['text']}" for run in recent)
+        return lines
 
     for line in _run(runtime, work):
         typer.echo(line)

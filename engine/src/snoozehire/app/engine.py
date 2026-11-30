@@ -84,6 +84,7 @@ from snoozehire.store.audit import SqlAuditSink
 from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
 from snoozehire.store.opportunities import SqlOpportunityStore
+from snoozehire.store.runlog import SqlRunLog
 from snoozehire.tailoring import (
     LlmEvaluator,
     LlmJdExtractor,
@@ -492,6 +493,8 @@ def build_engine(
         posting_check=HttpPostingChecker(
             live=settings.browser.live, linkedin_hosts=settings.browser.linkedin_hosts
         ),
+        # H5/T4: every scheduled run and each job of it is reported in run_logs.
+        run_log=SqlRunLog(db),
     )
     workflow = JobWorkflow(services)
 

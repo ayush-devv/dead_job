@@ -9,14 +9,16 @@ change Bob's rows (TM2). Writing a contract object that names another member rai
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any, cast
 
 from pydantic import JsonValue, TypeAdapter
 from sqlalchemy import Table, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from snoozehire.contracts._base import Identifier, utc_now
 from snoozehire.contracts.config import MemberInfo, MemberRole, SnoozeHireConfig
@@ -875,8 +877,190 @@ class EvidenceRepository(_Scoped):
 # --------------------------------------------------------------------------- runs (H5, T4)
 
 
+RUN_RUNNING, RUN_FINISHED, RUN_FAILED = "running", "finished", "failed"
+_APPLIED = frozenset({"submitted", "submitted_unplanned"})
+_RUN_ID_LIMIT = 128
+_ESTIMATE_BASIS = 20
+"""How many recent apply runs the T4 estimate averages over."""
+
+
+def run_row_id(run_id: str) -> str:
+    """The ``run_logs`` primary key of ``run_id``: itself, or a stable hash when it is
+    longer than the column (a long member ID makes a long scheduled-run ID)."""
+    if len(run_id) <= _RUN_ID_LIMIT:
+        return run_id
+    return "run-" + hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:60]
+
+
+def _number(value: object) -> float:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
+def _sum_usage(usages: Iterable[object]) -> dict[str, JsonValue]:
+    """The field-wise sum of usage dicts (tokens, turns, cost)."""
+    total: dict[str, float] = {}
+    for usage in usages:
+        if not isinstance(usage, dict):
+            continue
+        for key, value in cast("dict[str, object]", usage).items():
+            total[key] = total.get(key, 0.0) + _number(value)
+    return {k: (round(v, 6) if k == "cost_usd" else int(v)) for k, v in total.items()}
+
+
+def _job_totals(jobs: dict[str, Any]) -> dict[str, JsonValue]:
+    """H5 counts of an apply run from its per-job entries: applied, unknown, parked by
+    reason, skipped by reason (the job's end status), errors."""
+    parked: dict[str, int] = {}
+    skipped: dict[str, int] = {}
+    applied = unknown = errors = 0
+    for raw in jobs.values():
+        entry = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
+        status = str(entry.get("status", ""))
+        if status in _APPLIED:
+            applied += 1
+        elif status == "unknown":
+            unknown += 1
+        elif status == "failed":
+            errors += 1
+        elif status == "parked":
+            reason = str(entry.get("park_reason") or "other")
+            parked[reason] = parked.get(reason, 0) + 1
+        else:
+            skipped[status or "other"] = skipped.get(status or "other", 0) + 1
+    return {
+        "jobs_done": len(jobs),
+        "applied": applied,
+        "unknown": unknown,
+        "errors": errors,
+        "parked": dict(sorted(parked.items())),
+        "skipped": dict(sorted(skipped.items())),
+    }
+
+
 class RunLogRepository(_Scoped):
-    """Run reports per module (H5, T4)."""
+    """Run reports per module (H5, T4).
+
+    A scheduled run opens one row (:meth:`open`). A module run closes it with its
+    report (:meth:`close`); an apply run's job workflows each add their outcome and
+    model usage (:meth:`add_job`), and the row closes itself when every job it started
+    has reported. Both writes are idempotent, so a replayed step never counts twice."""
+
+    async def open(
+        self, run_id: str, module: str, *, jobs: int | None = None
+    ) -> dict[str, JsonValue]:
+        """Open the run (a second call is a no-op); ``jobs`` is how many job workflows
+        an apply run started. Returns the summary it starts with, including the T4
+        estimate: the member's recent tokens per job times ``jobs``."""
+        summary: dict[str, JsonValue] = {"run_id": run_id}
+        status = RUN_RUNNING
+        if jobs is not None:
+            summary["jobs_expected"] = jobs
+            estimate = await self.estimate(jobs)
+            if estimate is not None:
+                summary["estimate"] = estimate
+            if jobs == 0:
+                status = RUN_FINISHED
+        async with self._db.transaction() as session:
+            table = cast("Table", RunLogRow.__table__)
+            values: dict[str, Any] = {
+                "id": run_row_id(run_id),
+                "member_id": self.member_id,
+                "module": module[:32],
+                "status": status,
+                "summary": summary,
+                "usage": {},
+                "started_at": utc_now(),
+                "ended_at": utc_now() if status == RUN_FINISHED else None,
+            }
+            dialect = session.get_bind().dialect.name
+            await session.execute(insert_ignore(dialect, table, values, ["id"]))
+        return summary
+
+    async def close(
+        self, run_id: str, *, status: str, summary: Mapping[str, JsonValue] | None = None
+    ) -> None:
+        """Close a module run with its report (merged into the opening summary)."""
+        async with self._db.transaction() as session:
+            row = await self._row(session, run_id)
+            if row is None:
+                msg = f"no run {run_id!r}"
+                raise NotFound(msg)
+            row.status, row.ended_at = status[:16], utc_now()
+            row.summary = {**row.summary, **(summary or {})}
+
+    async def add_job(
+        self,
+        run_id: str,
+        opportunity_id: str,
+        entry: Mapping[str, JsonValue],
+        usage: Mapping[str, JsonValue],
+        *,
+        module: str = "apply",
+    ) -> None:
+        """Record one job workflow's outcome and usage on its run (H5, T4); recording
+        the same job again replaces its entry. The row is created when the run was
+        started without one (a console "run now")."""
+        async with self._db.transaction() as session:
+            await lock_member(session, self.member_id)  # check-then-write, see lock_member
+            row = await self._row(session, run_id)
+            if row is None:
+                row = RunLogRow(
+                    id=run_row_id(run_id),
+                    member_id=self.member_id,
+                    module=module[:32],
+                    status=RUN_RUNNING,
+                    summary={"run_id": run_id},
+                    usage={},
+                )
+                session.add(row)
+            summary = dict(row.summary or {})
+            jobs = dict(cast("dict[str, Any]", summary.get("jobs") or {}))
+            jobs[opportunity_id] = {**entry, "usage": dict(usage)}
+            summary["jobs"] = jobs
+            summary.update(_job_totals(jobs))
+            row.summary = summary
+            row.usage = _sum_usage(
+                cast("dict[str, Any]", job).get("usage") for job in jobs.values()
+            )
+            expected = summary.get("jobs_expected")
+            if isinstance(expected, int) and len(jobs) >= expected:
+                row.status, row.ended_at = RUN_FINISHED, utc_now()
+
+    async def estimate(self, jobs: int) -> dict[str, JsonValue] | None:
+        """T4: estimated tokens and cost for ``jobs`` applications, from the average
+        per job of the member's recent apply runs; None without history."""
+        stmt = (
+            select(RunLogRow.summary, RunLogRow.usage)
+            .where(RunLogRow.member_id == self.member_id, RunLogRow.module == "apply")
+            .order_by(RunLogRow.started_at.desc())
+            .limit(_ESTIMATE_BASIS)
+        )
+        async with self._db.session() as session:
+            rows = (await session.execute(stmt)).all()
+        done = sum(int(_number(summary.get("jobs_done"))) for summary, _ in rows)
+        if done <= 0 or jobs <= 0:
+            return None
+        totals = _sum_usage(u for _, u in rows)
+        per_job = {k: _number(v) / done for k, v in totals.items()}
+        return {
+            "input_tokens": int(
+                jobs
+                * (
+                    per_job.get("input_tokens", 0.0)
+                    + per_job.get("cache_read_input_tokens", 0.0)
+                    + per_job.get("cache_creation_input_tokens", 0.0)
+                )
+            ),
+            "output_tokens": int(jobs * per_job.get("output_tokens", 0.0)),
+            "cost_usd": round(jobs * per_job.get("cost_usd", 0.0), 4),
+            "basis_jobs": done,
+        }
+
+    async def _row(self, session: AsyncSession, run_id: str) -> RunLogRow | None:
+        stmt = select(RunLogRow).where(
+            RunLogRow.member_id == self.member_id, RunLogRow.id == run_row_id(run_id)
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
 
     async def start(self, module: str) -> str:
         """Open a run; returns its ID (usable as the T4 run-budget subject)."""

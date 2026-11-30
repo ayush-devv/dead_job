@@ -48,7 +48,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from enum import StrEnum
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from snoozehire.browser.posting import PostingStatus
 from snoozehire.contracts._base import MemberId, OpportunityId
@@ -151,6 +151,17 @@ class JobRunReport(BaseModel):
     """The resume track the JD was tailored with (ON5, C2), when the member has tracks."""
     usage: Usage = Field(default_factory=Usage)
 
+    def run_log_entry(self) -> dict[str, JsonValue]:
+        """This job's line in its run's report (H5): end status, park reason, a short
+        detail and the ATS score. Usage goes alongside it (T4)."""
+        return {
+            "status": self.status.value,
+            "park_reason": self.park_reason.value if self.park_reason else None,
+            "state": self.state.value if self.state else None,
+            "detail": self.detail[:200],
+            "ats_score": self.ats_score,
+        }
+
 
 class _Action(StrEnum):
     STOP = "stop"
@@ -228,8 +239,39 @@ class JobWorkflow:
         """Run the workflow once; never raises for engine errors (they become a report).
 
         ``run_id`` names the scheduled run this job belongs to; its model input tokens
-        are also charged to that run's budget (T4)."""
+        are also charged to that run's budget (T4), and its outcome and usage are added
+        to that run's report in a last step (H5), stopped and parked jobs included."""
         runner = steps or InlineStepRunner()
+        report = await self._run(member_id, opportunity_id, runner, run_id)
+        if run_id is not None and self._s.run_log is not None:
+            await runner.run("run_log", lambda: self._log_job(member_id, run_id, report))
+        return report
+
+    async def _log_job(self, member_id: MemberId, run_id: str, report: JobRunReport) -> JsonDict:
+        """Add the job to its run's report; a run-log failure never fails the job."""
+        log = self._s.run_log
+        if log is None:
+            return {}
+        try:
+            await log.add_job(
+                member_id,
+                run_id,
+                report.opportunity_id,
+                report.run_log_entry(),
+                cast("dict[str, JsonValue]", report.usage.model_dump(mode="json")),
+            )
+        except Exception as exc:
+            _log.warning("could not report the job to run %s (%s)", run_id, type(exc).__name__)
+            return {"logged": False}
+        return {"logged": True}
+
+    async def _run(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        runner: StepRunner,
+        run_id: str | None,
+    ) -> JobRunReport:
         metered: MeteredDriver | None = None
         try:
             plan = _Plan.model_validate(

@@ -386,8 +386,11 @@ class EngineOutreach:
         report.follow_ups = await self.send_follow_ups(member_id)
         return report
 
-    async def outreach_tick(self, member_id: MemberId, scheduled_at: datetime) -> None:
-        """The outreach module's scheduled run (``schedules.follow_ups``)."""
+    async def outreach_tick(
+        self, member_id: MemberId, scheduled_at: datetime
+    ) -> OutreachTickReport:
+        """The outreach module's scheduled run (``schedules.follow_ups``); its report
+        goes to the run log (H5)."""
         report = await self.tick(member_id)
         _log.info(
             "outreach %s at %s: %d first email(s), %d follow-up(s)",
@@ -396,6 +399,7 @@ class EngineOutreach:
             len(report.first_emails),
             len(report.follow_ups),
         )
+        return report
 
 
 class MemberSendEmail:

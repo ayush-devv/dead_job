@@ -42,6 +42,7 @@ from snoozehire.spine.lanes import Lane
 from snoozehire.spine.runtime import JobTicket, ModuleRunner, ScheduledModule
 from snoozehire.spine.workflow import JobRunReport, JobRunStatus, JobWorkflow
 from snoozehire.store.audit import SqlAuditSink
+from snoozehire.store.runlog import SqlRunLog
 from tests.e2e.conftest import MEMBER, World, asha_config, no_sleep
 from tests.outreach.helpers import RecordingNotifier
 
@@ -333,3 +334,31 @@ async def test_an_unreadable_resume_is_refused_and_not_kept(light: _Light) -> No
     folder = member_dir(light.engine.settings.data_dir, MEMBER) / "imports"
     assert list(folder.iterdir()) == []
     assert await light.engine.fact_banks.latest(MEMBER) is None
+
+
+async def test_run_now_writes_run_reports_on_the_real_engine(light: _Light) -> None:
+    """H5/T4 on the wired engine: a module run and an apply run each write one report
+    row; the apply row counts the job's outcome and usage."""
+    recorder = _Recorder()
+    runtime = EngineRuntime(
+        light.engine,
+        members=_members,
+        runners={ScheduledModule.DISCOVERY: recorder.runner(ScheduledModule.DISCOVERY)},
+    )
+    controller = EngineRunController(light.engine, runtime)  # not started: jobs run inline
+    await controller.run_now(MEMBER, ModuleName.DISCOVERY)
+    assert await controller.drain() == []
+    opp = await _eligible(light.engine)
+    await controller.run_now(MEMBER, ModuleName.APPLY)
+    assert await controller.drain() == []
+
+    runs = await SqlRunLog(light.engine.db).recent_runs(MEMBER)
+    by_module = {run["module"]: run for run in runs}
+    assert set(by_module) == {"discovery", "apply"}
+    assert by_module["discovery"]["status"] == "finished"
+    apply = by_module["apply"]["summary"]
+    assert apply["jobs_expected"] == 1
+    assert apply["jobs_done"] == 1
+    assert opp.id in apply["jobs"]
+    assert "usage" in apply["jobs"][opp.id]
+    assert by_module["apply"]["text"].startswith(by_module["apply"]["started_at"].strftime("%Y"))

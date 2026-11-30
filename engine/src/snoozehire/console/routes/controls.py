@@ -53,16 +53,23 @@ async def notify_member(
 @router.get("/controls")
 async def controls_page(request: Request, principal: CurrentUser) -> Response:
     """Current switch and pause state of the member's modules."""
-    policy = get_console(request).deps.policy
+    deps = get_console(request).deps
+    policy = deps.policy
     member = principal.member_id
     modules: list[dict[str, str]] = []
     for module in ModuleName:
         reason = await policy.paused_reason(member, module)
         modules.append({"name": module.value, "paused": reason.value if reason else ""})
+    # H5/T4: what recent runs applied to, skipped and parked by reason, and their tokens.
+    runs = await deps.runs.recent_runs(member, limit=10) if deps.runs is not None else None
     return render(
         request,
         "controls.html",
-        {"killed": await policy.kill_switch.is_engaged(member), "modules": modules},
+        {
+            "killed": await policy.kill_switch.is_engaged(member),
+            "modules": modules,
+            "runs": runs,
+        },
         principal=principal,
     )
 

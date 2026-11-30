@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from snoozehire.console.app import create_app
+from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts.connectors import NotificationKind
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
 from snoozehire.contracts.policy import (
@@ -17,7 +22,8 @@ from snoozehire.contracts.policy import (
     SideEffectKind,
     SideEffectRequest,
 )
-from tests.console.conftest import ASHA, BO, Env, csrf_of, server_client
+from snoozehire.store.runlog import describe_run
+from tests.console.conftest import ASHA, BO, Env, csrf_of, laptop_client, server_client
 
 
 def _submit_request(member_id: str = "asha") -> SideEffectRequest:
@@ -136,3 +142,48 @@ def test_paused_module_refuses_charge(laptop: TestClient, env: Env) -> None:
     _post(laptop, "pause", module="apply")
     with pytest.raises(ModulePaused):
         asyncio.run(env.policy.authorize(_submit_request()))
+
+
+# --------------------------------------------------------------------------- run reports (H5, T4)
+
+
+class StaticRunReports:
+    """A :class:`~snoozehire.console.ports.RunReports` with one stored run per member,
+    described the way the real run log describes it."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def recent_runs(self, member_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
+        self.asked.append(member_id)
+        run: dict[str, Any] = {
+            "module": "apply",
+            "status": "finished",
+            "started_at": datetime(2026, 11, 30, 17, 30, tzinfo=UTC),
+            "summary": {
+                "applied": 0,
+                "parked": {"captcha": 1},
+                "errors": 0,
+                "jobs_done": 1,
+                "jobs_expected": 1,
+                "estimate": {"input_tokens": 2000},
+            },
+            "usage": {"input_tokens": 1500, "output_tokens": 300, "cost_usd": 0.12},
+        }
+        return [{**run, "text": describe_run(run)}][:limit]
+
+
+def test_page_lists_recent_run_reports(env: Env, laptop_settings: ConsoleSettings) -> None:
+    """H5/T4: the run controls show what the member's recent runs did."""
+    reports = StaticRunReports()
+    deps = dataclasses.replace(env.deps, runs=reports)
+    page = laptop_client(create_app(deps, laptop_settings)).get("/controls").text
+    assert reports.asked == ["asha"]  # only the signed-in member's runs (TM2)
+    assert "Recent runs" in page
+    assert "apply finished: 0 applied; parked 1 (captcha 1); 0 errors" in page
+    assert "tokens 2k in / 300 out (estimated 2k in)" in page
+    assert "about $0.12 API-equivalent" in page
+
+
+def test_page_without_a_run_log_hides_the_section(laptop: TestClient) -> None:
+    assert "Recent runs" not in laptop.get("/controls").text

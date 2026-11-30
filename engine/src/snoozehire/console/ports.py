@@ -20,7 +20,7 @@ console also needs a few things no contract defines yet; they are small protocol
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
@@ -40,6 +40,7 @@ __all__ = [
     "ResumeImporter",
     "RunController",
     "RunRefused",
+    "RunReports",
     "SignInLauncher",
 ]
 
@@ -182,6 +183,17 @@ class HealthProbe(Protocol):
 
     async def check(self, member_id: MemberId | None) -> list[ConnectorHealth]:
         """Run the checks and return one result per connector."""
+        ...
+
+
+@runtime_checkable
+class RunReports(Protocol):
+    """The member's recent run reports (H5, T4): what each run applied to, skipped and
+    parked by reason, errors, tokens and the estimate."""
+
+    async def recent_runs(self, member_id: MemberId, *, limit: int = 10) -> list[dict[str, Any]]:
+        """Newest first; each has ``module``, ``status``, ``started_at`` and a one-line
+        ``text``."""
         ...
 
 

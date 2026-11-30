@@ -9,11 +9,13 @@ imports keep working. :class:`ApplyExecutor` (one prepared :class:`ApplyJob` in,
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from pydantic import JsonValue
 
 from snoozehire.browser.posting import PostingCheck
 from snoozehire.contracts._base import MemberId, utc_now
@@ -41,6 +43,7 @@ __all__ = [
     "PostingChecker",
     "ProfileSource",
     "ProvenanceStore",
+    "RunLog",
     "SessionFactory",
 ]
 
@@ -86,6 +89,36 @@ class AdapterHealth(Protocol):
         ...
 
 
+@runtime_checkable
+class RunLog(Protocol):
+    """Where scheduled runs and their job outcomes are reported (H5, T4); the store's
+    ``SqlRunLog`` implements it. Both writes are idempotent (a replayed step may repeat
+    them)."""
+
+    async def open_run(
+        self, member_id: MemberId, run_id: str, module: str, *, jobs: int | None = None
+    ) -> None:
+        """Open a run; ``jobs`` is how many job workflows an apply run started."""
+        ...
+
+    async def close_run(
+        self, member_id: MemberId, run_id: str, *, status: str, summary: Mapping[str, JsonValue]
+    ) -> None:
+        """Close a module run with its report."""
+        ...
+
+    async def add_job(
+        self,
+        member_id: MemberId,
+        run_id: str,
+        opportunity_id: str,
+        entry: Mapping[str, JsonValue],
+        usage: Mapping[str, JsonValue],
+    ) -> None:
+        """Record one job workflow's outcome and model usage on its run."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class JobServices:
     """Everything the job workflow uses. Built once by the composition root."""
@@ -113,6 +146,9 @@ class JobServices:
     pause apply (H7). None: not counted."""
     posting_check: PostingChecker | None = None
     """The BF1 posting-open check run before tailoring and the browser; None: skipped."""
+    run_log: RunLog | None = None
+    """Where each scheduled run and each job of it is reported (H5, T4); None: not
+    recorded."""
 
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""

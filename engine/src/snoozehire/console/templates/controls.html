@@ -61,4 +61,18 @@
     <button type="submit" class="secondary">Resume everything</button>
   </form>
 </section>
+{% if runs is not none %}
+<section class="card" id="recent-runs">
+  <h2>Recent runs</h2>
+  {% if runs %}
+  <p>What each run applied to, skipped and parked (by reason), its errors, and the model
+  tokens it used against the estimate. Costs are API-equivalent estimates, not a bill.</p>
+  <ul>
+    {% for run in runs %}<li>{{ run.text }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <p>No runs yet.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

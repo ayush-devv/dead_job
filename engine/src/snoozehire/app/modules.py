@@ -291,10 +291,12 @@ class EngineModules:
         )
         return report
 
-    async def discovery_tick(self, member_id: MemberId, scheduled_at: datetime) -> None:
+    async def discovery_tick(
+        self, member_id: MemberId, scheduled_at: datetime
+    ) -> DiscoveryReport | None:
         """The discovery module's scheduled run (``schedules.discovery``)."""
         del scheduled_at
-        await self.run_discovery(member_id)
+        return await self.run_discovery(member_id)
 
     # ------------------------------------------------------------------ collector
 
@@ -366,10 +368,12 @@ class EngineModules:
                 return out
             offset += _PAGE
 
-    async def collector_tick(self, member_id: MemberId, scheduled_at: datetime) -> None:
+    async def collector_tick(
+        self, member_id: MemberId, scheduled_at: datetime
+    ) -> ScanReport | None:
         """The collector's scheduled run (``schedules.collector``)."""
         del scheduled_at
-        await self.run_collector(member_id)
+        return await self.run_collector(member_id)
 
     # ------------------------------------------------------------------ mail monitor
 
@@ -442,10 +446,10 @@ class EngineModules:
             )
         )
 
-    async def mail_tick(self, member_id: MemberId, scheduled_at: datetime) -> None:
+    async def mail_tick(self, member_id: MemberId, scheduled_at: datetime) -> MailTickReport:
         """The mail monitor's scheduled run (``schedules.mail_monitor``)."""
         del scheduled_at
-        await self.run_mail(member_id)
+        return await self.run_mail(member_id)
 
     # ------------------------------------------------------------------ LinkedIn inbox
 
@@ -481,10 +485,12 @@ class EngineModules:
         )
         return report
 
-    async def inbox_tick(self, member_id: MemberId, scheduled_at: datetime) -> None:
+    async def inbox_tick(
+        self, member_id: MemberId, scheduled_at: datetime
+    ) -> InboxCheckReport | None:
         """The LinkedIn inbox's scheduled run (``schedules.linkedin_inbox``)."""
         del scheduled_at
-        await self.run_inbox(member_id)
+        return await self.run_inbox(member_id)
 
     # ------------------------------------------------------------------ schedules (H1)
 

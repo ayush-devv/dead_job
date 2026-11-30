@@ -359,6 +359,10 @@ class DbosSpine:
                 self.services, member_id, config.caps.applications_per_day
             )
             ids: list[JsonValue] = [opp.id for opp in due]
+            # H5/T4: the run's report row; each job workflow adds its outcome to it.
+            await self.ticker.log_open(
+                member_id, run_id_for(member_id, module, scheduled_at), module, jobs=len(ids)
+            )
             report = ModuleTickReport(
                 member_id=member_id, module=module, status="ran", detail=f"{len(ids)} job(s) due"
             )

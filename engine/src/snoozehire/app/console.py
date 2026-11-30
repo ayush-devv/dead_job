@@ -91,6 +91,7 @@ from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
+from snoozehire.store.runlog import SqlRunLog
 from snoozehire.vault import open_secret_store
 
 from .engine import Engine, EngineSettings, build_engine
@@ -385,19 +386,25 @@ class EngineRunController:
         if not self._engine.tool_server.running:
             await self._engine.start()  # tier-2 runs need the tool server
 
-    async def _run_one(self, member_id: MemberId, opportunity_id: OpportunityId) -> bool:
-        """Queue or run one job; False when the run stopped (kill switch, pause)."""
+    async def _run_one(
+        self, member_id: MemberId, opportunity_id: OpportunityId, run_id: str | None = None
+    ) -> bool:
+        """Queue or run one job; False when the run stopped (kill switch, pause).
+        ``run_id`` reports the job on that run (H5, T4)."""
         if self._runtime is not None and self._runtime.running:
-            await self._runtime.submit(member_id, opportunity_id)
+            await self._runtime.submit(member_id, opportunity_id, run_id=run_id)
             return True
         await self._ensure_tools()
-        report = await self._engine.run_job(member_id, opportunity_id)
+        report = await self._engine.run_job(member_id, opportunity_id, run_id=run_id)
         return report.status is not JobRunStatus.STOPPED
 
-    async def _apply_all(self, member_id: MemberId) -> bool:
+    async def _apply_all(self, member_id: MemberId, run_id: str) -> bool:
         store = self._engine.store
-        for opp in await store.list_for_member(member_id, states=_APPLY_STATES, parked=False):
-            if not await self._run_one(member_id, opp.id):
+        due = await store.list_for_member(member_id, states=_APPLY_STATES, parked=False)
+        await self._ticker.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
+        for opp in due:
+            if not await self._run_one(member_id, opp.id, run_id):
+                await self._ticker.log_close(member_id, run_id, "stopped", {})
                 return False
         return True
 
@@ -406,7 +413,7 @@ class EngineRunController:
     ) -> None:
         for module in modules:
             if module is ScheduledModule.APPLY:
-                if not await self._apply_all(member_id):
+                if not await self._apply_all(member_id, f"{run_id}:apply"):
                     return
                 continue
             report = await self._ticker.tick(member_id, module, self._engine.services.clock())
@@ -807,6 +814,7 @@ def build_console(
         dispatcher=dispatcher,
         policy_notifies=True,
         sheet_sync=sheets,
+        runs=SqlRunLog(engine.db),
         # Served on its own port by ``console serve --server`` (Funnel), never mounted
         # on the console app itself.
         whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,
