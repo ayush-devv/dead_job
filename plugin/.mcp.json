@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "snoozehire": {
-      "command": "uvx",
-      "args": ["snoozehire", "mcp"]
+      "command": "snoozehire",
+      "args": ["mcp", "serve"]
     }
   }
 }

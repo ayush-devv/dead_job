@@ -24,7 +24,7 @@ Then in Claude Code:
 | Path | Purpose |
 |---|---|
 | `.claude-plugin/plugin.json` | Plugin manifest |
-| `.mcp.json` | Starts the engine's MCP tools: `uvx snoozehire mcp` |
+| `.mcp.json` | Starts `snoozehire mcp serve` from your installed engine: read-only `status` and `parked_jobs` tools for the conductor |
 | `skills/conductor/` | How Claude drives SnoozeHire: hard rules, first-run notice, commands |
 | `commands/` | `/snoozehire:setup`, `status`, `run`, `pause`, `resume`, `stop` (kill switch), `parked`, `export`, `delete`, `doctor` (H8) |
 | `hooks/hooks.json` | A `PreToolUse` guard (`snoozehire server hook pre-tool-use`) |
@@ -41,3 +41,13 @@ because hooks can be bypassed (ADR-0001).
 Job runs themselves are fresh headless `claude -p` processes started by the engine, with
 no built-in tools and only the engine's MCP tools, so a hostile web page can't make them
 run commands or send email.
+
+## The plugin's MCP server
+
+`.mcp.json` runs `snoozehire mcp serve`, the `snoozehire` command you installed above.
+Claude Code does not download anything when a session starts, so a new release (or a
+look-alike package) is never picked up behind your back: you upgrade on purpose with
+`uv tool upgrade snoozehire`. The server is read-only. It lists only `status` (kill
+switch, pauses, today's caps) and `parked_jobs`, for one member, and none of the
+engine's job tools (`act`, `submit_application`, `send_email`...). Those exist only
+inside the engine's own job runs, behind per-job tokens.

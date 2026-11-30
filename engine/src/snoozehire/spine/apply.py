@@ -540,6 +540,11 @@ class AdapterApplyExecutor:
         """The executor for portals no adapter claims (normally tier 2, B2)."""
         return self._fallback
 
+    @property
+    def adapters(self) -> tuple[ApplyAdapter, ...]:
+        """The tier-1 adapters this executor picks from (``snoozehire doctor`` lists them)."""
+        return tuple(self._adapters)
+
     def pick(self, url: str | None) -> ApplyAdapter | None:
         """The adapter most confident about ``url`` (at least ``min_confidence``)."""
         if not url:

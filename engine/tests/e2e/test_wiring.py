@@ -84,6 +84,7 @@ def test_cli_discovers_every_module_group(monkeypatch: pytest.MonkeyPatch) -> No
         "config",
         "console",
         "discovery",
+        "doctor",  # a top-level command (ON7)
         "mail",
         "mcp",
         "policy",

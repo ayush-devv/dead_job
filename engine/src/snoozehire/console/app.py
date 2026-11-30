@@ -3,6 +3,12 @@
 ``create_app(deps, settings)`` wires the routers, the session cookie, the CSRF checks,
 host pinning and the security headers. Pages are server-rendered Jinja2 with HTMX as an
 enhancement: every form also works as a plain POST and redirect.
+
+The console never serves the WhatsApp webhook, in any mode, even when ``deps`` carries
+one (ADR-0008): ``console serve --server`` runs
+:func:`~snoozehire.notify.whatsapp_webhook.create_webhook_app` as its own app on its own
+port, the only one Tailscale Funnel points at. Public traffic therefore never reaches
+this app, and the separation does not depend on identity or Funnel headers.
 """
 
 from __future__ import annotations
@@ -21,7 +27,6 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from snoozehire.contracts.config import RunMode
-from snoozehire.notify.whatsapp_webhook import webhook_router
 
 from .auth import AuthError, NotAuthenticated
 from .context import ConsoleContext, ConsoleDeps
@@ -104,11 +109,7 @@ def create_app(deps: ConsoleDeps, settings: ConsoleSettings) -> FastAPI:
         admin.router,
     ):
         app.include_router(router)
-    if deps.whatsapp_webhook is not None:
-        # Dev convenience; in production run notify.whatsapp_webhook.create_webhook_app on
-        # the Funnel port instead, so Funnel never reaches the console (ADR-0008).
-        app.state.whatsapp_webhook = deps.whatsapp_webhook
-        app.include_router(webhook_router)
+    # deps.whatsapp_webhook is deliberately not mounted here (see the module docstring).
 
     csp = _csp(settings)
     body_limit = settings.max_upload_bytes + 256 * 1024

@@ -50,6 +50,9 @@ COPY skills/ /opt/snoozehire/skills/
 # compose runs it as the install owner's uid:gid; 10001 is only the default.
 USER 10001
 WORKDIR /data
+# The console and the engine MCP tools (member networks)...
 EXPOSE 8765 8766
+# ...and the WhatsApp webhook, its own app on its own port (ADR-0008).
+EXPOSE 8767
 # No ENTRYPOINT: compose and `docker compose run` pass the whole `snoozehire ...` argv.
 CMD ["snoozehire", "--help"]

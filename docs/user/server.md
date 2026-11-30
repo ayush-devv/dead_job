@@ -147,6 +147,15 @@ about 3 GB per member per year with the evidence retention policy (PV6).
 
 ## Troubleshooting
 
+Start with the health check for the member, inside the engine container (ON7). It checks
+the database and schema, their mailbox, their Claude token, the kill switch and caps,
+their worker's Chromium over CDP, the PDF toolchain and every adapter, and prints a fix
+for each problem:
+
+```sh
+docker compose exec engine snoozehire doctor --mode server --data-dir /data --member <id>
+```
+
 | Symptom | Check |
 |---|---|
 | `install` says Docker is not reachable | `docker version`; your user in the `docker` group; log out and in |

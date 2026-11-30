@@ -39,6 +39,17 @@ def test_engine_image_installs_the_lock_exactly_and_runs_unprivileged() -> None:
     assert "COPY skills/ /opt/snoozehire/skills/" in text
     assert "SNOOZEHIRE_SKILLS_DIR=/opt/snoozehire/skills" in text
     assert "docker.sock" not in text
+    # The console, the engine tools and the WhatsApp webhook app each have their own port.
+    exposed = [p for line in re.findall(r"^EXPOSE (.+)$", text, re.MULTILINE) for p in line.split()]
+    assert exposed == ["8765", "8766", "8767"]
+
+
+def test_deploy_readme_sends_funnel_to_the_webhook_port_only() -> None:
+    """ADR-0008: Funnel's target is the webhook app's port, never the console's."""
+    text = _text(DEPLOY / "README.md")
+    [funnel] = [line for line in text.splitlines() if "tailscale funnel" in line]
+    assert "127.0.0.1:8767" in funnel
+    assert "8765" not in funnel
 
 
 def _entrypoint_commands() -> list[str]:

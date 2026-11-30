@@ -35,7 +35,7 @@ from snoozehire.notify.whatsapp_webhook import (
     sign_body,
     verify_signature,
 )
-from tests.console.conftest import Env, seed_async
+from tests.console.conftest import Env, laptop_client, seed_async, server_client
 from tests.console.fakes import InMemorySecretStore
 from tests.console.graph_fake import ACCESS_TOKEN, GraphFake
 from tests.contracts.fakes import InMemoryAuditSink, InMemoryOpportunityStore, InMemoryPolicy
@@ -397,9 +397,29 @@ def test_standalone_app_exposes_only_the_webhook(hook: Hook) -> None:
         assert client.get(path).status_code == 404
 
 
-def test_webhook_mounted_in_console_needs_no_session_or_csrf(
-    env: Env, server_settings: ConsoleSettings, hook: Hook
+def test_signed_stop_on_the_standalone_app_needs_no_session_or_csrf(hook: Hook) -> None:
+    """The webhook app has no session cookie or CSRF token: the signature is its auth."""
+    client = TestClient(create_webhook_app(hook.webhook))
+    body = _payload("stop")
+    response = client.post(
+        WEBHOOK_PATH,
+        content=body,
+        headers={"X-Hub-Signature-256": sign_body(APP_SECRET.encode(), body)},
+    )
+    assert response.status_code == 200
+    assert asyncio.run(hook.policy.kill_switch.is_engaged("asha"))
+
+
+@pytest.mark.parametrize("mode", ["server", "laptop"])
+def test_console_never_serves_the_webhook_even_when_deps_carry_it(
+    env: Env,
+    server_settings: ConsoleSettings,
+    laptop_settings: ConsoleSettings,
+    hook: Hook,
+    mode: str,
 ) -> None:
+    """ADR-0008: the console app has no ``/webhooks/*`` route in any mode, so public Funnel
+    traffic can only ever reach the standalone webhook app on its own port."""
     console_deps = ConsoleDeps(
         store=env.store,
         policy=env.policy,
@@ -413,14 +433,14 @@ def test_webhook_mounted_in_console_needs_no_session_or_csrf(
         notifications=env.log,
         whatsapp_webhook=hook.webhook,
     )
-    app: FastAPI = create_app(console_deps, server_settings)
-    client = TestClient(app, base_url="https://snoozehire.example.ts.net")
+    settings = server_settings if mode == "server" else laptop_settings
+    app: FastAPI = create_app(console_deps, settings)
+    paths = [str(getattr(route, "path", "")) for route in app.routes]
+    assert not [p for p in paths if p.startswith("/webhooks")], paths
+    server = mode == "server"
+    client = server_client(app, "asha.test@example.com") if server else laptop_client(app)
     body = _payload("stop")
-    response = client.post(
-        WEBHOOK_PATH,
-        content=body,
-        headers={"X-Hub-Signature-256": sign_body(APP_SECRET.encode(), body)},
-    )
-    assert response.status_code == 200
-    assert asyncio.run(hook.policy.kill_switch.is_engaged("asha"))
-    assert client.get("/sheet").status_code == 403  # console routes still need identity
+    signed = {"X-Hub-Signature-256": sign_body(APP_SECRET.encode(), body)}
+    assert client.post(WEBHOOK_PATH, content=body, headers=signed).status_code == 404
+    assert client.get(WEBHOOK_PATH).status_code == 404
+    assert not asyncio.run(hook.policy.kill_switch.is_engaged("asha"))

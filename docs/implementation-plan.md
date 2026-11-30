@@ -99,7 +99,7 @@ Throwaway code lives in `spikes/`. Each spike writes `docs/spikes/Sx.md`: what w
 | **S3 worker browser** | Headed Chromium in Xvfb with a persistent profile; the engine attaches via `connect_over_cdp`; the member signs in to LinkedIn through **noVNC** (incl. 2FA); the session survives a restart | Revisit ADR-0005 sign-in |
 | **S4 submit gate** | On the testbed plus 3 real unknown portals (dry run): <br>• `act` refuses Submit controls and Enter in fields; <br>• `submit_application` is the only path; <br>• BF2 detects confirmation; <br>• off-domain navigation is blocked | Tighten rules; add tier-1 adapters |
 | **S5 Tailscale console identity** | `tailscale serve` passes identity headers that map to a member; Funnel exposes only `/webhooks/whatsapp` | Built-in login with TOTP |
-| **S6 laptop plugin smoke** | A plugin with `.mcp.json` → `uvx snoozehire mcp` loads in Claude Code on macOS, Windows and Linux | Packaging fix (ADR-0011) |
+| **S6 laptop plugin smoke** | A plugin with `.mcp.json` → `snoozehire mcp serve` loads in Claude Code on macOS, Windows and Linux | Packaging fix (ADR-0011) |
 
 **Exit:** all six reports written; ADRs updated with the results (status "Accepted, verified" or a fallback chosen); the plan re-estimated.
 
@@ -214,7 +214,7 @@ Throwaway code lives in `spikes/`. Each spike writes `docs/spikes/Sx.md`: what w
 ### Stage 11: Laptop plugin (2–3 d)
 | Task | Covers |
 |---|---|
-| `plugin/`: conductor skill + commands + `.mcp.json` (`uvx snoozehire mcp`) + defence-in-depth hooks; `.claude-plugin/marketplace.json` in the repo | TM8, IN1, IN3 |
+| `plugin/`: conductor skill + commands + `.mcp.json` (`snoozehire mcp serve`) + defence-in-depth hooks; `.claude-plugin/marketplace.json` in the repo | TM8, IN1, IN3 |
 | Laptop keep-awake during the run window (macOS, Windows, Linux) | H10 |
 
 **Exit:** a fresh laptop goes from `/plugin install` to one application.

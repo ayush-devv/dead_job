@@ -11,10 +11,13 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+import typer
 import yaml
+from typer.core import TyperGroup
 from typer.testing import CliRunner
 
 import snoozehire
+from snoozehire.cli import get_app
 from snoozehire.contracts.adapters import AdapterHealth, AdapterHealthStatus
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.tools import ToolName
@@ -55,10 +58,22 @@ def test_plugin_manifest() -> None:
         assert manifest["version"] == release
 
 
-def test_mcp_json_starts_the_engine_with_uvx() -> None:
-    """ADR-0011: ``.mcp.json`` -> ``uvx snoozehire mcp``."""
+def test_mcp_json_runs_the_installed_read_only_stdio_server() -> None:
+    """ADR-0011: ``.mcp.json`` runs the installed ``snoozehire mcp serve``. Nothing is
+    resolved from a package index at session start (no ``uvx``/``npx``/``pipx``), and the
+    argv is a real stdio server command, not a bare command group. The stdio handshake
+    itself is exercised in ``tests/spine/test_conductor_mcp.py``."""
     servers = cast("dict[str, Json]", _json(PLUGIN / ".mcp.json")["mcpServers"])
-    assert servers == {"snoozehire": {"command": "uvx", "args": ["snoozehire", "mcp"]}}
+    assert servers == {"snoozehire": {"command": "snoozehire", "args": ["mcp", "serve"]}}
+    root = typer.main.get_command(get_app())
+    assert isinstance(root, TyperGroup)
+    group = root.commands["mcp"]
+    assert isinstance(group, TyperGroup)
+    serve = group.commands["serve"]
+    assert not isinstance(serve, TyperGroup)  # a runnable command, not "Missing command"
+    readme = (PLUGIN / "README.md").read_text(encoding="utf-8")
+    assert "uvx" not in readme
+    assert "snoozehire mcp serve" in readme
 
 
 def test_marketplace_points_at_the_plugin() -> None:
@@ -118,6 +133,29 @@ def test_commands_have_front_matter_and_only_scoped_snoozehire_permissions() -> 
             assert _ALLOWED.fullmatch(tool), f"{path.name}: {tool}"
         assert "dangerously" not in text
         assert "conductor" in text
+
+
+def test_every_permitted_command_is_a_real_cli_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each ``Bash(snoozehire ...)`` a command may run resolves to a runnable command, so
+    ``/snoozehire:doctor`` (ON7) and the rest never point at a missing one."""
+    monkeypatch.setenv("SNOOZEHIRE_STRICT_CLI", "1")
+    root = typer.main.get_command(get_app())
+    assert isinstance(root, TyperGroup)
+    for path in _commands():
+        tools = parse_frontmatter(path.read_text(encoding="utf-8")).get("allowed-tools", "")
+        for tool in (t.strip() for t in tools.split(", ") if t.strip()):
+            words = tool.removeprefix("Bash(snoozehire").removesuffix(")").removesuffix(":*")
+            words = words.split()
+            if words == ["--version"]:
+                continue
+            command: object = root
+            for word in words:
+                assert isinstance(command, TyperGroup), f"{path.name}: {tool}"
+                assert word in command.commands, f"{path.name}: {tool}"
+                command = command.commands[word]
+            assert not isinstance(command, TyperGroup), f"{path.name}: {tool} is a group"
+    doctor = parse_frontmatter((PLUGIN / "commands" / "doctor.md").read_text(encoding="utf-8"))
+    assert "Bash(snoozehire doctor:*)" in doctor["allowed-tools"]
 
 
 def test_pause_and_resume_pass_a_module() -> None:

@@ -22,6 +22,7 @@ from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
 
 from .killswitch import SqlKillSwitch
+from .report import policy_status
 from .service import SqlPolicyService
 
 __all__ = ["app"]
@@ -143,20 +144,8 @@ def status(member: Member = "local", data_dir: DataDir = None, mode: Mode = RunM
     runtime = Runtime.create(data_dir, mode)
 
     async def work(db: Database) -> list[str]:
-        policy = SqlPolicyService(db, runtime.configs)
-        lines: list[str] = []
-        engaged = await policy.kill_switch.is_engaged(member)
-        lines.append(f"kill switch: {'ENGAGED' if engaged else 'off'}")
-        pauses = await policy.pauses(member)
-        if pauses:
-            lines.extend(f"paused: {m} ({r.value})" for m, r in sorted(pauses.items()))
-        else:
-            lines.append("paused: nothing")
-        for item in await policy.budget_status(member):
-            limit = "unlimited" if item.limit is None else f"{item.limit:g}"
-            subject = f" [{item.subject}]" if item.subject else ""
-            lines.append(f"{item.kind.value}{subject}: {item.used:g} / {limit}")
-        return lines
+        report = await policy_status(SqlPolicyService(db, runtime.configs), member)
+        return report.lines()
 
     for line in _run(runtime, work):
         typer.echo(line)

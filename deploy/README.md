@@ -19,9 +19,10 @@ tests, so they can't drift) plus the image definitions.
 
 ```mermaid
 flowchart LR
-  ts["tailscale serve :443 (tailnet only)"] --> p["127.0.0.1:8765 on the host"]
-  tf["tailscale funnel :8443 /webhooks/whatsapp only"] --> p
+  ts["tailscale serve :443 (tailnet only)"] --> p["127.0.0.1:8765 on the host (console)"]
+  tf["tailscale funnel :8443 /webhooks/whatsapp only"] --> w["127.0.0.1:8767 on the host (webhook app)"]
   p --> engine
+  w --> engine
   subgraph edge["edge network"]
     engine["engine"]
   end
@@ -42,8 +43,10 @@ flowchart LR
   browser and Claude Code.
 * The engine has no Docker socket. Adding a member is a compose change made by the
   admin's CLI, which recreates the engine so it joins the new member network.
-* Only `127.0.0.1:8765` is published on the host. Tailscale serves it to the tailnet;
-  Funnel, if enabled, exposes only the WhatsApp webhook path on a separate port.
+* Only two loopback ports are published on the host. `127.0.0.1:8765` is the console,
+  which Tailscale serves to the tailnet only. `127.0.0.1:8767` is the WhatsApp webhook,
+  a separate small app with no console routes (ADR-0008). Funnel, if enabled, points only
+  at that port and path, so public traffic never reaches the console process's app.
 * Each worker mounts only its own token file, home volume and runs directory. The
   member's Claude token reaches the worker inside one run request and is never stored.
 * Run directories are mounted at the **same path** (`/runs/<member>`) in the engine and

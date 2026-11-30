@@ -17,7 +17,12 @@ Claude Pro or Max account.
 ```sh
 uv tool install snoozehire
 snoozehire --version
+snoozehire doctor --install-browsers   # downloads Chromium, then checks everything
 ```
+
+The plugin runs this installed `snoozehire` (also as its MCP server, `snoozehire mcp
+serve`); Claude Code never downloads it at session start. Upgrade on purpose with
+`uv tool upgrade snoozehire`.
 
 In Claude Code:
 
@@ -50,7 +55,7 @@ autonomy switch can be turned off in the config ([configuration.md](configuratio
 | `/snoozehire:stop` | **Kill switch**: everything stops at once |
 | `/snoozehire:parked` | Jobs waiting for you, and why |
 | `/snoozehire:export`, `/snoozehire:delete` | Export or delete all of your data |
-| `/snoozehire:doctor` | Health checks |
+| `/snoozehire:doctor` | `snoozehire doctor`: config, database, mail, Claude token, caps, browser session and profile, PDF toolchain, adapter versions; each problem with a fix |
 
 ### Keep the laptop awake
 
