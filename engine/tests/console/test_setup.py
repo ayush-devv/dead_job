@@ -327,10 +327,20 @@ def test_alerts_step_validates_number_and_sheet(laptop: TestClient, env: Env) ->
 def test_wizard_complete_for_new_member(server_app: FastAPI, env: Env) -> None:
     client = server_client(server_app, "bo.test@example.com")
     assert asyncio.run(env.configs.load("bo")) is None
+    assert "Setup is complete" not in client.get("/setup").text
     env.health._member["bo"] = [ConnectorHealth(name="linkedin", ok=True)]  # pyright: ignore[reportPrivateUsage]
     steps: list[tuple[str, dict[str, str]]] = [
         ("roles", {"keywords": "backend engineer"}),
         ("locations", {"cities": "Pune", "countries": "IN"}),
+        (
+            "profile",
+            {
+                "contact.full_name": "Bo Test",
+                "contact.email": "bo.test@example.com",
+                "wa-0-country": "IN",
+                "wa-0-status": "authorized",
+            },
+        ),
         ("claude", {"token": CLAUDE_TOKEN}),
     ]
     token = csrf_of(client, "/setup/resume")
@@ -349,6 +359,11 @@ def test_wizard_complete_for_new_member(server_app: FastAPI, env: Env) -> None:
     assert asyncio.run(env.configs.load("asha")) is not None
     assert env.secrets.peek("vault://bo/claude/token") == CLAUDE_TOKEN
     assert env.secrets.peek("vault://asha/claude/token") is None
+    # BF13: the profile step recorded where Bo may work, in Bo's own profile only.
+    bo = asyncio.run(env.profiles.latest("bo"))
+    assert bo is not None
+    assert bo.authorization_for("IN") is not None
+    assert asyncio.run(env.profiles.latest("asha")) is None
 
 
 def test_oversized_request_is_refused_before_parsing(laptop: TestClient, env: Env) -> None:

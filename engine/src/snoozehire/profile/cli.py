@@ -1,26 +1,55 @@
-"""``snoozehire profile ...``: resume import and the Q&A bank (ON1, ON2, ON11, BF10).
+"""``snoozehire profile ...``: resume import, the profile and the Q&A bank (ON1-ON4,
+ON9, ON11, BF10, BF13).
 
 * ``snoozehire profile import resume.pdf`` reads the resume and shows the facts found
   for the member to confirm; ``--save`` stores them as a new fact-bank version.
+* ``snoozehire profile show`` prints the latest profile (or ``--version N``) and the
+  years per skill as JSON.
+* ``snoozehire profile edit`` changes contact details, work authorization per country
+  (``--work-auth IN=citizen``), notice period, current and expected pay, relocation,
+  preferred cities, standing answers (``--answer eeo_gender=...``) and years per skill
+  (``--skill-years Python=5``), or takes a whole document from ``--file`` (what
+  ``show`` prints). Each edit is saved as a new version; earlier ones are kept (ON11).
 * ``snoozehire profile qa list | stats | export | import`` manage the Q&A bank;
   importing over existing answers needs ``--overwrite`` (BF10).
 
-Data lives under ``--data-dir`` (default: the per-OS user data directory).
+Data lives under ``--data-dir``, the members root (default: ``members`` in the
+engine's data directory, ``$SNOOZEHIRE_DATA_DIR`` or the per-OS user data directory).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
-from platformdirs import user_data_dir
+import yaml
+from pydantic import ValidationError
 
+from snoozehire.config.paths import default_data_dir
+from snoozehire.contracts.errors import NotFound
+from snoozehire.contracts.resume import FactBank, Profile
+
+from .editing import (
+    AuthStatus,
+    answer_key,
+    authorization,
+    changed_fields,
+    edited_profile,
+    fact_bank_changed,
+    parse_pay,
+    parse_work_auth,
+    profile_changed,
+    skill_years,
+    with_answers,
+    with_skill_years,
+)
 from .importer import ImportResult, ResumeImporter
 from .qa_bank import FileQaBankStore
-from .store import FileFactBankProvider
+from .store import FileFactBankProvider, FileProfileStore
 
 __all__ = ["COMMAND_NAME", "app"]
 
@@ -38,7 +67,8 @@ MemberOpt = Annotated[str, typer.Option("--member-id", "-m", help="Member ID.")]
 
 
 def _root(data_dir: Path | None) -> Path:
-    return data_dir or Path(user_data_dir("snoozehire", appauthor=False)) / "members"
+    """The members root: the engine reads profiles and fact banks from the same place."""
+    return data_dir or default_data_dir() / "members"
 
 
 def _summary(result: ImportResult) -> dict[str, object]:
@@ -144,3 +174,242 @@ def qa_import(
     )
     if report.skipped and not overwrite:
         typer.echo("existing answers were kept; pass --overwrite to replace them", err=True)
+
+
+# --------------------------------------------------------------------------- profile
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"error: {message}", err=True)
+    return typer.Exit(code=2)
+
+
+@app.command("show")
+def show_command(
+    member_id: MemberOpt = "local",
+    data_dir: DataDir = None,
+    version: Annotated[
+        int | None, typer.Option(min=1, help="One saved version instead of the latest.")
+    ] = None,
+) -> None:
+    """Print the profile and the years per skill as JSON (ON3, ON11)."""
+    root = _root(data_dir)
+    profiles = FileProfileStore(root)
+    profile = asyncio.run(
+        profiles.get(member_id, version) if version is not None else profiles.latest(member_id)
+    )
+    if profile is None:
+        if version is not None:
+            raise _fail(f"there is no profile version {version}")
+        raise _fail("no profile saved yet; use 'snoozehire profile edit' or the console")
+    bank = asyncio.run(FileFactBankProvider(root).latest(member_id))
+    document = {"profile": profile.model_dump(mode="json"), "skill_years": skill_years(bank)}
+    typer.echo(json.dumps(document, indent=2, ensure_ascii=False))
+
+
+def _read_document(path: Path) -> tuple[dict[str, object], dict[str, float | None]]:
+    """A ``show`` document (or a bare profile) -> (profile fields, skill years)."""
+    raw: object = yaml.safe_load(path.read_text("utf-8")) or {}
+    if not isinstance(raw, Mapping):
+        msg = f"{path.name} is not a JSON or YAML object"
+        raise ValueError(msg)
+    document = cast("Mapping[str, object]", raw)
+    body = document.get("profile", document)
+    if not isinstance(body, Mapping):
+        msg = f"{path.name}: 'profile' must be an object"
+        raise ValueError(msg)
+    years_raw = document.get("skill_years") if "profile" in document else None
+    years: dict[str, float | None] = {}
+    if isinstance(years_raw, Mapping):
+        for name, value in cast("Mapping[object, object]", years_raw).items():
+            if value is not None and not isinstance(value, int | float):
+                msg = f"{path.name}: years for {name!s} must be a number or null"
+                raise ValueError(msg)
+            years[str(name)] = None if value is None else float(value)
+    return {str(k): v for k, v in cast("Mapping[object, object]", body).items()}, years
+
+
+def _key_values(items: Sequence[str], what: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            msg = f"{what} {item!r}: use KEY=VALUE"
+            raise ValueError(msg)
+        out.append((key.strip(), value.strip()))
+    return out
+
+
+def _years(items: Sequence[str]) -> dict[str, float | None]:
+    out: dict[str, float | None] = {}
+    for name, value in _key_values(items, "--skill-years"):
+        try:
+            out[name] = float(value) if value else None
+        except ValueError:
+            msg = f"--skill-years {name}={value}: YEARS must be a number (empty clears it)"
+            raise ValueError(msg) from None
+    return out
+
+
+def _authorizations(current: Profile | None, specs: Sequence[str]) -> list[dict[str, object]]:
+    records = {w.country: w for w in current.work_authorization} if current else {}
+    for spec in specs:
+        country, status = parse_work_auth(spec)
+        if status is None:
+            records.pop(country, None)
+        else:
+            notes = records[country].notes if country in records else ""
+            records[country] = authorization(country, status, notes=notes)
+    return [w.model_dump() for w in records.values()]
+
+
+@app.command("edit")
+def edit_command(
+    member_id: MemberOpt = "local",
+    data_dir: DataDir = None,
+    file: Annotated[
+        Path | None,
+        typer.Option(
+            "--file",
+            exists=True,
+            dir_okay=False,
+            help="A JSON or YAML document as 'profile show' prints it; its fields replace "
+            "the current ones. Options below are applied after it.",
+        ),
+    ] = None,
+    name: Annotated[str | None, typer.Option("--name", help="Full name.")] = None,
+    email: Annotated[str | None, typer.Option("--email", help="Email address.")] = None,
+    phone: Annotated[str | None, typer.Option("--phone", help="Phone number.")] = None,
+    city: Annotated[str | None, typer.Option("--city", help="Current city.")] = None,
+    country: Annotated[
+        str | None, typer.Option("--country", help="Current country, two letters (IN).")
+    ] = None,
+    work_auth: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--work-auth",
+            help="COUNTRY=STATUS, repeatable. STATUS: "
+            + ", ".join(s.value for s in AuthStatus)
+            + "; 'clear' removes the country.",
+        ),
+    ] = None,
+    notice_days: Annotated[
+        int | None, typer.Option("--notice-days", min=0, max=365, help="Notice period in days.")
+    ] = None,
+    current_pay: Annotated[
+        str | None,
+        typer.Option("--current-pay", help="'AMOUNT CURRENCY [INTERVAL]' or 'clear'."),
+    ] = None,
+    expected_pay: Annotated[
+        str | None,
+        typer.Option("--expected-pay", help="'AMOUNT CURRENCY [INTERVAL]' or 'clear'."),
+    ] = None,
+    relocate: Annotated[
+        bool | None, typer.Option("--relocate/--no-relocate", help="Willing to relocate.")
+    ] = None,
+    preferred_cities: Annotated[
+        str | None, typer.Option("--preferred-cities", help="Comma-separated cities.")
+    ] = None,
+    answer: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--answer",
+            help="KEY=VALUE standing answer, repeatable (eeo_default, eeo_gender, "
+            "gdpr_consent or a question's text); an empty VALUE removes it.",
+        ),
+    ] = None,
+    skill_years_opt: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--skill-years",
+            help="SKILL=YEARS, repeatable, for skills already in your fact bank; an empty "
+            "YEARS clears it.",
+        ),
+    ] = None,
+) -> None:
+    """Edit the profile and standing answers; saves a new version (ON3, ON4, ON11)."""
+    root = _root(data_dir)
+    profiles = FileProfileStore(root)
+    banks = FileFactBankProvider(root)
+    current = asyncio.run(profiles.latest(member_id))
+    bank = asyncio.run(banks.latest(member_id))
+    try:
+        changes, years = _read_document(file) if file is not None else ({}, {})
+        contact = {
+            key: value
+            for key, value in {
+                "full_name": name,
+                "email": email,
+                "phone": phone,
+                "city": city,
+                "country": country.upper() if country else None,
+            }.items()
+            if value is not None
+        }
+        if contact:
+            given = changes.get("contact")
+            base_contact: Mapping[str, object] = (
+                cast("Mapping[str, object]", given) if isinstance(given, Mapping) else {}
+            )
+            changes["contact"] = {**base_contact, **contact}
+        draft = edited_profile(current, member_id, changes) if changes else current
+        if work_auth:
+            changes["work_authorization"] = _authorizations(draft, work_auth)
+        if notice_days is not None:
+            changes["notice_period_days"] = notice_days
+        if current_pay is not None:
+            changes["current_pay"] = parse_pay(current_pay, label="--current-pay")
+        if expected_pay is not None:
+            changes["expected_pay"] = parse_pay(expected_pay, label="--expected-pay")
+        if relocate is not None:
+            changes["willing_to_relocate"] = relocate
+        if preferred_cities is not None:
+            cities = [c.strip() for c in preferred_cities.split(",")]
+            changes["preferred_cities"] = [c for c in cities if c]
+        if answer:
+            updates = {answer_key(k): v for k, v in _key_values(answer, "--answer")}
+            base = draft.standing_answers if draft is not None else {}
+            changes["standing_answers"] = with_answers(base, updates)
+        years.update(_years(skill_years_opt or []))
+        # Years alone change only the fact bank: no profile is needed for that.
+        profile = edited_profile(current, member_id, changes) if changes else current
+        new_bank = _with_years(bank, years)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'profile'}: {e['msg']}" for e in exc.errors()
+        )
+        raise _fail(problems) from None
+    except (ValueError, NotFound) as exc:
+        raise _fail(str(exc)) from None
+    _save(profiles, banks, current, profile, bank, new_bank)
+
+
+def _with_years(bank: FactBank | None, years: Mapping[str, float | None]) -> FactBank | None:
+    if not years:
+        return bank
+    if bank is None:
+        msg = "no fact bank yet: import your resume first ('snoozehire profile import --save')"
+        raise NotFound(msg)
+    return with_skill_years(bank, years)
+
+
+def _save(
+    profiles: FileProfileStore,
+    banks: FileFactBankProvider,
+    current: Profile | None,
+    profile: Profile | None,
+    bank: FactBank | None,
+    new_bank: FactBank | None,
+) -> None:
+    changed = False
+    if bank is not None and new_bank is not None and fact_bank_changed(bank, new_bank):
+        stored_bank = asyncio.run(banks.save(new_bank))
+        typer.echo(f"saved fact bank version {stored_bank.version} (years per skill)", err=True)
+        changed = True
+    if profile is not None and profile_changed(current, profile):
+        fields = ", ".join(changed_fields(current, profile))
+        stored = asyncio.run(profiles.save(profile))
+        typer.echo(f"saved profile version {stored.version} ({fields})", err=True)
+        changed = True
+    if not changed:
+        typer.echo("nothing changed", err=True)

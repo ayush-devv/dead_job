@@ -8,7 +8,9 @@ Through ``build_console`` (what ``console serve`` runs):
 * ``console serve --server`` serves that webhook as its own app on its own port and
   never mounts it on the console;
 * console alerts, their dismissals and the dedupe state survive a restart;
-* the Google Sheets sync is wired (off until the member enables it);
+* the Google Sheets sync is wired (off until the member enables it), and the runtime's
+  maintenance timer keeps an enabled member's sheet in step every hour, never while the
+  kill switch is engaged;
 * a parked job's alert from the job workflow (``JobServices.notifier``) reaches the
   console log;
 * the daily digest goes out from the runtime's maintenance timer, once a day.
@@ -33,7 +35,7 @@ from typer.testing import CliRunner
 from snoozehire.app import EngineSettings, build_engine
 from snoozehire.app.console import ConsoleEngine, build_console
 from snoozehire.app.maintenance import RuntimeMaintenance
-from snoozehire.app.notifications import WHATSAPP_CONFIG_ENV, DigestSender
+from snoozehire.app.notifications import WHATSAPP_CONFIG_ENV, DigestSender, SheetSyncer
 from snoozehire.config import StaticConfigProvider
 from snoozehire.config.paths import DATABASE_FILE
 from snoozehire.console import cli as console_cli
@@ -41,7 +43,7 @@ from snoozehire.console import wiring
 from snoozehire.console.memory import InMemoryConfigStore
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts._base import MemberId
-from snoozehire.contracts.config import RunMode
+from snoozehire.contracts.config import RunMode, SnoozeHireConfig
 from snoozehire.contracts.connectors import (
     SERVER_SECRETS_OWNER,
     Notification,
@@ -54,12 +56,14 @@ from snoozehire.contracts.jobs import ApplyRoute, ApplyRouteKind, LifecycleState
 from snoozehire.contracts.policy import PauseReason
 from snoozehire.notify.email_digest import EmailNotifier, InMemoryDigestQueue
 from snoozehire.notify.log import CONSOLE_CHANNEL
+from snoozehire.notify.sheets import WORKSHEET_TITLE, GoogleSheetsSync, SheetsBackend
 from snoozehire.notify.whatsapp_webhook import WEBHOOK_PATH, create_webhook_app, sign_body
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
-from tests.console.fakes import FakeMailConnector
+from tests.console.fakes import FakeMailConnector, FakeSheetsBackend
 from tests.console.graph_fake import ACCESS_TOKEN, GraphFake, serve_on_localhost
+from tests.core.conftest import MutableClock
 from tests.e2e.conftest import MEMBER, asha_config, no_sleep
 from tests.mail.fakes import MemorySecretStore
 
@@ -281,6 +285,78 @@ async def test_sheet_sync_is_wired_and_off_until_enabled(tmp_path: Path) -> None
         assert (await sync.sync(MEMBER, [])).detail == "service_account_missing"
     finally:
         await console.engine.close()
+
+
+async def test_build_console_schedules_the_sheet_sync(tmp_path: Path) -> None:
+    """E7: "Sync now" and the maintenance timer share the one service-account sync."""
+    data_dir = tmp_path / "data"
+    await _migrated(data_dir)
+    console = build_console(_laptop(data_dir), secrets=MemorySecretStore())
+    try:
+        syncer = console.runtime.maintenance.sheets
+        assert isinstance(syncer, SheetSyncer)
+        assert syncer.sync is console.deps.sheet_sync
+    finally:
+        await console.engine.close()
+
+
+async def test_the_sheet_sync_runs_from_maintenance_every_hour(tmp_path: Path) -> None:
+    clock = MutableClock(datetime(2026, 11, 30, 4, 0, tzinfo=UTC))
+    enabled = asha_config(sheet={"google_sheet_id": "sheet-1", "sync_enabled": True})
+    off = SnoozeHireConfig(member_id="bo")
+    configs = StaticConfigProvider([enabled, off])
+    engine = build_engine(
+        EngineSettings(data_dir=tmp_path / "data"),
+        configs=configs,
+        driver=FakeDriver(),
+        clock=clock,
+        sleeper=no_sleep,
+    )
+    await engine.prepare(migrate=True)
+    backend = FakeSheetsBackend()
+
+    async def factory() -> SheetsBackend:
+        return backend
+
+    sync = GoogleSheetsSync(
+        configs=InMemoryConfigStore([enabled, off]),
+        backend_factory=factory,
+        kill_switch=engine.policy.kill_switch,
+    )
+
+    async def members() -> list[MemberId]:
+        return [MEMBER, "bo"]
+
+    maintenance = RuntimeMaintenance.for_engine(engine, members)
+    maintenance.sheets = SheetSyncer(
+        sync=sync, store=engine.store, configs=configs, audit=engine.audit
+    )
+    try:
+        await engine.store.upsert_posting(
+            MEMBER, job_posting("backend-1", "http://acme-careers.localhost:8000")
+        )
+        assert (await maintenance.tick()).sheets == [MEMBER]
+        assert list(backend.sheets) == [("sheet-1", WORKSHEET_TITLE)]  # Bo's sync is off
+        sheet = backend.sheets[("sheet-1", WORKSHEET_TITLE)]
+        assert (sheet.cleared, len(sheet.values)) == (1, 2)  # the header and one job
+
+        clock.advance(minutes=10)
+        assert (await maintenance.tick()).sheets == []  # not due yet
+        assert sheet.cleared == 1
+
+        await engine.policy.kill_switch.engage(member_id=MEMBER, reason="e2e", actor="member:asha")
+        clock.advance(hours=1)
+        assert (await maintenance.tick()).sheets == []
+        assert sheet.cleared == 1  # H7: nothing is written while the switch is engaged
+        await engine.policy.kill_switch.release(member_id=MEMBER, actor="member:asha")
+        clock.advance(minutes=1)
+        assert (await maintenance.tick()).sheets == [MEMBER]  # caught up on the next tick
+        assert sheet.cleared == 2
+
+        events = await engine.audit.list_for_member(MEMBER, action="sheet.sync")
+        assert [(e.outcome, e.details["rows"]) for e in events] == [("ok", 1), ("ok", 1)]
+    finally:
+        await engine.close()
 
 
 async def test_a_parked_job_alert_reaches_the_console_log(tmp_path: Path) -> None:

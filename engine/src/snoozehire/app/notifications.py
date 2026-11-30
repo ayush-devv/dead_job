@@ -12,7 +12,8 @@ digest (E6, E7, H7, ADR-0008).
   Funnel points at, so a Funnel request can never reach a console route.
 * **Google Sheets** (:func:`sheet_sync`): one-way sync with a service account key from
   the vault, only for a member whose config enables it, never while the kill switch is
-  engaged.
+  engaged. The console's "Sync now" button uses it, and :class:`SheetSyncer` keeps the
+  sheet in step from the runtime's maintenance timer (every hour by default).
 * **Digest** (:class:`DigestSender`): the daily email of everything that was not
   mailed at once, sent by the runtime's maintenance timer at ``notify.digest_hour``.
 """
@@ -23,16 +24,19 @@ import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import yaml
 
 from snoozehire.console.numbers import ConfigRegisteredNumbers
 from snoozehire.console.ports import ConfigStore, MemberDirectory
+from snoozehire.console.sheet import sheet_rows
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.config import ConfigProvider
-from snoozehire.contracts.connectors import SecretStore
+from snoozehire.contracts.connectors import SecretStore, SheetSync
+from snoozehire.contracts.jobs import OpportunityStore
+from snoozehire.contracts.policy import AuditEvent, AuditSink
 from snoozehire.notify.email_digest import EmailNotifier, digest_due, local_date
 from snoozehire.notify.sheets import GoogleSheetsSync, service_account_backend_factory
 from snoozehire.notify.whatsapp import WhatsAppCloudClient, WhatsAppNotifier, WhatsAppSettings
@@ -47,6 +51,7 @@ from .engine import Engine
 __all__ = [
     "WHATSAPP_CONFIG_ENV",
     "DigestSender",
+    "SheetSyncer",
     "WhatsAppWiring",
     "build_whatsapp",
     "load_whatsapp_settings",
@@ -144,3 +149,53 @@ class DigestSender:
         else:
             _log.warning("digest for %s not sent: %s", member_id, result.detail)
         return result.delivered
+
+
+_RETRY_SOON = frozenset({"kill_switch"})
+"""Sync outcomes tried again on the next maintenance tick rather than after the full
+interval: nothing was written, and the sheet should catch up once the switch is off."""
+
+
+@dataclass(slots=True)
+class SheetSyncer:
+    """Keeps each member's Google Sheet in step with the monitoring sheet (E7).
+
+    The runtime's maintenance timer calls :meth:`tick` for every active member; a member
+    whose config enables the sync is pushed at most once per ``every``. The sync itself
+    refuses while the kill switch is engaged (H7) and is then tried again on the next
+    tick. Each attempt is audited with the row count only."""
+
+    sync: SheetSync
+    store: OpportunityStore
+    configs: ConfigProvider
+    audit: AuditSink | None = None
+    every: timedelta = timedelta(hours=1)
+    synced_at: dict[MemberId, datetime] = field(default_factory=dict[MemberId, datetime])
+
+    async def tick(self, member_id: MemberId, now: datetime) -> bool:
+        """Push the member's sheet if it is due; True when the rows were written."""
+        sheet = self.configs.get(member_id).sheet
+        if not sheet.sync_enabled or not sheet.google_sheet_id:
+            return False
+        last = self.synced_at.get(member_id)
+        if last is not None and now - last < self.every:
+            return False
+        result = await self.sync.sync(member_id, await sheet_rows(self.store, member_id))
+        if result.detail in _RETRY_SOON:
+            return False
+        self.synced_at[member_id] = now
+        if not result.ok:
+            _log.warning("sheet sync for %s did not run: %s", member_id, result.detail)
+        if self.audit is not None:
+            await self.audit.record(
+                AuditEvent(
+                    member_id=member_id,
+                    actor="engine",
+                    action="sheet.sync",
+                    target=self.sync.name,
+                    outcome="ok" if result.ok else "failed",
+                    reason=result.detail,
+                    details={"rows": result.rows_written},
+                )
+            )
+        return result.ok

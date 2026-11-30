@@ -45,7 +45,7 @@ Before setup, show the user this notice and get an explicit yes:
 
 | Command | Runs | Notes |
 |---|---|---|
-| `/snoozehire:setup` | `snoozehire config init`, `snoozehire profile import <resume>`, `snoozehire console open` | Guided setup; the console finishes Gmail, Claude token and LinkedIn sign-in |
+| `/snoozehire:setup` | `snoozehire config init`, `snoozehire profile import <resume>`, `snoozehire profile edit` / `show`, `snoozehire console open` | Guided setup; work authorisation per country and the standing answers go into the profile; the console finishes Gmail, Claude token and LinkedIn sign-in |
 | `/snoozehire:status` | `snoozehire policy status` | Caps used today, pauses, kill switch |
 | `/snoozehire:run` | `snoozehire console open` | "Run now" lives in the console's run controls |
 | `/snoozehire:pause` / `resume` | `snoozehire policy pause` / `resume` | One module or all |

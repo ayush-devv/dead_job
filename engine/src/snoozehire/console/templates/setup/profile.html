@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+{% if not available %}
+<p class="flash error">Profiles are not available on this console.</p>
+{% else %}
+{% if profile %}<p class="muted">Profile version {{ profile.version }}, saved {{ profile.updated_at.strftime("%Y-%m-%d %H:%M UTC") }}. Every save keeps the earlier versions; new applications use the latest one.</p>{% endif %}
+{% if missing_countries %}<p class="flash error">Jobs in {{ missing_countries | join(", ") }} are skipped until you record your work authorization there.</p>{% endif %}
+<form method="post" action="/setup/profile" class="card">
+  {% include "_csrf.html" %}
+  <fieldset><legend>Contact</legend>
+    <label>Full name <input type="text" name="contact.full_name" maxlength="200" value="{{ values.get('contact.full_name', '') }}" required></label>
+    <label>Email <input type="email" name="contact.email" maxlength="254" value="{{ values.get('contact.email', '') }}" required></label>
+    <label>Phone <input type="tel" name="contact.phone" maxlength="40" value="{{ values.get('contact.phone', '') }}"></label>
+    <label>City <input type="text" name="contact.city" maxlength="100" value="{{ values.get('contact.city', '') }}"></label>
+    <label>Country (two-letter code) <input type="text" name="contact.country" maxlength="2" value="{{ values.get('contact.country', '') }}" placeholder="IN"></label>
+    {% for key, label in links %}
+    <label>{{ label }} <input type="text" name="link.{{ key }}" maxlength="500" value="{{ values.get('link.' ~ key, '') }}" placeholder="https://"></label>
+    {% endfor %}
+  </fieldset>
+  <fieldset><legend>Work authorization, per country</legend>
+    <p class="muted">SnoozeHire applies only where you may work: a job in a country you have not answered for is skipped. Add a country in the empty row.</p>
+    {% for row in rows %}
+    <div class="grid">
+      <label>Country <input type="text" name="wa-{{ row.index }}-country" maxlength="2" value="{{ row.country }}" placeholder="US"></label>
+      <label>Status
+        <select name="wa-{{ row.index }}-status">
+          <option value="">Not answered</option>
+          {% for value, label in auth_statuses %}<option value="{{ value }}"{% if row.status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    {% endfor %}
+  </fieldset>
+  <fieldset><legend>Notice, pay and relocation</legend>
+    <label>Notice period in days <input type="number" name="notice_period_days" min="0" max="365" value="{{ values.get('notice_period_days', '') }}"></label>
+    {% for name, label in pays %}
+    <div class="grid">
+      <label>{{ label }} <input type="text" inputmode="decimal" name="{{ name }}.amount" value="{{ values.get(name ~ '.amount', '') }}" placeholder="leave empty if you prefer not to say"></label>
+      <label>Currency <input type="text" name="{{ name }}.currency" maxlength="3" value="{{ values.get(name ~ '.currency', '') }}" placeholder="INR"></label>
+      <label>Per
+        <select name="{{ name }}.interval">{% for i in intervals %}<option value="{{ i.value }}"{% if values.get(name ~ '.interval', 'year') == i.value %} selected{% endif %}>{{ i.value }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    {% endfor %}
+    <label><input type="checkbox" name="willing_to_relocate"{% if values.get('willing_to_relocate') %} checked{% endif %}> I am willing to relocate</label>
+    <label>Preferred cities (comma separated) <input type="text" name="preferred_cities" value="{{ values.get('preferred_cities', '') }}"></label>
+  </fieldset>
+  {% if skills %}
+  <fieldset><legend>Years per skill</legend>
+    <p class="muted">From your resume. Questions like "years of experience with Python" are answered from these; leave a skill empty and that question is asked instead of guessed.</p>
+    <div class="grid">
+    {% for fact_id, text in skills %}
+      <label>{{ text }} <input type="number" name="skill-{{ fact_id }}" min="0" max="60" step="any" value="{{ values.get('skill-' ~ fact_id, '') }}"></label>
+    {% endfor %}
+    </div>
+  </fieldset>
+  {% endif %}
+  <fieldset><legend>Voluntary questions</legend>
+    <p class="muted">Equal-opportunity (EEO) questions you leave empty are answered "{{ eeo_default }}".</p>
+    <div class="grid">
+    {% for key, label in eeo_keys %}
+      <label>{{ label }} <input type="text" name="answer.{{ key }}" maxlength="100" value="{{ values.get('answer.' ~ key, '') }}" placeholder="{{ eeo_default }}"></label>
+    {% endfor %}
+    </div>
+    <label>UK/EU data-processing consent
+      <select name="answer.{{ gdpr_key }}">
+        {% for choice in gdpr_choices %}<option value="{{ choice }}"{% if values.get('answer.' ~ gdpr_key, '') == choice %} selected{% endif %}>{{ choice or "Ask me each time" }}</option>{% endfor %}
+      </select>
+    </label>
+  </fieldset>
+  <button type="submit">Save and continue</button>
+</form>
+{% endif %}
+{% endblock %}

@@ -20,8 +20,12 @@ console's ports on the real engine: the SQL store, policy, audit log and vault, 
   (:mod:`snoozehire.app.notifications`). The engine's own alerts (pauses, the kill
   switch, parked jobs, mail and LinkedIn alerts, failed console runs) reach it through
   :class:`DispatchRelay`, so a member with only email learns about an auto-pause;
-* the one-way Google Sheets sync (E7) and the WhatsApp webhook, which ``console serve
-  --server`` serves on its own port for Tailscale Funnel.
+* the one-way Google Sheets sync (E7), behind "Sync now" and pushed every hour by the
+  runtime's maintenance timer for members who enabled it, and the WhatsApp webhook,
+  which ``console serve --server`` serves on its own port for Tailscale Funnel;
+* the profile and fact-bank stores, so the setup wizard's profile step records work
+  authorization per country and the standing answers the screener and the answer
+  provider read (ON3, ON4, ON11, BF13).
 
 The schema must exist (``snoozehire store migrate``); nothing here migrates.
 """
@@ -85,7 +89,13 @@ from snoozehire.store.db import Database
 from snoozehire.vault import open_secret_store
 
 from .engine import Engine, EngineSettings, build_engine
-from .notifications import DigestSender, build_whatsapp, load_whatsapp_settings, sheet_sync
+from .notifications import (
+    DigestSender,
+    SheetSyncer,
+    build_whatsapp,
+    load_whatsapp_settings,
+    sheet_sync,
+)
 from .runtime import EngineRuntime
 from .workers import WorkerDriver
 
@@ -646,6 +656,11 @@ def build_console(
     )
     relay.target = dispatcher
     runtime.maintenance.digests = DigestSender(email=email, configs=provider)
+    # E7: "Sync now" and the hourly sync from the maintenance timer share one sync.
+    sheets = sheet_sync(engine, configs, vault)
+    runtime.maintenance.sheets = SheetSyncer(
+        sync=sheets, store=engine.store, configs=provider, audit=engine.audit
+    )
     deps = ConsoleDeps(
         store=engine.store,
         policy=engine.policy,
@@ -656,10 +671,12 @@ def build_console(
         runner=EngineRunController(engine, runtime, notifier=relay),
         resumes=EngineResumeImporter(engine),
         health=EngineHealthProbe(engine),
+        profiles=engine.profiles,
+        fact_banks=engine.fact_banks,
         notifications=log,
         dispatcher=dispatcher,
         policy_notifies=True,
-        sheet_sync=sheet_sync(engine, configs, vault),
+        sheet_sync=sheets,
         # Served on its own port by ``console serve --server`` (Funnel), never mounted
         # on the console app itself.
         whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,

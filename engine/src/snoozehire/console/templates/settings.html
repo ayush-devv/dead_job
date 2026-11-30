@@ -6,6 +6,11 @@
 <div class="flash error" role="alert"><p>Nothing was saved. Please fix:</p>
   <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
 {% endif %}
+<section class="card">
+  <h2>Profile and standing answers</h2>
+  <p>Contact details, work authorization per country, notice period, current and expected pay, relocation, years per skill and the voluntary EEO answers. Every save keeps the earlier versions; new applications use the latest one.</p>
+  <p><a class="button" href="/setup/profile">Edit your profile</a></p>
+</section>
 <form method="post" action="/settings" class="card">
   {% include "_csrf.html" %}
   <fieldset>

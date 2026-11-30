@@ -14,6 +14,8 @@
   ``send_email`` tool.
 * **digest (E6):** each member's daily email digest once their ``notify.digest_hour``
   has passed, when the console wired one (:attr:`RuntimeMaintenance.digests`).
+* **sheet sync (E7):** each member's Google Sheet, for members who enabled it, when the
+  console wired the sync (:attr:`RuntimeMaintenance.sheets`).
 
 A member whose config does not load is skipped; a failing step is logged and never
 raised into the runtime.
@@ -46,6 +48,7 @@ __all__ = [
     "MemberLister",
     "PrunableStore",
     "RuntimeMaintenance",
+    "SheetTicker",
 ]
 
 _log = logging.getLogger(__name__)
@@ -72,6 +75,15 @@ class DigestTicker(Protocol):
         ...
 
 
+@runtime_checkable
+class SheetTicker(Protocol):
+    """Pushes a member's monitoring sheet to their Google Sheet when it is due (E7)."""
+
+    async def tick(self, member_id: MemberId, now: datetime) -> bool:
+        """Sync if due; True when the rows were written."""
+        ...
+
+
 @dataclass(slots=True)
 class MaintenanceReport:
     """What one maintenance tick did."""
@@ -82,6 +94,8 @@ class MaintenanceReport:
     """Rows and sent-log records removed per member pruned on this tick (PV3)."""
     digests: list[MemberId] = field(default_factory=list[MemberId])
     """Members whose daily digest went out on this tick (E6)."""
+    sheets: list[MemberId] = field(default_factory=list[MemberId])
+    """Members whose Google Sheet was synced on this tick (E7)."""
 
 
 class RuntimeMaintenance:
@@ -112,6 +126,8 @@ class RuntimeMaintenance:
         self._pruned_at: dict[MemberId, datetime] = {}
         self.digests: DigestTicker | None = None
         """The daily email digest; the console sets it once its email channel exists."""
+        self.sheets: SheetTicker | None = None
+        """The scheduled Google Sheets sync; the console sets it (E7)."""
 
     @classmethod
     def for_engine(
@@ -165,7 +181,23 @@ class RuntimeMaintenance:
                 continue
             self._pruned_at[member_id] = now
         await self._send_digests(configs, now, report)
+        await self._sync_sheets(configs, now, report)
         return report
+
+    async def _sync_sheets(
+        self,
+        configs: Mapping[MemberId, SnoozeHireConfig],
+        now: datetime,
+        report: MaintenanceReport,
+    ) -> None:
+        if self.sheets is None:
+            return
+        for member_id in configs:
+            try:
+                if await self.sheets.tick(member_id, now):
+                    report.sheets.append(member_id)
+            except Exception:
+                _log.exception("sheet sync failed for %s", member_id)
 
     async def _send_digests(
         self,

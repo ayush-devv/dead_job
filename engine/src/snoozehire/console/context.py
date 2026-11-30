@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 from snoozehire.contracts.connectors import SecretStore, SheetSync
 from snoozehire.contracts.jobs import OpportunityStore
 from snoozehire.contracts.policy import AuditSink, PolicyService
+from snoozehire.contracts.resume import FactBankProvider, ProfileProvider
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.log import NotificationLog
 from snoozehire.notify.whatsapp_webhook import WhatsAppWebhook
@@ -34,7 +35,8 @@ __all__ = ["ConsoleContext", "ConsoleDeps", "get_console"]
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ConsoleDeps:
     """Everything the console calls. Contract protocols where they exist (store, policy,
-    audit, vault, sheet sync), console ports otherwise (:mod:`.ports`)."""
+    audit, vault, profiles, fact banks, sheet sync), console ports otherwise
+    (:mod:`.ports`)."""
 
     store: OpportunityStore
     policy: PolicyService
@@ -51,6 +53,11 @@ class ConsoleDeps:
     """True when the policy service itself sends the pause and kill-switch alerts through
     :attr:`dispatcher` (the composition root wires it), so the run controls do not send
     a second one (E6, H7)."""
+    profiles: ProfileProvider | None = None
+    """The member's versioned profile: contact, work authorization per country and
+    standing answers, edited on the setup wizard's profile step (ON3, ON4, ON11)."""
+    fact_banks: FactBankProvider | None = None
+    """The versioned fact bank, for the years per skill on the profile step (ON9)."""
     sign_in: SignInLauncher | None = None
     sheet_sync: SheetSync | None = None
     whatsapp_webhook: WhatsAppWebhook | None = None

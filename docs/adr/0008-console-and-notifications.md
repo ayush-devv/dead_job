@@ -8,7 +8,7 @@ The requirements involved: TM5, E6, E7, H7, H8, Q9 (a sheet + WhatsApp), ADR-000
 ## Decision
 1. **Console: FastAPI with server-rendered pages (Jinja2 + HTMX). No Node build step.**
    - **Pages:**
-     - **Setup wizard:** resume upload, roles, cities, salary, Claude token, Gmail, LinkedIn sign-in via noVNC.
+     - **Setup wizard:** resume upload, roles, cities, profile and standing answers, salary, Claude token, Gmail, LinkedIn sign-in via noVNC.
      - **Settings:** caps, run window, autonomy switches.
      - **Monitoring sheet:** a filterable table with CSV and XLSX export.
      - **Needs attention:** parked items with resolve actions.
@@ -47,6 +47,8 @@ The requirements involved: TM5, E6, E7, H7, H8, Q9 (a sheet + WhatsApp), ADR-000
   - The admin sets WhatsApp up once in `<data_dir>/whatsapp.yaml` (`WhatsAppSettings`, no secret values; the tokens live in the vault under the server owner). `build_console` then adds the `whatsapp` channel to the dispatcher (fixer round 1).
   - `console serve --server` serves the webhook app on its own port (`--webhook-port`, 8767 by default). The compose file publishes that port on loopback only, and `tailscale funnel` points there, never at the console's port. The console app never mounts the webhook in production.
   - `ConsoleDeps.sheet_sync` is a `GoogleSheetsSync` with the service account key read from the vault at each sync. It does nothing until the member enables `sheet.sync_enabled`.
+  - The runtime's maintenance timer also pushes each enabled member's sheet once an hour (`SheetSyncer`, the same sync as "Sync now"). While the kill switch is engaged nothing is written, and the sync is retried on the next tick (fixer round 1).
+- **Profile step (ON3, ON4, ON11, BF13).** The wizard's required `profile` step records contact details, work authorization per country (`AuthStatus` → the contract's `authorized` / `citizen` / `needs_sponsorship` flags), notice period, current and expected pay, relocation, preferred cities, years per skill (on the fact bank's existing skill facts) and the EEO answers ("prefer not to say" by default). Each change saves a new profile version, or a new fact-bank version for years; only field names are audited. Settings links to it, and `snoozehire profile show` / `edit` do the same from the CLI. `ConsoleDeps.profiles` and `fact_banks` are the engine's own stores (fixer round 1).
 - **Admin page.** It shows aggregate counts only, and reads the global switch with `KillSwitch.state(None)` (integration).
 - **Laptop member.** A laptop member missing from the directory is treated as the admin.
 - **Wiring (integration).** `snoozehire.app.console.build_console_deps` is the default factory of `snoozehire console serve`. It runs on the real SQL store, policy, audit log and vault, with:

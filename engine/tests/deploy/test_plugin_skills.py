@@ -18,6 +18,8 @@ import snoozehire
 from snoozehire.contracts.adapters import AdapterHealth, AdapterHealthStatus
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.tools import ToolName
+from snoozehire.profile.cli import app as profile_app
+from snoozehire.profile.editing import AuthStatus
 from snoozehire.server.cli import app as server_app
 from snoozehire.server.disclaimer import DISCLAIMER
 from snoozehire.server.skills import (
@@ -130,6 +132,23 @@ def test_setup_previews_before_saving_the_fact_bank() -> None:
     text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
     preview, save = text.index('profile import "$ARGUMENTS"`'), text.index("--save")
     assert preview < text.index("confirm") < save
+
+
+def test_setup_stores_work_authorization_in_the_profile() -> None:
+    """ON1, ON4, BF13: what the guided setup asks for is stored with the CLI's own
+    options, so a member set up from Claude Code is not skipped everywhere."""
+    text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
+    tools = parse_frontmatter(text)["allowed-tools"]
+    assert "Bash(snoozehire profile edit:*)" in tools
+    assert "Bash(snoozehire profile show:*)" in tools
+    listed = text[text.index("STATUS:") : text.index("--notice-days")]
+    assert set(re.findall(r"`([a-z_]+)`", listed)) == {s.value for s in AuthStatus}
+    usage = CliRunner().invoke(profile_app, ["edit", "--help"], terminal_width=200).output
+    for option in ("--name", "--email", "--work-auth", "--notice-days", "--expected-pay"):
+        assert option in text, option
+        assert option in usage, option
+    assert "--no-relocate" in text
+    assert "--no-relocate" in usage
 
 
 def test_conductor_skill_carries_the_rules_and_the_notice() -> None:

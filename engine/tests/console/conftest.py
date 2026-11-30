@@ -35,6 +35,7 @@ from snoozehire.contracts.jobs import (
 )
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.log import InMemoryNotificationLog
+from snoozehire.profile.store import InMemoryFactBankProvider, InMemoryProfileStore
 from tests.console.fakes import (
     FakeResumeImporter,
     FakeSignInLauncher,
@@ -93,6 +94,8 @@ class Env:
     log: InMemoryNotificationLog
     sign_in: FakeSignInLauncher
     dispatcher: NotificationDispatcher
+    profiles: InMemoryProfileStore
+    fact_banks: InMemoryFactBankProvider
 
     def actions(self) -> list[str]:
         """Audit actions recorded so far."""
@@ -114,6 +117,8 @@ def env(asha_config: SnoozeHireConfig) -> Env:
     log = InMemoryNotificationLog()
     sign_in = FakeSignInLauncher()
     dispatcher = NotificationDispatcher(log=log, kill_switch=policy.kill_switch, audit=audit)
+    profiles = InMemoryProfileStore()
+    fact_banks = InMemoryFactBankProvider()
     deps = ConsoleDeps(
         store=store,
         policy=policy,
@@ -127,6 +132,8 @@ def env(asha_config: SnoozeHireConfig) -> Env:
         notifications=log,
         dispatcher=dispatcher,
         sign_in=sign_in,
+        profiles=profiles,
+        fact_banks=fact_banks,
     )
     return Env(
         deps=deps,
@@ -142,6 +149,8 @@ def env(asha_config: SnoozeHireConfig) -> Env:
         log=log,
         sign_in=sign_in,
         dispatcher=dispatcher,
+        profiles=profiles,
+        fact_banks=fact_banks,
     )
 
 

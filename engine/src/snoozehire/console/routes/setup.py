@@ -1,11 +1,17 @@
-"""The setup wizard: resume, roles, cities, salary, past applications, Claude token,
-Gmail, LinkedIn sign-in and alerts (ON1, ON6, ON10, TM3, TM4, G1, G2, SEC1).
+"""The setup wizard: resume, roles, cities, profile and standing answers, salary, past
+applications, Claude token, Gmail, LinkedIn sign-in and alerts (ON1, ON3, ON4, ON6,
+ON10, ON11, TM3, TM4, G1, G2, SEC1).
 
 * Each step saves straight into the member's config, **re-validated as a whole** (G2),
   so a bad value is reported on the page and nothing half-valid is stored.
 * Secrets (the Claude token, the Gmail app password) go only into the vault through
   :class:`SecretStore.put`. They are never echoed back, logged or audited; the console
   never reads a secret back (SEC1, TM6).
+* The profile step (:mod:`..profile_form`) records contact details, work authorization
+  per country (the BF13 screening filter skips every job in a country without one),
+  notice period, pay, relocation, years per skill and the EEO answers. Each change is
+  saved as a new profile (and, for years, fact-bank) version (ON11); it is required,
+  and it is also where the member edits their profile later.
 * LinkedIn sign-in is done by the member themself: in server mode through the noVNC view
   of their own worker browser, on a laptop in the local headed browser (TM4).
 * Past applications (ON10): a CSV export or a pasted list is imported into the member's
@@ -41,11 +47,19 @@ from snoozehire.discovery.history_import import (
     parse_history_csv,
     parse_history_text,
 )
+from snoozehire.profile.editing import profile_changed
 
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import ConsoleDeps, get_console
 from ..numbers import ConfigRegisteredNumbers
+from ..profile_form import (
+    ProfileFormError,
+    parse_profile_form,
+    profile_context,
+    stored_values,
+    submitted_values,
+)
 from ..web import (
     config_errors,
     flash,
@@ -88,6 +102,7 @@ STEPS: tuple[Step, ...] = (
     Step("resume", "Upload your resume", True),
     Step("roles", "Roles you want", True),
     Step("locations", "Cities and remote", True),
+    Step("profile", "Profile and standing answers", True),
     Step("salary", "Salary floor", False),
     Step("history", "Past applications", False),
     Step("claude", "Claude Code token", True),
@@ -122,6 +137,14 @@ async def _config(deps: ConsoleDeps, member_id: str) -> SnoozeHireConfig:
     return await deps.configs.load(member_id) or SnoozeHireConfig(member_id=member_id)
 
 
+async def _profile_done(deps: ConsoleDeps, member_id: str) -> bool:
+    """A saved profile with work authorization for at least one country (BF13)."""
+    if deps.profiles is None:
+        return False
+    profile = await deps.profiles.latest(member_id)
+    return profile is not None and bool(profile.work_authorization)
+
+
 async def _status(deps: ConsoleDeps, member_id: str, config: SnoozeHireConfig) -> dict[str, bool]:
     health = {h.name: h.ok for h in await deps.health.check(member_id)}
     mail_secret = SecretRef(member_id=member_id, name=config.mail.app_password_secret)
@@ -133,6 +156,7 @@ async def _status(deps: ConsoleDeps, member_id: str, config: SnoozeHireConfig) -
         "resume": await deps.resumes.latest(member_id) is not None,
         "roles": bool(config.searches),
         "locations": bool(config.locations.cities or config.locations.countries),
+        "profile": await _profile_done(deps, member_id),
         "salary": config.screening.pay_floor is not None,
         "history": imported,
         "claude": await deps.secrets.exists(
@@ -166,8 +190,13 @@ async def setup_index(request: Request, principal: CurrentUser) -> Response:
 
 
 async def _step_context(
-    request: Request, principal: Principal, step: Step, config: SnoozeHireConfig
+    request: Request,
+    principal: Principal,
+    step: Step,
+    config: SnoozeHireConfig,
+    form: FormData | None = None,
 ) -> dict[str, object]:
+    """The template context; ``form`` is the rejected submission (shown again)."""
     console = get_console(request)
     deps = console.deps
     search = next((s for s in config.searches if s.name == CONSOLE_SEARCH), None)
@@ -188,6 +217,20 @@ async def _step_context(
         context["max_mb"] = console.settings.max_upload_bytes // (1024 * 1024)
     if step.slug == "resume":
         context["summary"] = await deps.resumes.latest(principal.member_id)
+    if step.slug == "profile":
+        member_id = principal.member_id
+        profile = await deps.profiles.latest(member_id) if deps.profiles else None
+        bank = await deps.fact_banks.latest(member_id) if deps.fact_banks else None
+        values = submitted_values(form) if form is not None else None
+        context["available"] = deps.profiles is not None
+        context.update(
+            profile_context(
+                values or stored_values(profile, bank, config),
+                profile=profile,
+                bank=bank,
+                config=config,
+            )
+        )
     if step.slug == "linkedin":
         laptop = console.settings.mode is RunMode.LAPTOP
         context["novnc_url"] = None if laptop else console.settings.novnc_url(principal.member_id)
@@ -231,7 +274,7 @@ async def save_step(request: Request, principal: CurrentUser, slug: str) -> Resp
     try:
         fields = await _save(request, principal, slug, config, form)
     except _StepError as exc:
-        context = await _step_context(request, principal, step, config)
+        context = await _step_context(request, principal, step, config, form)
         context["errors"] = exc.errors
         return render(request, f"setup/{slug}.html", context, principal=principal, status_code=422)
     await audit(request, principal, f"console.setup.{slug}", details={"fields": [*fields]})
@@ -248,6 +291,8 @@ async def _save(
         return await _save_resume(request, principal, form)
     if slug == "history":
         return await _save_history(request, principal, form)
+    if slug == "profile":
+        return await _save_profile(request, principal, form)
     if slug == "claude":
         token = form_str(form, "token", limit=1000)
         if not _TOKEN.fullmatch(token):
@@ -311,6 +356,31 @@ async def _save_resume(request: Request, principal: Principal, form: FormData) -
         details={"format": fmt.value, "bytes": len(content), "facts": summary.facts},
     )
     return ["resume"]
+
+
+async def _save_profile(request: Request, principal: Principal, form: FormData) -> list[str]:
+    """Save the profile step as a new profile version, and the years per skill as a new
+    fact-bank version, only when they changed (ON11); returns the changed field names."""
+    deps = get_console(request).deps
+    if deps.profiles is None:
+        raise _StepError(["Profiles are not available on this console."])
+    member_id = principal.member_id
+    current = await deps.profiles.latest(member_id)
+    bank = await deps.fact_banks.latest(member_id) if deps.fact_banks else None
+    try:
+        edit = parse_profile_form(form, member_id=member_id, current=current, bank=bank)
+    except ProfileFormError as exc:
+        raise _StepError(exc.errors) from None
+    fields = list(edit.fields)
+    if edit.fact_bank is not None and deps.fact_banks is not None:
+        await deps.fact_banks.save(edit.fact_bank)
+        fields.append("fact_bank.skill_years")
+    if profile_changed(current, edit.profile):
+        saved = await deps.profiles.save(edit.profile)
+        flash(request, f"Profile version {saved.version} saved; earlier versions are kept.", "info")
+    elif not fields:
+        flash(request, "Nothing changed in your profile.", "info")
+    return fields
 
 
 async def _history_upload(request: Request, form: FormData) -> HistoryParseResult | None:
