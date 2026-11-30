@@ -18,12 +18,22 @@ Account safety (S1, S7):
 
 HTML structure follows LinkedIn's public job pages as saved in the fixtures; selectors
 live in one place so a layout change is a one-file fix (X4, R4).
+
+Two signed-in layouts are read. The older one marks cards with ``data-job-id``-style
+attributes and names its parts with classes. The one LinkedIn serves since late 2026
+(``/jobs/search-results``) has obfuscated class names: a card is the element whose
+``componentkey`` is ``job-card-component-ref-<job id>`` and its parts are read by order
+(title, company, location, "Posted ..."); a job page's top card is found from its
+"Company, <name>." link and the JD from the "About the job" heading. Both are rendered
+by script after the page loads, which is why the browser fetcher waits for
+:data:`SEARCH_READY_SELECTOR` and scrolls a job page until :data:`JOB_READY_TEXT` shows.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -80,6 +90,8 @@ from ..observations import REPOSTED_EXTRA
 __all__ = [
     "EASY_APPLY_EXTRA",
     "JD_FETCHED_EXTRA",
+    "JOB_READY_TEXT",
+    "SEARCH_READY_SELECTOR",
     "LinkedInCard",
     "LinkedInJobDetails",
     "LinkedInSearchSource",
@@ -147,6 +159,20 @@ _OFFSITE_APPLY = (
 ``externalApply`` redirect, the top card's off-site apply link, and older layouts."""
 _CLOSED_TEXT = re.compile(r"\bno longer accepting applications\b", re.IGNORECASE)
 _EASY_APPLY = re.compile(r"\beasy apply\b", re.IGNORECASE)
+
+# The late-2026 layout (see the module docstring).
+_NEW_CARD = "[componentkey^='job-card-component-ref-']"
+_NEW_CARD_KEY = re.compile(r"^job-card-component-ref-(\d{6,})$")
+_POSTED = re.compile(r"^\s*(?:Re)?posted\s+(.+?)\s*$", re.IGNORECASE)
+_COMPANY_LINK = re.compile(r"^\s*Company,\s*(.+?)\.?\s*$")
+_APPLY_CONTROL = re.compile(r"^\s*(?:Easy Apply|Apply)\s*$", re.IGNORECASE)
+_ABOUT_HEADING = re.compile(r"^\s*About the job\s*$", re.IGNORECASE)
+_SEPARATOR = re.compile(r"^[\s·•|]*$")
+
+SEARCH_READY_SELECTOR = ", ".join([_NEW_CARD, *(f"[{name}]" for name in _JOB_ID_ATTRS)])
+"""Present once a search page's result cards have rendered (either layout)."""
+JOB_READY_TEXT = "About the job"
+"""Shown once a job page's description has rendered; it loads after a scroll."""
 
 
 class PageProblemKind(StrEnum):
@@ -295,7 +321,145 @@ def parse_search_page(
             easy_apply=bool(_EASY_APPLY.search(text)),
             reposted=bool(re.search(r"\breposted\b", text, re.IGNORECASE)),
         )
+    for card in _new_layout_cards(soup, base_url.rstrip("/")):
+        cards.setdefault(card.job_id, card)
     return list(cards.values())
+
+
+def _shown_text(tag: Tag) -> str:
+    """What a person sees in ``tag``: the ``aria-hidden`` copy when the element also
+    holds a screen-reader version ("Selected, <title>" / "Posted 3 days ago")."""
+    shown = tag.find("span", attrs={"aria-hidden": "true"})
+    text = shown.get_text(" ", strip=True) if isinstance(shown, Tag) else ""
+    return text or tag.get_text(" ", strip=True)
+
+
+def _card_header(card: Tag) -> list[str]:
+    """Title, company and (when shown) location: the paragraphs of the smallest block
+    around the card's first paragraph that holds at least two. The card's footer
+    ("Posted ...", "Promoted", "Easy Apply") sits outside that block, so a card without
+    a location never takes a footer line for one."""
+    first = card.find("p")
+    if not isinstance(first, Tag):
+        return []
+    block: Tag = first
+    while len(block.find_all("p")) < 2 and block is not card:
+        parent = block.parent
+        if not isinstance(parent, Tag):
+            break
+        block = parent
+    parts = [_shown_text(p) for p in block.find_all("p")]
+    return [p for p in parts if p and not _SEPARATOR.match(p)][:3]
+
+
+def _new_layout_cards(soup: BeautifulSoup, base_url: str) -> list[LinkedInCard]:
+    """Cards of the late-2026 layout: title, company and location are the card's first
+    paragraphs, in that order; the job ID is in the card's ``componentkey``."""
+    cards: dict[str, LinkedInCard] = {}
+    for tag in soup.select(_NEW_CARD):
+        match = _NEW_CARD_KEY.match(_attr(tag, "componentkey"))
+        if match is None or tag.find_parent(attrs={"componentkey": _NEW_CARD_KEY}) is not None:
+            continue  # the outer element only; it repeats the key on an inner one
+        job_id = match.group(1)
+        posted = ""
+        for span in tag.find_all("span"):
+            found = _POSTED.match(span.get_text(" ", strip=True))
+            if found:
+                posted = found.group(1)
+                break
+        parts = _card_header(tag)
+        if job_id in cards or len(parts) < 2:
+            continue
+        text = tag.get_text(" ", strip=True)
+        cards[job_id] = LinkedInCard(
+            job_id=job_id,
+            title=parts[0],
+            company=parts[1],
+            location=parts[2] if len(parts) > 2 else "",
+            url=f"{base_url}/jobs/view/{job_id}/",
+            posted=posted,
+            easy_apply=bool(_EASY_APPLY.search(text)),
+            reposted=bool(re.search(r"\breposted\b", text, re.IGNORECASE)),
+        )
+    return list(cards.values())
+
+
+@dataclass(frozen=True, slots=True)
+class _TopCard:
+    """What the late-2026 job page's top card and "About the job" section hold."""
+
+    title: str
+    company: str
+    location: str
+    posted: str
+    easy_apply: bool
+    apply_url: str | None
+    closed: bool
+    description: str
+
+
+def _new_layout_job(soup: BeautifulSoup) -> _TopCard | None:
+    """The late-2026 job page, or None when the page is not in that layout. The top card
+    is the block around the "Company, <name>." link that also holds the apply control;
+    Easy Apply is only read there (the page's similar-jobs list mentions it too)."""
+    link = soup.find("a", attrs={"aria-label": _COMPANY_LINK})
+    if not isinstance(link, Tag):
+        return None
+    company_match = _COMPANY_LINK.match(_attr(link, "aria-label"))
+    company = company_match.group(1).strip() if company_match else ""
+    top: Tag = link
+    for _ in range(16):
+        parent = top.parent
+        if not isinstance(parent, Tag):
+            break
+        top = parent
+        if top.find(string=_APPLY_CONTROL) is not None:
+            break
+    paragraphs = [p.get_text(" ", strip=True) for p in top.find_all("p")]
+    title = next((p for p in paragraphs if p and p != company and not _SEPARATOR.match(p)), "")
+    posted_tag = top.find("strong")
+    posted = posted_tag.get_text(" ", strip=True) if isinstance(posted_tag, Tag) else ""
+    location = ""
+    meta = posted_tag.find_parent("p") if isinstance(posted_tag, Tag) else None
+    if isinstance(meta, Tag):
+        first = meta.find("span")
+        location = first.get_text(" ", strip=True) if isinstance(first, Tag) else ""
+        location = "" if location == posted else location
+    apply_url: str | None = None
+    easy_apply = False
+    for control in top.find_all(["a", "button"]):
+        label = _attr(control, "aria-label") or control.get_text(" ", strip=True)
+        if _EASY_APPLY.search(label):
+            easy_apply = True
+        href = _attr(control, "href").strip()
+        if (
+            apply_url is None
+            and re.search(r"\bapply\b", label, re.IGNORECASE)
+            and href.lower().startswith(("http://", "https://"))
+        ):
+            unwrapped = unwrap_redirect(href)
+            if not host_matches(host_of(unwrapped), "linkedin.com"):
+                apply_url = unwrapped
+    description = ""
+    heading = soup.find(string=_ABOUT_HEADING)
+    section = heading.parent if heading is not None else None
+    while isinstance(section, Tag):
+        text = section.get_text(" ", strip=True)
+        if len(text) > len(JOB_READY_TEXT) + 40:
+            body = html_to_text(str(section))
+            description = re.sub(r"^\s*About the job\s*", "", body, flags=re.IGNORECASE).strip()
+            break
+        section = section.parent
+    return _TopCard(
+        title=title,
+        company=company,
+        location=location,
+        posted=posted,
+        easy_apply=easy_apply,
+        apply_url=apply_url,
+        closed=bool(_CLOSED_TEXT.search(top.get_text(" ", strip=True))),
+        description=description,
+    )
 
 
 def _apply_url(soup: BeautifulSoup) -> str | None:
@@ -333,6 +497,21 @@ def parse_job_page(html: str) -> LinkedInJobDetails:
     criteria = _criteria(soup)
     page_text = soup.get_text(" ", strip=True)
     salary_tag = soup.select_one(".salary, .compensation__salary")
+    top = None if description_tag is not None else _new_layout_job(soup)
+    if top is not None:
+        return LinkedInJobDetails(
+            description=top.description,
+            easy_apply=top.easy_apply,
+            apply_url=top.apply_url,
+            closed=top.closed,
+            seniority=criteria.get("seniority level"),
+            employment_type=criteria.get("employment type"),
+            salary_text="",
+            title=top.title,
+            company=top.company,
+            location=top.location,
+            posted=top.posted,
+        )
     return LinkedInJobDetails(
         description=description,
         easy_apply=bool(_EASY_APPLY.search(buttons)),
@@ -448,7 +627,10 @@ class LinkedInSearchSource:
         exhausted: set[str] = set()
         status: DiscoveryStatus | None = None
         detail = ""
-        for location, page in self._plan(query):
+        plan = deque(self._plan(query))
+        last_page: dict[str, int] = {}
+        while plan:
+            location, page = plan.popleft()
             if location in exhausted:
                 continue
             url = self.search_url(query, location, page)
@@ -467,6 +649,15 @@ class LinkedInSearchSource:
                 status, detail = await self._handle_problem(problem, ctx)
                 break
             pages += 1
+            last_page[location] = max(page, last_page.get(location, -1))
+            if found and cards and all(card.job_id in cards for card in found):
+                # Only jobs already read: the site ignored the location (LinkedIn's late-2026
+                # search shows one country-wide list for every city name). Spend the rest
+                # of the page budget on the next pages of the first location instead of
+                # reading the same list once per city.
+                first = next(iter(last_page))  # the first location read
+                start = last_page[first] + 1
+                plan = deque((first, start + i) for i in range(len(plan)))
             if len(found) < RESULTS_PER_PAGE:
                 exhausted.add(location)
             for card in found:

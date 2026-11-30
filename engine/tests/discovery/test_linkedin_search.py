@@ -163,6 +163,57 @@ def test_parse_testbed_job_pages() -> None:
     assert closed.closed
 
 
+def test_parse_late_2026_search_results() -> None:
+    """LinkedIn's /jobs/search-results layout (seen live on 1 December 2026): no
+    data-job-id and obfuscated classes, so the first live run read 0 cards from 25."""
+    cards = parse_search_page((LI / "search_results_2026.html").read_text())
+    assert [c.job_id for c in cards] == ["4100000001", "4100000002", "4100000003"]
+    first, second, third = cards
+    # The selected card's screen-reader copy ("Selected, ...") is not the title.
+    assert (first.title, first.company, first.location) == (
+        "Backend Engineer I",
+        "Acme Careers Testbed",
+        "Pune (Hybrid)",
+    )
+    assert first.posted == "2 hours ago"
+    assert first.url == "https://www.linkedin.com/jobs/view/4100000001/"
+    assert not first.easy_apply
+    assert (second.title, second.company, second.location) == (
+        "Java Developer",
+        "Globex Labs Testbed",
+        "Hyderabad (On-site)",
+    )
+    assert second.easy_apply
+    assert second.reposted
+    assert second.posted == "3 days ago"
+    assert (third.title, third.company, third.location) == (
+        "Software Engineer",
+        "Initech Testbed",
+        "",
+    )
+
+
+def test_parse_late_2026_job_pages() -> None:
+    external = parse_job_page((LI / "job_view_2026.html").read_text())
+    assert external.title == "Backend Engineer I"
+    assert external.company == "Acme Careers Testbed"
+    assert external.location == "Pune, Maharashtra, India"
+    assert external.posted == "2 hours ago"
+    # Unwrapped from LinkedIn's /safety/go redirect (B1, BF16).
+    assert external.apply_url == "https://boards.greenhouse.io/acme/jobs/7770001"
+    # "Easy Apply" in the similar-jobs list is not this job's apply control.
+    assert not external.easy_apply
+    assert not external.closed
+    assert "Java, Spring Boot and Kafka" in external.description
+    assert "millions of merchants" in external.description
+    assert not external.description.startswith("About the job")
+    easy = parse_job_page((LI / "job_view_2026_easy_apply.html").read_text())
+    assert (easy.title, easy.company) == ("Java Developer", "Globex Labs Testbed")
+    assert easy.easy_apply
+    assert easy.apply_url is None
+    assert easy.description == ""  # not scrolled yet: the fetcher scrolls until it shows
+
+
 @pytest.mark.parametrize(
     "button",
     [
@@ -265,6 +316,42 @@ async def test_zero_results(sleeps: list[float]) -> None:
     result = await _source(fetcher, sleeps).discover(_query(pages=1), _ctx(InMemoryPolicy()))
     assert result.status is DiscoveryStatus.ZERO_RESULTS
     assert result.postings == []
+
+
+def _country_wide_page(url: str) -> FetchedPage:
+    """A late-2026 results page that ignores ``location``: 25 cards chosen by ``start``."""
+    start = int(parse_qs(urlsplit(url).query).get("start", ["0"])[0])
+    cards = "".join(
+        f'<div role="button" componentkey="job-card-component-ref-{4200000000 + n}">'
+        f"<div><div><p>Backend Engineer {n}</p></div><div><p>Company {n} Testbed</p></div>"
+        f"<p>Pune</p></div><div><p>Promoted</p></div></div>"
+        for n in range(start, start + 25)
+    )
+    return FetchedPage(url=url, status=200, html=f"<html><body><main>{cards}</main></body></html>")
+
+
+async def test_a_search_that_ignores_the_city_pages_on_instead(sleeps: list[float]) -> None:
+    """LinkedIn's late-2026 search shows one country-wide list for every city name (seen
+    live on 1 December 2026): reading it once per city found the same 25 jobs four times.
+    After the first repeat, the rest of the page budget reads the next pages."""
+    fetcher = FixtureFetcher(_country_wide_page)
+    query = _query(locations=["Pune", "Hyderabad", "Bengaluru", "Noida"], pages=4)
+    result = await _source(fetcher, sleeps).discover(query, _ctx(InMemoryPolicy()))
+    assert result.status is DiscoveryStatus.OK
+    assert result.actions_used == 4  # the page budget is kept
+    starts = [parse_qs(urlsplit(u).query).get("start", ["0"])[0] for u in fetcher.calls]
+    assert starts == ["0", "0", "25", "50"]  # Pune, Hyderabad (a repeat), then Pune 2 and 3
+    assert len(result.postings) == 75
+
+
+async def test_a_search_that_honours_the_city_keeps_one_page_per_city(
+    sleeps: list[float],
+) -> None:
+    fetcher = FixtureFetcher(_router(SEARCH))
+    result = await _source(fetcher, sleeps).discover(_query(pages=2), _ctx(InMemoryPolicy()))
+    cities = [parse_qs(urlsplit(u).query)["location"][0] for u in fetcher.calls]
+    assert cities == ["Pune", "Hyderabad"]
+    assert result.status is DiscoveryStatus.OK
 
 
 async def test_no_keywords_means_no_page_loads(sleeps: list[float]) -> None:
