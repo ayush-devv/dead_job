@@ -5,7 +5,9 @@ Synthetic addresses use reserved domains (``example.com``, ``*.example``). Where
 needs a real personal-mail provider (``is_free_mail``, scam flags, genuineness), the
 address is on gmail.com with a local part Gmail can't issue: Gmail usernames allow only
 letters, digits and periods, so an underscore makes the account impossible. Phone
-numbers come from the fictional NANP 555-01xx range.
+numbers come from the fictional NANP 555-01xx range; the scanner's own positive vectors
+use Ofcom's reserved London drama range, or repeated digits for India, which has no
+fictional range.
 """
 
 from __future__ import annotations
@@ -85,9 +87,13 @@ def test_the_checks_tell_real_from_impossible_contacts() -> None:
     assert personal_mail_hits(f"mail hr.desk{at}Gmail.com now") == [f"hr.desk{at}Gmail.com"]
     assert personal_mail_hits(f"mail hr_desk{at}gmail.com or x{at}globex.example") == []
     assert personal_mail_hits(f"mail me_fixture{at}yahoo.com") == [f"me_fixture{at}yahoo.com"]
-    mobile = "+91 9" + "8765 43210"
+    # Synthetic Indian-mobile vectors: India reserves no fictional range, so the digits are
+    # deliberately repeated to give the right shape without a plausible subscriber number.
+    # They are assembled at runtime only because the literal would trip the repo scan below.
+    mobile = "+91 " + "9" * 5 + " " + "0" * 5
     assert phone_hits(f"WhatsApp {mobile} now") == [mobile]
-    assert phone_hits("call 9" + "8765-43210") == ["9" + "8765-43210"]
+    bare_mobile = "9" * 5 + "-" + "0" * 5
+    assert phone_hits(f"call {bare_mobile}") == [bare_mobile]
     assert phone_hits("WhatsApp +1 555 0100 199, +1-555-0100 or +1 202 555 0123") == []
     assert phone_hits("dial +44 20" + "79 460000") == ["+44 20" + "79 460000"]
     assert phone_hits("post 7400000000000000003 at /jobs/view/4100000001/") == []
