@@ -126,7 +126,11 @@ def create_app(deps: ConsoleDeps, settings: ConsoleSettings) -> FastAPI:
         response.headers.setdefault("Content-Security-Policy", csp)
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # Not "no-referrer": under it browsers send "Origin: null" on every form post,
+        # which the CSRF origin check must refuse. "same-origin" still sends nothing to
+        # other sites (job links, the noVNC frame), and the console's own posts carry
+        # their real origin.
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         if not request.url.path.startswith("/static/"):
             response.headers.setdefault("Cache-Control", "no-store")

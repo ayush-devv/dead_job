@@ -30,7 +30,7 @@ def test_security_headers_on_pages(laptop: TestClient) -> None:
     assert "frame-src 'none'" in csp
     assert headers["x-frame-options"] == "DENY"
     assert headers["x-content-type-options"] == "nosniff"
-    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["referrer-policy"] == "same-origin"  # see test_browser_forms.py
     assert headers["cache-control"] == "no-store"
     assert "strict-transport-security" not in headers
 
