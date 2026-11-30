@@ -37,7 +37,7 @@ run_window:
 | `schema_version` | `1` | Config format version; a newer file than the engine supports is refused (IN4) |
 | `member_id` | `local` | Whose workspace this is (TM2). On a laptop it stays `local` |
 | `timezone` | system zone | IANA zone for caps, schedules and run windows, e.g. `Asia/Kolkata` |
-| `dry_run` | `false` | Do everything except submit and send (H4) |
+| `dry_run` | `false` | Do everything except submit and send (H4). The browser never sends a form step in a dry run, so it fills up to the first step it would send and stops there, ready |
 | `telemetry` | `false` | Off by default and opt-in only (PV1) |
 
 ## `searches` (A1, A2, BF22)

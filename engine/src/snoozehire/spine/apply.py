@@ -701,10 +701,10 @@ class AdapterApplyExecutor:
                 ):
                     return _unplanned(recorder.record)
                 ready = _dry_run_ready(recorder) if job.dry_run else None
-                if ready is not None and outcome.status is not ApplyStatus.READY:
-                    # H4/H6: the dry run stopped before sending a step; the adapter saw
-                    # a refused click. Filled up to there is what a dry run can do.
-                    return ready
+                if ready is not None:
+                    # H4/H6: the dry run stopped before sending a step (the adapter saw a
+                    # refused click): filled up to there is all a dry run does.
+                    return ready.model_copy(update={"evidence": list(outcome.evidence)})
                 return outcome
         except Parked as exc:
             if recorder is not None and recorder.submit_status is ApplyStatus.SUBMITTED_UNPLANNED:

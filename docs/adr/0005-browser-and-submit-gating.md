@@ -67,7 +67,7 @@ ADR-0003 needs every side effect to go through engine tools, and the browser to 
 
 ## Build notes (multi-agent build, integration on 29 November 2026)
 
-- **Step-advance submits are allowed (decision 4 relaxed).** `BrowserSettings.allow_step_advance_submit` is True by default. `act` may press a `type=submit` control clearly named as a step button (Next, Continue, Save and continue, Back/Edit, Verify code, Resend code) outside a review step, because classic multi-page forms post every step. These are still refused:
+- **Step-advance submits are allowed (decision 4 relaxed).** `BrowserSettings.allow_step_advance_submit` is True by default. `act` may press a `type=submit` control whose *whole* name is a plain forward step (Next, Continue, Save and continue) or the OTP step's own button (Verify, Verify code) outside a review step, because classic multi-page forms post every step. Since review round 2, Back, Edit, Change, Upload, Attach and Resend code no longer qualify: as `type=submit` controls they post the form too, so they are refused. These are still refused:
   - names with submit, apply, send, finish or complete;
   - every forward button on a review step.
 
@@ -77,7 +77,7 @@ ADR-0003 needs every side effect to go through engine tools, and the browser to 
   - Labels pointing at a submit control count as submit-like.
   - Strong names ("Submit", "Submit application") are refused anywhere.
   - Weak names (apply, send, done, confirm) count inside a form or dialog.
-  - OTP send and verify buttons are exempt.
+  - OTP send and verify buttons are exempt only as themselves: a name that also says submit or apply ("Verify email and submit application", "Confirm phone number and apply") is submit-like (review round 2).
 - **BF2 key consumption.** At integration the backstop switched to `PolicyService.record_performed`. It consumes the submit key and counts the budgets even when the kill switch, a pause, autonomy, dry run or a cap would refuse a new submit (R1). The earlier authorise-and-complete approach could be refused by autonomy or the run window under the SQL policy.
 - **Incomplete forms.** `submit_application` refuses a form that HTML5 validation would block before it authorises anything, with the new `GateRefusalCode.FORM_INCOMPLETE`. `GateRefusalCode.STUCK` was added for the BF6 repeat guard.
 - **Pre-submit evidence.** BF3 pre-submit evidence is captured automatically when it is missing (`auto_capture_pre_submit_evidence`).
@@ -101,9 +101,18 @@ ADR-0003 needs every side effect to go through engine tools, and the browser to 
   - clicks at exactly that point.
 - **Dry-run write guard (H4).** In a dry run the session aborts:
   - every non-GET request outside an act;
-  - every form post (non-GET navigation) unless the act clicks a step or navigation button (Next, Continue, Back, Verify code...).
+  - every form post (non-GET navigation) during an act;
+  - every write a click on a control makes (form post or XHR).
 
-  XHR during an act (autosave, upload) still goes out. **Residual:** a control named like a step button can still post in a dry run, because multi-page forms post their steps. The backstop records it. `BrowserSettings.dry_run_blocks_writes` switches the guard off.
+  Only a field action's own XHR (autosave while typing, an upload) still goes out. Review round 2 removed the step-button exception and the `dry_run_blocks_writes` switch: a "Next" that finishes the application (the testbed's hidden submit) could really submit during a dry run, and a run held for approval (H6) runs as a dry run. Now no step is ever sent: the run stops at the first step it would send and reports `ready` with that page (`GatedSession.dry_run_stop`). A real-portal dry run therefore checks the first step only.
+
+## Review notes (review round 2, browser fixes)
+
+- **Frameless requests fail closed (S3, H4).** A service worker's requests and a popup's first navigation have no frame. The gate used to let them through unchecked; now it treats them as its own: pinning (a frameless navigation counts as top-level), the `live` switch, the closed-gate submission block and the dry-run write block all apply. The runtime creates its contexts with `service_workers="block"`; in CDP mode, where the worker's context already exists, every gated page sets `Network.setBypassServiceWorker` (with `Network.enable`) on its own CDP session.
+- **Redirects off the pin (S3, BF2).** Routes never see the hops of a redirect, so a pinned URL that redirects elsewhere committed an unpinned page. Now the main frame is checked after every `goto`, act, popup adoption and state read (and on `framenavigated`): an unpinned page is left at once for `about:blank`, `goto` raises `DomainNotAllowed` (the session factory parks the job), and `act` is refused with `off_domain_navigation`. Only pinned http(s) documents can show a confirmation to the backstop, the submit wait or the evidence. **Deviation:** the finding proposed fetching top-level navigations with `route.fetch(max_redirects=0)`; that sends every navigation through Playwright's own HTTP client instead of Chromium's network stack (a different TLS and HTTP fingerprint, a bot-wall and S7 risk, and a POST could be sent but not seen), so the backstop is used instead. Residual: the unpinned page loads briefly before it is left; nothing on it is read, trusted or acted on.
+- **Answer provenance (QA1, S2).** In a tier-2 run, `act` refuses a typed value, a chosen option or a ticked box that cannot be traced to the member's contact details or an answer `lookup_answer` gave in this run (`browser.values.KnownValues`, new `GateRefusalCode.UNTRACED_ANSWER`). The run then parks as `needs_answer`. Plain consent boxes ("I agree to the privacy policy") may be ticked. Tier-1 adapters fill from the answer provider directly and are not traced.
+- **OTP targets (B4, SEC1).** `fill_otp` types a code only into a single short input (`autocomplete=one-time-code`, or a code label on a numeric or at most 10-character input), never a textarea or rich-text box, and only on a page that asks for a code or link. Password-reset and sign-in alert mails never supply a code. Residual: plain sign-in code mails stay usable, because portal sign-in (B5) needs them.
+- **BF2 backstop durability (R1, A8).** The company cap is charged with the raw company name (the policy normalises it and falls back to the lower-cased name), so non-Latin names no longer make the backstop or the gated submit fail. The lifecycle event of an unplanned submit is recorded even when the key cannot be consumed, and the executors also read the session's own submit status.
 - **Pinning is narrower (decision 4).** `pin_all_known_ats_hosts` is now False by default, so only the job's own portal hosts are pinned. Multi-tenant ATS hosts are also pinned to the apply URL's tenant (`hosts.tenant_of`: `jobs.lever.co/<company>`, `<company>.myworkdayjobs.com`...). On another tenant, typing, uploads, credentials, OTP entry and `submit_application` are refused. `submit_application` also checks the target's frame and the form's action (or the button's `formaction`).
 - **Secrets in outputs.** Every model-facing string is scrubbed of typed secrets, including URL-encoded forms:
   - `observe` nodes, title and URL;

@@ -11,7 +11,7 @@ MCP tool server returns it. Nothing calls a real model or leaves loopback.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,7 +25,7 @@ from snoozehire.config import StaticConfigProvider
 from snoozehire.contracts.connectors import MailConnector
 from snoozehire.contracts.driver import FakeDriver, StepKind, StepResult, StepSpec, Usage
 from snoozehire.contracts.errors import SnoozeHireError
-from snoozehire.contracts.jobs import LifecycleState, ParkReason
+from snoozehire.contracts.jobs import LifecycleState, ParkReason, ScreeningDecision
 from snoozehire.contracts.policy import IdempotencyKey
 from snoozehire.contracts.resume import Profile
 from snoozehire.contracts.tools import ToolContext, ToolName
@@ -50,11 +50,138 @@ _PERSONAL = {
 """The synthetic persona's answers for the testbed's first step."""
 
 
+class ModelTools:
+    """What a scripted "model" can do in one apply run: engine tool calls with its own
+    job token (TM9), tool errors coming back as data, as the MCP tool server returns
+    them. It only ever sees ``observe`` refs and tool outputs."""
+
+    def __init__(self, run: ScriptedApplyRun, engine: Engine, ctx: ToolContext) -> None:
+        self._run = run
+        self._engine = engine
+        self._ctx = ctx
+        self.refs: dict[str, str] = {}
+        self.options: dict[str, list[str]] = {}
+
+    async def call(self, name: ToolName, args: dict[str, JsonValue] | None = None) -> JsonValue:
+        try:
+            reply: JsonValue = await self._engine.registry.call(self._ctx, name, args or {})
+        except SnoozeHireError as exc:  # what the tool server hands the model
+            reply = {"error": exc.code, "detail": exc.message}
+        self._run.replies.append((name, reply))
+        return reply
+
+    async def observe(self) -> dict[str, str]:
+        """``role:label`` -> ref for every node of the page (labels without " *")."""
+        page = await self.call(ToolName.OBSERVE)
+        assert isinstance(page, dict), page
+        nodes = page.get("nodes")
+        assert isinstance(nodes, list), page
+        self.refs, self.options = {}, {}
+        for node in nodes:
+            assert isinstance(node, dict)
+            name, ref, role = node.get("name"), node.get("ref"), node.get("role")
+            if isinstance(name, str) and isinstance(ref, str):
+                key = f"{role}:{name.strip().rstrip(' *')}"
+                self.refs.setdefault(key, ref)
+                options = node.get("options")
+                if isinstance(options, list):
+                    self.options[key] = [o for o in options if isinstance(o, str)]
+        return self.refs
+
+    def ref(self, label: str, role: str | None = None) -> str:
+        """The ref of the node named ``label`` (and of ``role``; headings never count)."""
+        for key, ref in self.refs.items():
+            node_role, name = key.split(":", 1)
+            if name == label and node_role != "heading" and role in {None, node_role}:
+                return ref
+        msg = f"no node {role}:{label} in {sorted(self.refs)}"
+        raise AssertionError(msg)
+
+    async def act(
+        self, label: str, action: str, value: str | None = None, *, role: str | None = None
+    ) -> JsonValue:
+        args: dict[str, JsonValue] = {"target": self.ref(label, role), "action": action}
+        if value is not None:
+            args["value"] = value
+        if action == "upload":
+            args["artifact"] = "resume"
+        return await self.call(ToolName.ACT, args)
+
+    async def lookup(self, question: str, options: list[str] | None = None) -> str | None:
+        """``lookup_answer`` for ``question``: the answer as form text, or None."""
+        args: dict[str, JsonValue] = {"question": {"text": question}}
+        if options:
+            args["question"] = {"text": question, "options": list(options)}
+        reply = await self.call(ToolName.LOOKUP_ANSWER, args)
+        assert isinstance(reply, dict), reply
+        answer = reply.get("answer")
+        if not isinstance(answer, dict):
+            return None
+        value = answer.get("value")
+        if isinstance(value, bool):
+            return "Yes" if value else "No"
+        if isinstance(value, int | float):
+            return str(int(value)) if float(value).is_integer() else str(value)
+        if isinstance(value, list):
+            return ", ".join(str(v) for v in value)
+        return str(value) if value is not None else None
+
+    async def fill_personal(self) -> None:
+        await self.observe()
+        for label, value in _PERSONAL.items():
+            reply = await self.act(label, "type", value)
+            _ok(reply)
+        await self.act("Next", "click", role="button")
+
+    async def upload_resume(self) -> None:
+        await self.observe()
+        reply = await self.act("Resume (PDF or DOCX)", "upload", role="file")
+        _ok(reply)
+        await self.act("Next", "click", role="button")
+
+    async def answer_questions(self) -> None:
+        """Answer the required questions with ``lookup_answer`` only (BF11)."""
+        refs = await self.observe()
+        for key in list(refs):
+            role, label = key.split(":", 1)
+            if role == "combobox" and label.startswith(("Are you legally", "Notice period")):
+                options = [o for o in self.options.get(key, []) if o != "Select an option"]
+                text = await self.lookup(label, options)
+                assert text is not None, label
+                choice = next(o for o in options if o.lower().startswith(text.lower()))
+                reply = await self.act(label, "select", choice)
+                _ok(reply)
+            elif role == "spinbutton":
+                text = await self.lookup(label)
+                assert text is not None, label
+                reply = await self.act(label, "type", text)
+                _ok(reply)
+        text = await self.lookup("Will you now or in the future require visa sponsorship?")
+        assert text is not None
+        reply = await self.act(text, "check", role="radio")
+        _ok(reply)
+
+
+type Play = Callable[[ModelTools], Awaitable[None]]
+
+
+def _ok(reply: JsonValue) -> None:
+    assert isinstance(reply, dict), reply
+    assert reply.get("ok"), reply
+
+
+async def _captcha_play(model: ModelTools) -> None:
+    """Fill the first step and press Next; the page then shows the CAPTCHA, and a model
+    that looks again gets a tool error."""
+    await model.call(ToolName.GET_JOB)
+    await model.fill_personal()
+    await model.call(ToolName.OBSERVE)
+
+
 @dataclass
 class ScriptedApplyRun:
-    """A :class:`BrainDriver`: prepare steps come from ``fake``; an apply step plays a
-    model that fills the first step with refs from ``observe`` and presses Next, all
-    through the engine's tools with its own job token (TM9)."""
+    """A :class:`BrainDriver`: prepare steps come from ``fake``; an apply step plays
+    ``play`` (a scripted model) through the engine's tools with its own job token."""
 
     fake: FakeDriver
     engine: Engine | None = None
@@ -62,6 +189,7 @@ class ScriptedApplyRun:
         default_factory=list[tuple[ToolName, JsonValue]]
     )
     apply_specs: list[StepSpec] = field(default_factory=list[StepSpec])
+    play: Play = _captcha_play
 
     @property
     def name(self) -> str:
@@ -76,43 +204,10 @@ class ScriptedApplyRun:
         grant = engine.access.grant(spec)
         try:
             ctx = ToolContext(claims=engine.tokens.verify(grant.token.get_secret_value()))
-            await self._play(engine, ctx)
+            await self.play(ModelTools(self, engine, ctx))
         finally:
             engine.access.release(grant)
         return StepResult.ok(None, text="done", usage=Usage(turns=len(self.replies) + 1))
-
-    async def _call(
-        self, engine: Engine, ctx: ToolContext, name: ToolName, args: dict[str, JsonValue]
-    ) -> JsonValue:
-        try:
-            reply: JsonValue = await engine.registry.call(ctx, name, args)
-        except SnoozeHireError as exc:  # what the tool server hands the model
-            reply = {"error": exc.code, "detail": exc.message}
-        self.replies.append((name, reply))
-        return reply
-
-    async def _play(self, engine: Engine, ctx: ToolContext) -> None:
-        await self._call(engine, ctx, ToolName.GET_JOB, {})
-        page = await self._call(engine, ctx, ToolName.OBSERVE, {})
-        assert isinstance(page, dict)
-        nodes = page.get("nodes")
-        assert isinstance(nodes, list)
-        refs: dict[str, str] = {}
-        for node in nodes:
-            assert isinstance(node, dict)
-            name, ref, role = node.get("name"), node.get("ref"), node.get("role")
-            if isinstance(name, str) and isinstance(ref, str):
-                refs.setdefault(f"{role}:{name.rstrip(' *')}", ref)
-        for label, value in _PERSONAL.items():
-            ref = next(r for key, r in refs.items() if key.endswith(f":{label}"))
-            await self._call(
-                engine, ctx, ToolName.ACT, {"target": ref, "action": "type", "value": value}
-            )
-        await self._call(
-            engine, ctx, ToolName.ACT, {"target": refs["button:Next"], "action": "click"}
-        )
-        # The page now shows the CAPTCHA; a model that looks again gets a tool error.
-        await self._call(engine, ctx, ToolName.OBSERVE, {})
 
 
 @pytest.fixture
@@ -196,3 +291,135 @@ async def test_tier2_captcha_inside_observe_keeps_the_engine_park_reason(
     assert world.accepted() == 0
     key = IdempotencyKey.for_submit(MEMBER, opp.id)
     assert await world.engine.policy.key_status(MEMBER, key) is None
+
+
+# --------------------------------------------------------------------------- QA1: provenance
+
+
+async def _invent_answers(model: ModelTools) -> None:
+    """A model that guesses: it types answers no saved answer gives, without
+    ``lookup_answer``, then stops (as a run would after the refusal)."""
+    await model.call(ToolName.GET_JOB)
+    await model.fill_personal()
+    await model.upload_resume()
+    await model.observe()
+    await model.act("Total years of professional experience", "type", "7")
+    await model.act(
+        "Why do you want to join Acme? (optional)", "type", "I have loved Acme since childhood."
+    )
+
+
+async def test_tier2_invented_answers_are_refused_and_the_job_parks_needs_answer(
+    tier2_world: tuple[World, ScriptedApplyRun],
+) -> None:
+    world, driver = tier2_world
+    driver.play = _invent_answers
+    opp = await world.eligible(Scenario.STANDARD)
+    world.script_prepare()
+
+    result = await world.run(opp.id)
+
+    refused = [
+        reply
+        for name, reply in driver.replies
+        if name is ToolName.ACT and isinstance(reply, dict) and reply.get("refused")
+    ]
+    assert [r.get("refused") for r in refused] == ["untraced_answer", "untraced_answer"]
+    # The contact details typed on the first step were traced (ON3): no refusal there.
+    assert result.status is JobRunStatus.PARKED, result.model_dump_json()
+    assert result.park_reason is ParkReason.NEEDS_ANSWER
+    stored = await world.engine.store.get(MEMBER, opp.id)
+    assert stored is not None
+    assert stored.parked is not None
+    assert stored.parked.reason is ParkReason.NEEDS_ANSWER
+    assert "Total years of professional experience" in stored.parked.detail
+    assert world.accepted() == 0
+    assert (
+        await world.engine.policy.key_status(MEMBER, IdempotencyKey.for_submit(MEMBER, opp.id))
+        is None
+    )
+
+
+# --------------------------------------------------------------------------- BF4: fill_otp
+
+
+async def _apply_with_otp(model: ModelTools) -> None:
+    """The whole testbed flow through the engine tools: answers from ``lookup_answer``,
+    the emailed code typed by the engine (``fill_otp``), Submit through the gate."""
+    await model.call(ToolName.GET_JOB)
+    await model.fill_personal()
+    await model.upload_resume()
+    await model.answer_questions()
+    await model.act("Next", "click", role="button")
+    await model.observe()
+    otp = await model.call(ToolName.FILL_OTP, {"target": model.ref("Verification code")})
+    assert isinstance(otp, dict), otp
+    assert otp.get("status") == "filled", otp
+    await model.act("Verify code", "click", role="button")
+    await model.observe()
+    await model.call(
+        ToolName.SUBMIT_APPLICATION, {"target": model.ref("Submit application", "button")}
+    )
+
+
+async def test_tier2_fill_otp_types_the_emailed_code_and_the_application_goes_out(
+    tier2_world: tuple[World, ScriptedApplyRun],
+) -> None:
+    world, driver = tier2_world
+    driver.play = _apply_with_otp
+    opp = await world.eligible(Scenario.STANDARD)
+    world.script_prepare()
+
+    result = await world.run(opp.id)
+
+    assert result.status is JobRunStatus.SUBMITTED, (result.model_dump_json(), driver.replies)
+    assert world.accepted() == 1
+    code = world.testbed.state.latest_code("asha.test@example.com")
+    assert code is not None
+    # The code went from the fake mailbox into the form inside the engine: never to the
+    # model (B4, SEC1).
+    assert all(code not in str(reply) for _, reply in driver.replies)
+    stored = await world.engine.store.get(MEMBER, opp.id)
+    assert stored is not None
+    assert stored.state is LifecycleState.SUBMITTED
+
+
+# --------------------------------------------------------------------------- R1/A8: backstop
+
+
+async def _press_the_hidden_submit(model: ModelTools) -> None:
+    await model.call(ToolName.GET_JOB)
+    await model.fill_personal()
+    await model.upload_resume()
+    await model.answer_questions()
+    await model.act(
+        "Next", "click", role="button"
+    )  # on this posting, "Next" finishes the application
+
+
+async def test_tier2_hidden_submit_for_a_non_latin_company_consumes_the_key(
+    tier2_world: tuple[World, ScriptedApplyRun],
+) -> None:
+    world, driver = tier2_world
+    driver.play = _press_the_hidden_submit
+    posting = world.posting(Scenario.HIDDEN_SUBMIT).model_copy(update={"company": "株式会社テスト"})
+    created = await world.engine.store.upsert_posting(MEMBER, posting)
+    decision = ScreeningDecision(eligible=True, outcome=LifecycleState.SCREENED_ELIGIBLE)
+    opp = await world.engine.store.record_screening(MEMBER, created.opportunity.id, decision)
+    world.script_prepare()
+
+    result = await world.run(opp.id)
+
+    assert result.status is JobRunStatus.SUBMITTED_UNPLANNED, (
+        result.model_dump_json(),
+        driver.replies[-3:],
+    )
+    key = IdempotencyKey.for_submit(MEMBER, opp.id)
+    assert await world.engine.policy.key_status(MEMBER, key) == "done"
+    stored = await world.engine.store.get(MEMBER, opp.id)
+    assert stored is not None
+    assert stored.state is LifecycleState.SUBMITTED_UNPLANNED
+    assert world.accepted() == 1
+    again = await world.run(opp.id)
+    assert again.status is JobRunStatus.SKIPPED
+    assert world.attempts() == 1
