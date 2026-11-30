@@ -520,6 +520,18 @@ class OutreachRepository(_Scoped):
 # --------------------------------------------------------------------------- vault pointers (BF4)
 
 
+def _to_portal_account(row: PortalAccountRow) -> PortalAccount:
+    return PortalAccount(
+        member_id=row.member_id,
+        host=row.host,
+        username=row.username,
+        email=row.email,
+        password_ref=SecretRef(member_id=row.member_id, name=row.password_secret),
+        created_by_engine=row.created_by_engine,
+        created_at=row.created_at,
+    )
+
+
 class PortalAccountRepository(_Scoped):
     """host -> account; the password itself lives in the vault (BF4, B3, B5)."""
 
@@ -553,17 +565,18 @@ class PortalAccountRepository(_Scoped):
         )
         async with self._db.session() as session:
             row = (await session.execute(stmt)).scalar_one_or_none()
-        if row is None:
-            return None
-        return PortalAccount(
-            member_id=row.member_id,
-            host=row.host,
-            username=row.username,
-            email=row.email,
-            password_ref=SecretRef(member_id=row.member_id, name=row.password_secret),
-            created_by_engine=row.created_by_engine,
-            created_at=row.created_at,
+        return _to_portal_account(row) if row is not None else None
+
+    async def list(self) -> list[PortalAccount]:
+        """Every account of the member, by host."""
+        stmt = (
+            select(PortalAccountRow)
+            .where(PortalAccountRow.member_id == self.member_id)
+            .order_by(PortalAccountRow.host)
         )
+        async with self._db.session() as session:
+            rows = (await session.execute(stmt)).scalars().all()
+        return [_to_portal_account(row) for row in rows]
 
     async def delete(self, host: str) -> None:
         """Forget the account on ``host`` (delete the vault secret separately)."""

@@ -12,6 +12,7 @@ __all__ = [
     "MAIL_APP_PASSWORD",
     "WHATSAPP_TOKEN",
     "claude_token",
+    "clean_host",
     "portal_password",
     "secret_ref",
 ]
@@ -40,11 +41,17 @@ def claude_token(member_id: str) -> SecretRef:
     return secret_ref(member_id, CLAUDE_TOKEN)
 
 
-def portal_password(member_id: str, host: str) -> SecretRef:
-    """The password of the member's account on ``host`` (BF4, B3, B5)."""
+def clean_host(host: str) -> str:
+    """``host`` lower-cased, without a trailing dot or a port; raises ValueError when it
+    is not a host name (BF4: portal accounts are kept per host)."""
     clean = host.strip().lower().rstrip(".")
     clean = clean.split(":", 1)[0]
     if not _HOST.fullmatch(clean):
         msg = f"not a valid host name: {host!r}"
         raise ValueError(msg)
-    return secret_ref(member_id, f"portal/{clean}/password")
+    return clean
+
+
+def portal_password(member_id: str, host: str) -> SecretRef:
+    """The password of the member's account on ``host`` (BF4, B3, B5)."""
+    return secret_ref(member_id, f"portal/{clean_host(host)}/password")

@@ -19,6 +19,7 @@ never lets one member's work reach another member's worker:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 
 from snoozehire.browser.settings import BrowserMode, BrowserSettings
@@ -135,11 +136,12 @@ class WorkerDriver:
         return await driver.check(member_id)
 
     async def cancel(self, member_id: str | None = None) -> int:
-        """Kill a member's running steps in their worker (every member's when None, H7)."""
+        """Kill a member's running steps in their worker (every member's when None, H7).
+
+        Each worker's supervisor is asked to kill its runs even when this engine holds
+        no task for the member (a run orphaned by an engine restart). The workers are
+        asked at once, so one unreachable worker never delays the others."""
         members = list(self._drivers) if member_id is None else [member_id]
-        killed = 0
-        for member in members:
-            driver = self._drivers.get(member)
-            if driver is not None:
-                killed += await driver.cancel(member)
-        return killed
+        drivers = [(m, d) for m in members if (d := self._drivers.get(m)) is not None]
+        counts = await asyncio.gather(*(driver.cancel(member) for member, driver in drivers))
+        return sum(counts)

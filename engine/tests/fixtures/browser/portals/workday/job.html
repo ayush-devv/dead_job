@@ -15,7 +15,8 @@
   <h2>Sign In</h2>
   <label for="wd-email">Email Address</label><input id="wd-email" data-automation-id="email" type="email">
   <label for="wd-password">Password</label><input id="wd-password" data-automation-id="password" type="password">
-  <button type="button" data-automation-id="signInSubmitButton" onclick="show('myinfo')">Sign In</button>
+  <p id="signin-error" role="alert" hidden>Enter your email address and password.</p>
+  <button type="button" data-automation-id="signInSubmitButton" onclick="signInClick()">Sign In</button>
 </div>
 <div id="myinfo" class="step" hidden>
   <h2>My Information</h2>
@@ -53,6 +54,32 @@
 </div>
 <script>
   const signIn = location.search.includes('signin');
+  // ?signin=1&create=1: the tenant has no account for this email yet ("Create Account").
+  if (location.search.includes('create')) {
+    const step = document.getElementById('signin');
+    step.querySelector('h2').textContent = 'Create Account';
+    const label = document.createElement('label');
+    label.htmlFor = 'wd-verify';
+    label.textContent = 'Verify New Password';
+    const verify = document.createElement('input');
+    verify.id = 'wd-verify';
+    verify.type = 'password';
+    verify.dataset.automationId = 'verifyPassword';
+    const button = step.querySelector('button');
+    step.insertBefore(label, button);
+    step.insertBefore(verify, button);
+    button.textContent = 'Create Account';
+  }
+  function signInClick() {
+    const email = document.getElementById('wd-email').value;
+    const password = document.getElementById('wd-password').value;
+    const verify = document.getElementById('wd-verify');
+    if (!email || !password || (verify && verify.value !== password)) {
+      document.getElementById('signin-error').hidden = false;
+      return;
+    }
+    show('myinfo');
+  }
   const order = ['myinfo', 'questions', 'review'];
   function show(id) {
     for (const s of document.querySelectorAll('.step')) s.hidden = s.id !== id;

@@ -80,4 +80,46 @@
   </fieldset>
   <button type="submit">Save resume settings</button>
 </form>
+{% if accounts is not none %}
+<section class="card" id="portal-accounts">
+  <h2>Portal accounts</h2>
+  <p>Accounts you already have on job portals, such as a company's Workday site. The engine signs in with them only while "portal sign in" is switched on above, and types the password itself: it goes straight into the vault and is never shown again. With "account creation" on, the engine may also create an account on a portal that needs one; it is listed here too.</p>
+  {% if account_errors %}
+  <div class="flash error" role="alert"><p>The account was not saved:</p>
+    <ul>{% for e in account_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+  {% endif %}
+  {% if accounts %}
+  <table>
+    <thead><tr><th>Portal</th><th>Login</th><th>Added by</th><th></th></tr></thead>
+    <tbody>
+    {% for account in accounts %}
+      <tr>
+        <td>{{ account.host }}</td>
+        <td>{{ account.username or account.email or "" }}</td>
+        <td>{{ "the engine" if account.created_by_engine else "you" }}</td>
+        <td><form method="post" action="/settings/accounts/remove">
+          {% include "_csrf.html" %}
+          <input type="hidden" name="host" value="{{ account.host }}">
+          <button type="submit">Remove</button>
+        </form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No portal accounts yet.</p>
+  {% endif %}
+  <form method="post" action="/settings/accounts">
+    {% include "_csrf.html" %}
+    <fieldset>
+      <legend>Add an account</legend>
+      <label>Portal host or sign-in link <input type="text" name="account.host" required placeholder="acme.wd5.myworkdayjobs.com"></label>
+      <label>E-mail <input type="email" name="account.email" autocomplete="off"></label>
+      <label>User name (if not the e-mail) <input type="text" name="account.username" autocomplete="off"></label>
+      <label>Password <input type="password" name="account.password" required autocomplete="new-password"></label>
+    </fieldset>
+    <button type="submit">Save account</button>
+  </form>
+</section>
+{% endif %}
 {% endblock %}

@@ -9,7 +9,8 @@ into the spine (BUILD_BRIEF section 5, ADR-0001, ADR-0003, ADR-0005, ADR-0009).
   the fabrication check, the deterministic ATS scorer, the evaluator, rendering and the
   parse check (the ATS loop parts);
 * browser: gated sessions per job in one browser per member, and the tier-1 adapters,
-  with the tier-2 model run as the fallback;
+  with the tier-2 model run as the fallback; portal sign-in reads the member's account
+  table and vault (BF4, B5), and creates an account only when switched on (B3);
 * mail: each member's IMAP/SMTP connector for OTP codes and links;
 * spine: the job workflow, the MCP tool registry (every :class:`ToolName` has a
   handler), job tokens and the tool access the Claude Code driver uses;
@@ -45,7 +46,7 @@ from snoozehire.collector.sql_store import SqlPostStore
 from snoozehire.config.paths import DATABASE_FILE, member_dir, sent_log_path
 from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.adapters import ApplyAdapter
-from snoozehire.contracts.config import ConfigProvider, RunMode
+from snoozehire.contracts.config import ConfigProvider, MailConfig, RunMode
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.driver import BrainDriver, ProcessRunner
 from snoozehire.contracts.jobs import PortalKind
@@ -89,7 +90,9 @@ from snoozehire.tailoring import (
     LlmTailorer,
     MachineFabricationChecker,
 )
+from snoozehire.vault.accounts import PortalAccountBook
 
+from .accounts import EngineAccounts
 from .answers import AnswerProviders
 from .linkedin import linkedin_hosts
 from .modules import EngineModules, LinkedInPagesFactory
@@ -178,6 +181,12 @@ class EngineSettings(BaseModel):
         """``<data_dir>/members``: every member's files live in ``<members_root>/<id>``."""
         return self.data_dir / "members"
 
+    @property
+    def evidence_root(self) -> Path:
+        """``<data_dir>/evidence``: screenshots, saved pages and step traces per member
+        and opportunity (BF3); the daily maintenance expires the traces (PV6)."""
+        return self.data_dir / "evidence"
+
     def resolved_skills_root(self) -> Path | None:
         """``skills_root``, else the bundled or checked-out skills folder (None: none)."""
         return self.skills_root or find_skills_root()
@@ -220,6 +229,9 @@ class Engine:
     tool_server: EngineToolServer
     mail: MailFactory
     """Each member's mail connector (None when mail is not set up)."""
+    accounts: EngineAccounts | None
+    """Portal accounts for sign-in and opt-in creation (BF4, B3, B5); None without a
+    vault."""
     send_email: MemberSendEmail
     """The ``send_email`` tool handler, on the same senders as :attr:`outreach`."""
     outreach: EngineOutreach
@@ -285,24 +297,33 @@ def _default_mail(
     members_root: Path,
     data_dir: Path,
 ) -> MailFactory:
-    """Per-member IMAP/SMTP connectors built from each member's ``mail`` config (M1)."""
-    cache: dict[MemberId, MailConnector | None] = {}
+    """Per-member IMAP/SMTP connectors built from each member's ``mail`` config (M1).
+
+    The config is re-read on every call (``FileConfigProvider`` reloads a changed file),
+    so a member who finishes the Gmail step, or changes the address or the IMAP/SMTP
+    settings, gets a matching connector on the next call, without an engine restart
+    ("changes apply on the next run"). While the ``mail`` section is unchanged the same
+    connector object is returned, so the outreach sender built on it keeps its send lock
+    (O4). "Not set up" is never cached."""
+    cache: dict[MemberId, tuple[MailConfig, MailConnector]] = {}
 
     def factory(member_id: MemberId) -> MailConnector | None:
-        if member_id in cache:
-            return cache[member_id]
         config = configs.get(member_id).mail
-        connector: MailConnector | None = None
-        if secrets is not None and config.enabled and config.address is not None:
-            connector = ImapSmtpConnector(
-                member_id,
-                MailServerSettings.from_config(config),
-                secrets,
-                PolicyOtpGate(policy),
-                sent_log=JsonlSentLog(sent_log_path(data_dir, member_id)),
-                member_dir=members_root / member_id,
-            )
-        cache[member_id] = connector
+        cached = cache.get(member_id)
+        if cached is not None and cached[0] == config:
+            return cached[1]
+        if secrets is None or not config.enabled or config.address is None:
+            cache.pop(member_id, None)
+            return None
+        connector = ImapSmtpConnector(
+            member_id,
+            MailServerSettings.from_config(config),
+            secrets,
+            PolicyOtpGate(policy),
+            sent_log=JsonlSentLog(sent_log_path(data_dir, member_id)),
+            member_dir=members_root / member_id,
+        )
+        cache[member_id] = (config.model_copy(deep=True), connector)
         return connector
 
     return factory
@@ -365,15 +386,29 @@ def build_engine(
     mail_for = mail or _default_mail(configs, secrets, policy, members_root, data_dir)
     # Team server (TM9): each member's browser and claude runs live in their own worker.
     workers = load_workers(settings.workers_file) if settings.workers_file else None
+    # BF4/B5: the per-portal account table (password in the vault) the CLI and console
+    # fill, read when a session types a credential; B3 creation when switched on.
+    accounts = (
+        EngineAccounts(
+            PortalAccountBook(db, secrets),
+            secrets=secrets,
+            policy=policy,
+            configs=configs,
+            profiles=profiles,
+        )
+        if secrets is not None
+        else None
+    )
 
     sessions = BrowserSessionFactory(
         SessionServices(
             policy=policy,
             store=store,
-            evidence_root=data_dir / "evidence",
+            evidence_root=settings.evidence_root,
             settings=settings.browser,
             mail=mail_for,
             secrets=secrets,
+            accounts=accounts,
             clock=clock,
             browser_for=WorkerBrowsers(settings.browser, workers) if workers is not None else None,
         ),
@@ -411,48 +446,6 @@ def build_engine(
             driver = WorkerDriver(claude, secrets, workers, tool_access=access)
         else:
             driver = ClaudeCodeDriver(claude, secrets, tool_access=access, runner=process_runner)
-
-    # Outreach (O1-O7): durable contacts, sent log and suppressions, so opt-outs and
-    # bounces survive a restart and the policy layer checks the same rows (O6, S6, R1).
-    outreach = EngineOutreach(
-        db=db,
-        policy=policy,
-        opportunities=store,
-        configs=configs,
-        mail=mail_for,
-        fact_banks=fact_banks,
-        profiles=profiles,
-        outreach=SqlOutreachStore(db),
-        driver=driver,
-        data_dir=data_dir,
-        audit=audit,
-        notifier=notifier,
-        clock=clock,
-        sleeper=sleeper,
-    )
-    send_email = MemberSendEmail(outreach, fact_banks=fact_banks, profiles=profiles)
-    registry.register(ToolName.SEND_EMAIL, send_email)
-    modules = EngineModules(
-        db=db,
-        policy=policy,
-        store=store,
-        configs=configs,
-        mail=mail_for,
-        fact_banks=fact_banks,
-        profiles=profiles,
-        driver=driver,
-        outreach=outreach,
-        sessions=sessions,
-        posts=SqlPostStore(db),
-        inbox=SqlInboxStore(db),
-        linkedin_base_url=settings.linkedin_base_url,
-        linkedin_hosts=linkedin_hosts(settings.linkedin_base_url, settings.browser.linkedin_hosts),
-        notifier=notifier,
-        clock=clock,
-        sleeper=sleeper,
-        linkedin_pages=linkedin_pages,
-        jobspy_scraper=jobspy_scraper,
-    )
 
     agent = AgentApplyExecutor(
         access,
@@ -500,6 +493,52 @@ def build_engine(
             live=settings.browser.live, linkedin_hosts=settings.browser.linkedin_hosts
         ),
     )
+    workflow = JobWorkflow(services)
+
+    # Outreach (O1-O7): durable contacts, sent log and suppressions, so opt-outs and
+    # bounces survive a restart and the policy layer checks the same rows (O6, S6, R1).
+    outreach = EngineOutreach(
+        db=db,
+        policy=policy,
+        opportunities=store,
+        configs=configs,
+        mail=mail_for,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        outreach=SqlOutreachStore(db),
+        driver=driver,
+        data_dir=data_dir,
+        audit=audit,
+        notifier=notifier,
+        clock=clock,
+        sleeper=sleeper,
+        # O3: an "email me" message attaches the ATS loop's tailored resume.
+        workflow=workflow,
+    )
+    send_email = MemberSendEmail(outreach, fact_banks=fact_banks, profiles=profiles)
+    registry.register(ToolName.SEND_EMAIL, send_email)
+    modules = EngineModules(
+        db=db,
+        policy=policy,
+        store=store,
+        configs=configs,
+        mail=mail_for,
+        fact_banks=fact_banks,
+        profiles=profiles,
+        driver=driver,
+        outreach=outreach,
+        sessions=sessions,
+        posts=SqlPostStore(db),
+        inbox=SqlInboxStore(db),
+        linkedin_base_url=settings.linkedin_base_url,
+        linkedin_hosts=linkedin_hosts(settings.linkedin_base_url, settings.browser.linkedin_hosts),
+        notifier=notifier,
+        clock=clock,
+        sleeper=sleeper,
+        linkedin_pages=linkedin_pages,
+        jobspy_scraper=jobspy_scraper,
+    )
+
     engine = Engine(
         settings=settings,
         db=db,
@@ -521,9 +560,10 @@ def build_engine(
         executor=executor,
         driver=driver,
         services=services,
-        workflow=JobWorkflow(services),
+        workflow=workflow,
         tool_server=tool_server,
         mail=mail_for,
+        accounts=accounts,
         send_email=send_email,
         outreach=outreach,
         modules=modules,

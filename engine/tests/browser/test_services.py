@@ -43,6 +43,7 @@ from snoozehire.contracts.adapters import (
     ApplyStatus,
     FillReport,
 )
+from snoozehire.contracts.connectors import PortalAccount
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
     Blocked,
@@ -50,7 +51,14 @@ from snoozehire.contracts.errors import (
     ToolAuthError,
 )
 from snoozehire.contracts.jobs import LifecycleState, ParkInfo, ParkReason, PortalKind
-from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason, PolicyRefusal
+from snoozehire.contracts.policy import (
+    BudgetKind,
+    IdempotencyKey,
+    ModuleName,
+    PauseReason,
+    PolicyRefusal,
+    SideEffectOutcome,
+)
 from snoozehire.contracts.tools import (
     ActAction,
     ActInput,
@@ -288,6 +296,40 @@ async def test_vault_account_creation_is_opt_in_and_keyed() -> None:
     assert again == account
     assert await service.create(MEMBER, "acme.wd5.myworkdayjobs.com") is None  # duplicate key
     assert isinstance(await secrets.get(account.password_ref), SecretStr)
+
+
+async def test_a_created_account_is_persisted_before_the_creation_counts() -> None:
+    """B3/BF4: ``persist`` runs before the key is marked done. When it fails, the key
+    is released and the generated password removed, so the account is not lost with
+    the key consumed; when it works, the stored account is the one returned."""
+    secrets = FakeSecrets()
+    policy = InMemoryPolicy()
+    policy.autonomy = policy.autonomy.model_copy(update={"account_creation": True})
+    host = "acme.wd5.myworkdayjobs.com"
+    key = IdempotencyKey.for_account(MEMBER, host).value
+
+    async def broken(account: PortalAccount) -> None:
+        del account
+        raise RuntimeError("database is down")
+
+    failing = VaultAccountService(secrets, policy, email="asha.test@example.com", persist=broken)
+    with pytest.raises(RuntimeError):
+        await failing.create(MEMBER, host)
+    assert key not in policy.keys  # released: a later attempt may create it
+    assert secrets.values == {}
+
+    saved: list[PortalAccount] = []
+
+    async def store(account: PortalAccount) -> None:
+        assert key in policy.keys  # reserved ...
+        assert policy.keys[key] is None  # ... but not done yet
+        saved.append(account)
+
+    service = VaultAccountService(secrets, policy, email="asha.test@example.com", persist=store)
+    account = await service.create(MEMBER, host)
+    assert account is not None
+    assert saved == [account]
+    assert policy.keys[key] is SideEffectOutcome.DONE
 
 
 # --------------------------------------------------------------------------- tools, runner

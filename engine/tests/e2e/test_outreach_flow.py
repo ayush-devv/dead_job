@@ -4,9 +4,12 @@ An "email me" opportunity goes through the runtime's own scheduled runs, exactly
 DBOS schedules call them:
 
 * the ``follow_ups`` tick finds the address in the post, verifies it with Reacher (a
-  fake on 127.0.0.1), checks genuineness, drafts from facts (a scripted FakeDriver)
-  and sends **exactly one** email over the fake Gmail's SMTP; a second tick sends
-  nothing;
+  fake on 127.0.0.1), checks genuineness, tailors the resume through the job
+  workflow's ATS loop (O3, C5-C10), drafts from facts (a scripted FakeDriver) and
+  sends **exactly one** email, with the tailored PDF attached, over the fake Gmail's
+  SMTP; a second tick sends nothing;
+* a draft that uses an inflating word (BF8) is refused by the machine fabrication
+  check (C3) and never sent;
 * five days later the same tick sends the **one** follow-up, on the same thread;
 * the ``mail_monitor`` tick reads the contact's opt-out reply from the fake IMAP inbox
   and suppresses the address for good;
@@ -19,6 +22,7 @@ Nothing reaches the internet or a real model.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,6 +44,7 @@ from snoozehire.contracts.jobs import (
     LifecycleState,
     Location,
     Opportunity,
+    ParkReason,
     ScreeningDecision,
     SourceKind,
     SourceRef,
@@ -53,7 +58,7 @@ from snoozehire.contracts.policy import (
     SideEffectKind,
     SideEffectRequest,
 )
-from snoozehire.contracts.resume import FactBank, Profile
+from snoozehire.contracts.resume import Profile
 from snoozehire.contracts.tools import SendStatus
 from snoozehire.mail.connector import ImapSmtpConnector
 from snoozehire.mail.gates import PolicyOtpGate
@@ -65,9 +70,10 @@ from snoozehire.outreach.sender import SendRequest
 from snoozehire.outreach.sql_store import SqlOutreachStore
 from snoozehire.spine.runtime import ScheduledModule
 from snoozehire.store.repositories import InboxRepository, SuppressionRepository
-from tests.e2e.conftest import MEMBER, asha_config
+from tests.e2e.conftest import MEMBER, asha_config, script_prepare
 from tests.mail.fakes import FakeGmail, fake_settings
 from tests.outreach.helpers import FakeClock, FakeReacher, serve_reacher
+from tests.resume.conftest import rich_bank
 
 pytestmark = pytest.mark.e2e
 
@@ -143,6 +149,22 @@ class Outreach:
         """Every email the fake SMTP server accepted for the poster."""
         return [m.parsed() for m in self.gmail.smtp.messages if POSTER in m.rcpt_to]
 
+    def script(self, draft: DraftOutput = DRAFT) -> None:
+        """Script one first email: JD extraction and one ATS-loop round for the tailored
+        resume (O3), then the draft."""
+        script_prepare(self.driver)
+        self.driver.queue(StepResult.ok(draft), kind=StepKind.DRAFT_OUTREACH)
+
+
+def _attachments(message: EmailMessage) -> list[tuple[str, str, bytes]]:
+    """``(file name, content type, payload)`` of every attachment."""
+    out: list[tuple[str, str, bytes]] = []
+    for part in message.iter_attachments():
+        payload = part.get_payload(decode=True)
+        assert isinstance(payload, bytes)
+        out.append((part.get_filename() or "", part.get_content_type(), payload))
+    return out
+
 
 async def _members() -> list[MemberId]:
     return [MEMBER]
@@ -194,14 +216,13 @@ async def outreach(
     gmail: FakeGmail,
     reacher_url: str,
     asha_profile: Profile,
-    asha_fact_bank: FactBank,
 ) -> AsyncIterator[Outreach]:
     clock = FakeClock(utc_now())
     driver = FakeDriver()
     data_dir = tmp_path / "data"
     engine = _engine(data_dir, gmail, clock, driver, reacher_url)
     await engine.prepare(migrate=True)
-    await engine.fact_banks.save(asha_fact_bank)
+    await engine.fact_banks.save(rich_bank(MEMBER))
     await engine.profiles.save(asha_profile)
     runtime = EngineRuntime(engine, members=_members)
     try:
@@ -227,16 +248,29 @@ async def test_email_me_post_to_one_send_one_follow_up_and_a_permanent_opt_out(
     outreach: Outreach,
 ) -> None:
     opp = await outreach.email_me("7300000000000000001")
-    outreach.driver.queue(StepResult.ok(DRAFT), kind=StepKind.DRAFT_OUTREACH)
+    outreach.script()
 
-    # The outreach tick: contact found in the post, verified, genuine, drafted, sent.
+    # The outreach tick: contact found in the post, verified, genuine, the resume
+    # tailored for this post (O3), drafted, sent with the resume attached.
     assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
     [first] = outreach.to_poster()
     assert first["Subject"] == DRAFT.subject
-    assert "2,000 requests per second" in first.get_content()
+    body = first.get_body(preferencelist=("plain",))
+    assert body is not None
+    assert "2,000 requests per second" in body.get_content()
+    assert "I've attached my resume." in body.get_content()
     stored = await outreach.engine.store.get(MEMBER, opp.id)
     assert stored is not None
     assert stored.state is LifecycleState.SUBMITTED  # the email application went out
+    # The attachment is the ATS loop's chosen, parse-checked resume for this post (C10).
+    provenance = await outreach.engine.provenance.get(MEMBER, opp.id)
+    assert provenance is not None
+    [(name, content_type, payload)] = _attachments(first)
+    assert content_type == "application/pdf"
+    assert name == Path(provenance.artifact.path).name
+    assert hashlib.sha256(payload).hexdigest() == provenance.artifact.sha256
+    assert stored.resume_sha256 == provenance.artifact.sha256
+    outreach.driver.assert_exhausted()
 
     # Exactly once: a second run sends nothing (sent log + idempotency key, R1).
     assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
@@ -310,7 +344,7 @@ async def test_an_interrupted_send_stays_uncertain_after_a_restart(outreach: Out
     """R1/O5: a send that may have gone out (``sending`` when the process died) is
     reported as uncertain by a fresh engine, never retried, never a follow-up."""
     opp = await outreach.email_me("7300000000000000003")
-    outreach.driver.queue(StepResult.ok(DRAFT), kind=StepKind.DRAFT_OUTREACH)
+    outreach.script()
     store = outreach.engine.outreach.store
     assert isinstance(store, SqlOutreachStore)
     # Run the pipeline up to the stored draft, then fake a crash mid-send.
@@ -354,7 +388,7 @@ async def test_the_follow_up_is_still_due_after_a_restart(outreach: Outreach) ->
     """O5: the first email is in the durable sent log, so a fresh engine sends its one
     follow-up when it is due (an in-memory store forgot it on every restart)."""
     await outreach.email_me("7300000000000000004")
-    outreach.driver.queue(StepResult.ok(DRAFT), kind=StepKind.DRAFT_OUTREACH)
+    outreach.script()
     assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
     [first] = outreach.to_poster()
 
@@ -370,3 +404,37 @@ async def test_the_follow_up_is_still_due_after_a_restart(outreach: Outreach) ->
     assert follow["In-Reply-To"] == first["Message-ID"]
     assert await outreach.tick(ScheduledModule.FOLLOW_UPS) == "ran"
     assert len(outreach.to_poster()) == 2
+
+
+async def test_a_draft_with_an_inflating_word_is_refused_and_never_sent(
+    outreach: Outreach,
+) -> None:
+    """C3/BF8/QA1: the outreach check alone passes this draft (its facts and numbers are
+    cited), but the resume module's machine fabrication check refuses "world class
+    expert", which none of the member's facts use. Nothing is sent; the job waits for
+    the member."""
+    opp = await outreach.email_me("7300000000000000005")
+    inflated = DraftOutput(
+        subject="Backend Engineer role at Acme Robotics",
+        paragraphs=[
+            DraftParagraph(
+                text="As a world class expert I built a FastAPI service handling 2,000 "
+                "requests per second.",
+                fact_ids=["bullet-1"],
+            )
+        ],
+    )
+    outreach.script(inflated)
+
+    report = await outreach.engine.outreach.tick(MEMBER)
+
+    [result] = report.first_emails
+    assert result.status is PipelineStatus.PARKED, result.detail
+    assert "truthfulness check" in result.detail
+    assert "banned_word" in result.detail
+    assert outreach.to_poster() == []
+    stored = await outreach.engine.store.get(MEMBER, opp.id)
+    assert stored is not None
+    assert stored.parked is not None
+    assert stored.parked.reason is ParkReason.OTHER
+    assert stored.state is not LifecycleState.SUBMITTED

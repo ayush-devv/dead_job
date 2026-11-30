@@ -217,6 +217,27 @@ always apply, whatever these say.
 | `portal_sign_in` | `false` | Sign in to existing portal accounts (B5) |
 | `outreach_send` | `true` | Send outreach emails |
 
+### Portal accounts (BF4, B3, B5)
+
+The engine keeps one account per portal host (for example a company's Workday site,
+`acme.wd5.myworkdayjobs.com`). The host and the login go in the account table, and the
+password goes in the vault. The engine types the password itself, and no model ever sees
+it. Add an account you already have on the console's **Settings** page under "Portal
+accounts", or from the command line:
+
+```
+snoozehire vault account add acme.wd5.myworkdayjobs.com --email you@example.com
+snoozehire vault account list
+snoozehire vault account remove acme.wd5.myworkdayjobs.com
+```
+
+`add` prompts for the password without echoing it, or reads it from stdin with
+`--stdin`. An account kept for a parent domain (`myworkdayjobs.com`) serves every host
+under it. The engine signs in only while `portal_sign_in` is on. With
+`account_creation` also on, a portal that needs an account gets one: it is created once
+per host, with your mail address and a generated password, within
+`account_creations_per_day`, and listed with the others.
+
 ## `mail` (M1, M3, ADR-0006)
 
 | Key | Default | Meaning |
@@ -262,7 +283,7 @@ always apply, whatever these say.
 | `keep_confirmation_screenshots` | `true` | |
 | `keep_error_screenshots` | `true` | |
 | `compress_pages` | `true` | Saved pages are gzipped |
-| `trace_retention_days` | `30` *[A]* | Step traces are deleted after this |
+| `trace_retention_days` | `30` *[A]* | Step traces older than this are deleted by the engine's daily maintenance pass |
 
 ## `privacy` (PV3)
 

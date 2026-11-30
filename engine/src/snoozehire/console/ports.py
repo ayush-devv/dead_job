@@ -12,6 +12,8 @@ console also needs a few things no contract defines yet; they are small protocol
 * :class:`HealthProbe`: connector and server health for the admin page (ON7, TM6).
 * :class:`SignInLauncher`: open the local headed browser for LinkedIn sign-in on a
   laptop (ON6, TM4). Browser.
+* :class:`PortalAccounts`: the member's per-portal accounts, password in the vault
+  (BF4, B5). Core (``snoozehire.vault.accounts.PortalAccountBook``).
 """
 
 from __future__ import annotations
@@ -19,11 +21,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.config import MemberInfo, SnoozeHireConfig
-from snoozehire.contracts.connectors import ConnectorHealth
+from snoozehire.contracts.connectors import ConnectorHealth, PortalAccount
 from snoozehire.contracts.policy import ModuleName
 from snoozehire.contracts.resume import ImportFormat
 
@@ -31,6 +33,7 @@ __all__ = [
     "ConfigStore",
     "HealthProbe",
     "MemberDirectory",
+    "PortalAccounts",
     "ResumeImportSummary",
     "ResumeImporter",
     "RunController",
@@ -152,4 +155,31 @@ class SignInLauncher(Protocol):
 
     async def open_sign_in(self, member_id: MemberId, site: str) -> str:
         """Open the sign-in view and return a member-readable instruction."""
+        ...
+
+
+@runtime_checkable
+class PortalAccounts(Protocol):
+    """The member's portal accounts (BF4, B5): host -> login, the password in the vault.
+    Nothing here ever returns a password."""
+
+    async def add(
+        self,
+        member_id: str,
+        host: str,
+        *,
+        password: SecretStr,
+        email: str | None = None,
+        username: str | None = None,
+    ) -> PortalAccount:
+        """Store an existing account (replaces the one on the same host). Raises
+        ValueError (or a validation error) for a bad host, e-mail or empty password."""
+        ...
+
+    async def list(self, member_id: str) -> list[PortalAccount]:
+        """The member's accounts, by host."""
+        ...
+
+    async def remove(self, member_id: str, host: str) -> bool:
+        """Forget the account on ``host`` and delete its password; False when none."""
         ...

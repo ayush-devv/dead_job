@@ -8,9 +8,11 @@ Runs after screening marked the opportunity ``screened_eligible`` (A4, LOC1-LOC7
 2. **Genuineness** (O2): the poster's current company (their LinkedIn profile when a
    lookup is configured, else the post headline) must match the post's company, and
    the address's domain must match that company. Otherwise the job is skipped.
-3. **Draft** (O3): a tool-less model step over fact-bank items only, rejected unless
-   it passes the truthfulness check (QA1). The draft is stored before sending so a
-   crash resumes without re-drafting (H3, H9).
+3. **Draft** (O3): the tailored resume to attach first (a configured
+   :class:`ResumeSource`: the ATS loop's chosen, parse-checked version for this
+   opportunity; no resume, no email), then a tool-less model step over fact-bank items
+   only, rejected unless it passes the truthfulness check (QA1). The draft is stored
+   before sending so a crash resumes without re-drafting (H3, H9).
 4. **Send** (O4): through :class:`~snoozehire.outreach.sender.OutreachSender`, the same
    gate the ``send_email`` tool uses. A sent first email moves the opportunity to
    ``submitted``; the follow-up is due after N days (O5).
@@ -31,6 +33,9 @@ from snoozehire.contracts.errors import (
     FabricationDetected,
     InvalidStepOutput,
     InvalidTransition,
+    KillSwitchEngaged,
+    ModulePaused,
+    Parked,
     SnoozeHireError,
 )
 from snoozehire.contracts.jobs import (
@@ -60,6 +65,7 @@ __all__ = [
     "PipelineResult",
     "PipelineStatus",
     "ProfileCompanyLookup",
+    "ResumeSource",
 ]
 
 
@@ -93,6 +99,17 @@ class MemberProfiles(Protocol):
 
     async def contact_info(self, member_id: str) -> ContactInfo | None:
         """Return the member's contact info, or None before setup."""
+        ...
+
+
+@runtime_checkable
+class ResumeSource(Protocol):
+    """The tailored resume an "email me" message attaches (O3, C10)."""
+
+    async def resume_for(self, member_id: str, opportunity_id: str) -> ResumeArtifact:
+        """The opportunity's chosen resume; tailors it first when needed. Raises
+        :class:`~snoozehire.contracts.errors.Parked` when none can be made, and another
+        :class:`~snoozehire.contracts.errors.SnoozeHireError` to try again later."""
         ...
 
 
@@ -155,6 +172,7 @@ class OutreachPipeline:
         fact_banks: FactBankProvider,
         profiles: MemberProfiles,
         profile_lookup: ProfileCompanyLookup | None = None,
+        resumes: ResumeSource | None = None,
     ) -> None:
         self._opportunities = opportunities
         self._store = store
@@ -164,11 +182,14 @@ class OutreachPipeline:
         self._fact_banks = fact_banks
         self._profiles = profiles
         self._lookup = profile_lookup
+        self._resumes = resumes
 
     async def run(
         self, member_id: str, opportunity_id: str, *, resume: ResumeArtifact | None = None
     ) -> PipelineResult:
-        """Run the pipeline for one opportunity. Never raises for expected outcomes."""
+        """Run the pipeline for one opportunity. Never raises for expected outcomes; the
+        kill switch and a pause raise (H7). ``resume`` is attached as given; without one,
+        the configured :class:`ResumeSource` supplies it."""
         opp = await self._opportunities.get(member_id, opportunity_id)
         if opp is None:
             return PipelineResult(PipelineStatus.NOT_READY, opportunity_id, "no such opportunity")
@@ -200,6 +221,11 @@ class OutreachPipeline:
                 opp, f"the address is suppressed ({suppression.reason})", contact
             )
 
+        if resume is None and self._resumes is not None:
+            prepared = await self._resume(self._resumes, member_id, opp, contact)
+            if isinstance(prepared, PipelineResult):
+                return prepared
+            resume, opp = prepared
         draft = await self._draft(member_id, opp, contact, resume)
         if isinstance(draft, PipelineResult):
             return draft
@@ -226,6 +252,35 @@ class OutreachPipeline:
         return PipelineResult(_status_for(out.status), opp.id, out.detail, contact, out)
 
     # ------------------------------------------------------------------ steps
+
+    async def _resume(
+        self, source: ResumeSource, member_id: str, opp: Opportunity, contact: Contact
+    ) -> tuple[ResumeArtifact, Opportunity] | PipelineResult:
+        """The tailored resume to attach (O3), and the opportunity as tailoring left it
+        (``prepared``). A resume that cannot be made parks the job; a failed model step
+        leaves it for the next run."""
+        try:
+            resume = await source.resume_for(member_id, opp.id)
+        except (KillSwitchEngaged, ModulePaused):
+            raise
+        except Parked as exc:
+            info = exc.info
+            return await self._park(
+                opp,
+                info.reason,
+                f"no tailored resume to attach: {info.detail or exc.message}",
+                info.action or "Tailor the resume or email the poster yourself",
+                contact,
+            )
+        except SnoozeHireError as exc:
+            return PipelineResult(
+                PipelineStatus.FAILED,
+                opp.id,
+                f"the tailored resume is not ready: {exc.message[:200]}",
+                contact,
+            )
+        refreshed = await self._opportunities.get(member_id, opp.id)
+        return resume, refreshed or opp
 
     async def _contact(self, member_id: str, opp: Opportunity) -> Contact | PipelineResult:
         extras = opp.posting.extras

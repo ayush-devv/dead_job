@@ -673,6 +673,8 @@ def build_console(
         health=EngineHealthProbe(engine),
         profiles=engine.profiles,
         fact_banks=engine.fact_banks,
+        # BF4/B5: the settings page edits the account table the sessions sign in from.
+        accounts=engine.accounts.book if engine.accounts is not None else None,
         notifications=log,
         dispatcher=dispatcher,
         policy_notifies=True,

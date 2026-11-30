@@ -8,8 +8,10 @@ mailbox, all on the durable :class:`~snoozehire.outreach.sql_store.SqlOutreachSt
   screened "email me" opportunity, oldest first and up to the daily email cap, runs
   through :class:`~snoozehire.outreach.pipeline.OutreachPipeline`: the address in the
   post or a pattern guess, verified by the member's Reacher (O1, BF24; catch-all is
-  unverified and parks), the genuineness check (O2), a fact-only draft (O3, QA1), then
-  one gated send (O4);
+  unverified and parks), the genuineness check (O2), the tailored resume to attach (O3:
+  the job workflow's ATS loop for this opportunity, C5-C10), a fact-only draft checked
+  by the outreach check and the resume module's machine fabrication check (O3, QA1,
+  C3, BF8), then one gated send (O4);
 * **follow-ups** (same tick): :class:`~snoozehire.outreach.followups.FollowUpRunner`
   sends the single follow-up of every first email that got no reply in N days (O5);
 * **replies** (the ``mail_monitor`` schedule, first step of
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -40,9 +42,20 @@ from snoozehire.contracts.config import ConfigProvider, SnoozeHireConfig
 from snoozehire.contracts.connectors import MailConnector, Notifier
 from snoozehire.contracts.driver import BrainDriver
 from snoozehire.contracts.errors import ConfigError, KillSwitchEngaged, ModulePaused
-from snoozehire.contracts.jobs import ApplyRouteKind, LifecycleState, Opportunity, OpportunityStore
+from snoozehire.contracts.jobs import (
+    ApplyRouteKind,
+    JobPosting,
+    LifecycleState,
+    Opportunity,
+    OpportunityStore,
+)
 from snoozehire.contracts.policy import AuditSink, ModuleName, PolicyService
-from snoozehire.contracts.resume import ContactInfo, FactBankProvider, ProfileSource
+from snoozehire.contracts.resume import (
+    ContactInfo,
+    FactBankProvider,
+    ProfileSource,
+    ResumeArtifact,
+)
 from snoozehire.contracts.tools import SendEmailInput, SendEmailOutput, SendStatus, ToolContext
 from snoozehire.driver.metered import MeteredDriver
 from snoozehire.outreach.drafting import OutreachDrafter
@@ -55,10 +68,19 @@ from snoozehire.outreach.sender import OutreachSender, Sleeper
 from snoozehire.outreach.settings import OutreachSettings
 from snoozehire.outreach.store import OutreachStore
 from snoozehire.outreach.tool import SendEmailTool
+from snoozehire.spine.workflow import JobWorkflow
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import InboxRepository
+from snoozehire.tailoring import MachineFabricationChecker
+from snoozehire.tailoring.cover_letter import LETTER_WORDS
 
-__all__ = ["EngineOutreach", "FinderFactory", "MemberSendEmail", "OutreachTickReport"]
+__all__ = [
+    "EngineOutreach",
+    "FinderFactory",
+    "MemberSendEmail",
+    "OutreachTickReport",
+    "draft_checker",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -88,6 +110,35 @@ class _MemberProfiles:
     async def contact_info(self, member_id: str) -> ContactInfo | None:
         profile = await self._profiles.latest(member_id)
         return profile.contact if profile is not None else None
+
+
+class _TailoredResumes:
+    """The resume an "email me" message attaches (O3): the job workflow's chosen,
+    parse-checked version for the opportunity, tailored now when it has none yet (C5-C10).
+    ``guard`` is the outreach kill switch and pause check (H7)."""
+
+    def __init__(self, workflow: JobWorkflow, guard: Callable[[], Awaitable[None]]) -> None:
+        self._workflow = workflow
+        self._guard = guard
+
+    async def resume_for(self, member_id: str, opportunity_id: str) -> ResumeArtifact:
+        provenance = await self._workflow.prepare_resume(
+            member_id, opportunity_id, guard=self._guard
+        )
+        return provenance.artifact
+
+
+def draft_checker(posting: JobPosting, clock: Callable[[], datetime]) -> MachineFabricationChecker:
+    """The resume module's machine fabrication check (C3, BF8, QA1) for an outreach
+    draft to ``posting``: claims (titles, dates, skills, numbers) and inflating words
+    are checked as on a resume, while letter words and the post's company and role
+    carry no claim, as for a cover letter (C9)."""
+    names = [*posting.company.split(), *posting.title.split()]
+    return MachineFabricationChecker(
+        min_overlap=0.4,
+        allowed_words=[*LETTER_WORDS, *names],
+        reference_date=clock().date(),
+    )
 
 
 def _stops_batch(result: PipelineResult) -> bool:
@@ -120,6 +171,7 @@ class EngineOutreach:
         clock: Callable[[], datetime] = utc_now,
         sleeper: Sleeper = asyncio.sleep,
         finder: FinderFactory | None = None,
+        workflow: JobWorkflow | None = None,
     ) -> None:
         self._db = db
         self._policy = policy
@@ -136,6 +188,7 @@ class EngineOutreach:
         self._clock = clock
         self._sleep = sleeper
         self._finder: FinderFactory = finder or self._default_finder
+        self._workflow = workflow
         self._senders: dict[MemberId, tuple[OutreachSettings, MailConnector, OutreachSender]] = {}
 
     @property
@@ -197,8 +250,9 @@ class EngineOutreach:
         if reason is not None:
             raise ModulePaused(ModuleName.OUTREACH.value, reason.value)
 
-    def _drafter(self, config: SnoozeHireConfig, opportunity_id: str) -> OutreachDrafter:
-        """The draft step on a metered driver: T7 budgets, kill switch before each step."""
+    def _drafter(self, config: SnoozeHireConfig, opp: Opportunity) -> OutreachDrafter:
+        """The draft step on a metered driver (T7 budgets, kill switch before each
+        step), checked by the outreach check and the machine fabrication check (QA1)."""
         member_id = config.member_id
 
         async def guard() -> None:
@@ -208,12 +262,22 @@ class EngineOutreach:
             self._driver,
             self._policy,
             member_id=member_id,
-            opportunity_id=opportunity_id,
+            opportunity_id=opp.id,
             budgets=config.budgets,
             known_portal=True,
             guard=guard,
         )
-        return OutreachDrafter(metered)
+        return OutreachDrafter(metered, checker=draft_checker(opp.posting, self._clock))
+
+    def _resumes(self, member_id: MemberId) -> _TailoredResumes | None:
+        """The tailored-resume source of the member's first emails (O3)."""
+        if self._workflow is None:
+            return None
+
+        async def guard() -> None:
+            await self._guard(member_id)
+
+        return _TailoredResumes(self._workflow, guard)
 
     # ------------------------------------------------------------------ first emails
 
@@ -247,16 +311,18 @@ class EngineOutreach:
         results: list[PipelineResult] = []
         if not due:
             return results
+        resumes = self._resumes(member_id)
         async with self._finder(config) as finder:
             for opp in due:
                 pipeline = OutreachPipeline(
                     opportunities=self._opportunities,
                     store=self._outreach,
                     finder=finder,
-                    drafter=self._drafter(config, opp.id),
+                    drafter=self._drafter(config, opp),
                     sender=sender,
                     fact_banks=self._fact_banks,
                     profiles=self._profiles,
+                    resumes=resumes,
                 )
                 try:
                     result = await pipeline.run(member_id, opp.id)

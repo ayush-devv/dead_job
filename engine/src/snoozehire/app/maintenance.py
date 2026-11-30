@@ -1,4 +1,4 @@
-"""Housekeeping of the long-running engine (H10, PV3).
+"""Housekeeping of the long-running engine (H10, PV3, PV6).
 
 :class:`RuntimeMaintenance` runs on a timer inside
 :class:`~snoozehire.app.runtime.EngineRuntime`:
@@ -12,6 +12,10 @@
   (:func:`~snoozehire.store.retention.prune_third_party_data`), along with old entries
   of the member's mail sent log and of the in-process outreach store behind the
   ``send_email`` tool.
+* **evidence retention (PV6):** in the same daily pass, the member's step traces older
+  than ``evidence.trace_retention_days`` are deleted from the evidence folder
+  (:func:`~snoozehire.browser.evidence.prune_evidence`); screenshots, saved pages and
+  confirmations stay.
 * **digest (E6):** each member's daily email digest once their ``notify.digest_hour``
   has passed, when the console wired one (:attr:`RuntimeMaintenance.digests`).
 * **sheet sync (E7):** each member's Google Sheet, for members who enabled it, when the
@@ -31,10 +35,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from snoozehire.browser.evidence import prune_evidence, safe_segment
 from snoozehire.config.paths import sent_log_path
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.config import ConfigProvider, SnoozeHireConfig
-from snoozehire.contracts.policy import AuditSink
+from snoozehire.contracts.policy import AuditEvent, AuditSink
 from snoozehire.mail.sent_log import JsonlSentLog
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.store.db import Database
@@ -92,6 +97,8 @@ class MaintenanceReport:
     """Whether the machine is held awake (None: keep-awake is not managed here)."""
     pruned: dict[MemberId, int] = field(default_factory=dict[MemberId, int])
     """Rows and sent-log records removed per member pruned on this tick (PV3)."""
+    traces: dict[MemberId, int] = field(default_factory=dict[MemberId, int])
+    """Expired step traces deleted per member pruned on this tick (PV6)."""
     digests: list[MemberId] = field(default_factory=list[MemberId])
     """Members whose daily digest went out on this tick (E6)."""
     sheets: list[MemberId] = field(default_factory=list[MemberId])
@@ -99,7 +106,7 @@ class MaintenanceReport:
 
 
 class RuntimeMaintenance:
-    """Keep-awake during run windows (H10) and the daily retention prune (PV3)."""
+    """Keep-awake during run windows (H10) and the daily retention prune (PV3, PV6)."""
 
     def __init__(
         self,
@@ -113,11 +120,13 @@ class RuntimeMaintenance:
         clock: Callable[[], datetime] = utc_now,
         prune_every: timedelta = timedelta(days=1),
         stores: Sequence[PrunableStore] = (),
+        evidence_root: Path | None = None,
     ) -> None:
         self._db = db
         self._configs = configs
         self._members = members
         self._data_dir = data_dir
+        self._evidence_root = evidence_root if evidence_root is not None else data_dir / "evidence"
         self._audit = audit
         self._keep_awake = keep_awake
         self._clock = clock
@@ -150,6 +159,7 @@ class RuntimeMaintenance:
             keep_awake=keep_awake,
             clock=engine.services.clock,
             stores=stores,
+            evidence_root=engine.settings.evidence_root,
         )
 
     async def _active_configs(self) -> dict[MemberId, SnoozeHireConfig]:
@@ -174,6 +184,11 @@ class RuntimeMaintenance:
             last = self._pruned_at.get(member_id)
             if last is not None and now - last < self._prune_every:
                 continue
+            # PV6 first and on its own: a failing PV3 prune never keeps traces forever.
+            try:
+                report.traces[member_id] = await self.prune_traces(member_id, config)
+            except Exception:
+                _log.exception("step trace prune failed for %s", member_id)
             try:
                 report.pruned[member_id] = await self.prune(member_id, config)
             except Exception:
@@ -239,6 +254,32 @@ class RuntimeMaintenance:
         for store in self._stores:
             records += await store.prune(member_id, report.cutoff)
         return report.total + records
+
+    async def prune_traces(self, member_id: MemberId, config: SnoozeHireConfig) -> int:
+        """Delete the member's step traces older than ``evidence.trace_retention_days``
+        (PV6); screenshots, saved pages and confirmations are kept. Returns how many
+        traces went. The file walk runs off the event loop."""
+        root = self._evidence_root / safe_segment(member_id)
+        removed = await asyncio.to_thread(
+            prune_evidence,
+            root,
+            trace_retention_days=config.evidence.trace_retention_days,
+            now=self._clock(),
+        )
+        if removed and self._audit is not None:
+            await self._audit.record(
+                AuditEvent(
+                    member_id=member_id,
+                    actor="engine",
+                    action="retention.prune",
+                    target="step_traces",
+                    outcome="pruned",
+                    reason=f"older than {config.evidence.trace_retention_days} day(s) (PV6)",
+                    details={"step_traces": len(removed)},
+                    at=self._clock(),
+                )
+            )
+        return len(removed)
 
     async def close(self) -> None:
         """Release the keep-awake hold (shutdown)."""

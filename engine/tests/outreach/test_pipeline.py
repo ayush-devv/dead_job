@@ -20,6 +20,7 @@ from snoozehire.collector.routing import PostRouter
 from snoozehire.collector.store import InMemoryPostStore, PostRoute
 from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.driver import FakeDriver, StepKind, StepResult
+from snoozehire.contracts.errors import KillSwitchEngaged, Parked, SnoozeHireError
 from snoozehire.contracts.jobs import (
     ApplyRoute,
     ApplyRouteKind,
@@ -46,6 +47,7 @@ from snoozehire.outreach.pipeline import (
     LinkedInProfileLookup,
     OutreachPipeline,
     PipelineStatus,
+    ResumeSource,
 )
 from snoozehire.outreach.reacher import ReacherClient
 from snoozehire.outreach.sender import OutreachSender
@@ -106,6 +108,22 @@ class World:
     sender: OutreachSender
     followups: FollowUpRunner
     profile_pages: FixturePageSource
+    finder: ContactFinder
+    fact_banks: StaticFactBanks
+    profiles: StaticProfiles
+
+    def pipeline_with(self, resumes: ResumeSource) -> OutreachPipeline:
+        """The same pipeline, attaching what ``resumes`` gives (O3)."""
+        return OutreachPipeline(
+            opportunities=self.opportunities,
+            store=self.store,
+            finder=self.finder,
+            drafter=OutreachDrafter(self.driver),
+            sender=self.sender,
+            fact_banks=self.fact_banks,
+            profiles=self.profiles,
+            resumes=resumes,
+        )
 
 
 @pytest.fixture
@@ -157,13 +175,15 @@ async def world(asha_fact_bank: FactBank, asha_contact: ContactInfo) -> AsyncGen
     profiles = StaticProfiles(MEMBER, asha_contact)
     with serve_reacher(reacher) as url:
         async with ReacherClient(url) as client:
+            finder = ContactFinder(client, sleeper=RecordingSleeper(), spacing_s=0)
+            fact_banks = StaticFactBanks(asha_fact_bank)
             pipeline = OutreachPipeline(
                 opportunities=opportunities,
                 store=store,
-                finder=ContactFinder(client, sleeper=RecordingSleeper(), spacing_s=0),
+                finder=finder,
                 drafter=OutreachDrafter(driver),
                 sender=sender,
-                fact_banks=StaticFactBanks(asha_fact_bank),
+                fact_banks=fact_banks,
                 profiles=profiles,
                 profile_lookup=LinkedInProfileLookup(
                     profile_pages, policy=policy, pacing=Pacing(min_s=0, max_s=0)
@@ -190,6 +210,9 @@ async def world(asha_fact_bank: FactBank, asha_contact: ContactInfo) -> AsyncGen
                 sender,
                 followups,
                 profile_pages,
+                finder,
+                fact_banks,
+                profiles,
             )
 
 
@@ -385,6 +408,96 @@ async def test_fabricated_draft_is_parked_not_sent(world: World) -> None:
 
     assert result.status is PipelineStatus.PARKED
     assert "truthfulness" in result.detail
+    assert world.mail.attempts == []
+
+
+class _Resumes:
+    """A :class:`ResumeSource` that returns a fixed artifact or raises a fixed error."""
+
+    def __init__(self, result: ResumeArtifact | SnoozeHireError) -> None:
+        self.result = result
+        self.calls: list[str] = []
+
+    async def resume_for(self, member_id: str, opportunity_id: str) -> ResumeArtifact:
+        del member_id
+        self.calls.append(opportunity_id)
+        if isinstance(self.result, SnoozeHireError):
+            raise self.result
+        return self.result
+
+
+async def _eligible_acme(world: World) -> str:
+    opp_ids = await collected(world)
+    acme_id = opp_ids[ACME_POST]
+    assert acme_id is not None
+    await screen_eligible(world, acme_id)
+    return acme_id
+
+
+async def test_the_resume_source_supplies_the_attachment(world: World) -> None:
+    """O3: without a resume given, the configured source's tailored resume is attached;
+    it is asked only once the contact is verified and genuine."""
+    acme_id = await _eligible_acme(world)
+    resumes = _Resumes(RESUME)
+    world.driver.queue(StepResult.ok(GOOD_DRAFT), kind=StepKind.DRAFT_OUTREACH)
+
+    result = await world.pipeline_with(resumes).run(MEMBER, acme_id)
+
+    assert result.status is PipelineStatus.SENT, result.detail
+    assert resumes.calls == [acme_id]
+    [sent] = world.mail.delivered
+    assert sent.attachments == [RESUME.path]
+    assert "I've attached my resume." in sent.body_text
+
+
+async def test_no_tailored_resume_parks_the_job_and_sends_nothing(world: World) -> None:
+    """O3: a resume the ATS loop cannot make (here: a fabrication-only loop) parks the
+    job for the member; no draft is made and nothing is sent."""
+    acme_id = await _eligible_acme(world)
+    resumes = _Resumes(
+        Parked(
+            ParkReason.LOW_CONFIDENCE,
+            "every version failed the truthfulness check",
+            action="review the fact bank",
+        )
+    )
+
+    result = await world.pipeline_with(resumes).run(MEMBER, acme_id)
+
+    assert result.status is PipelineStatus.PARKED, result.detail
+    assert "no tailored resume" in result.detail
+    stored = await world.opportunities.get(MEMBER, acme_id)
+    assert stored is not None
+    assert stored.parked is not None
+    assert stored.parked.reason is ParkReason.LOW_CONFIDENCE
+    assert stored.parked.action == "review the fact bank"
+    assert world.mail.attempts == []
+    assert not any(s.kind is StepKind.DRAFT_OUTREACH for s in world.driver.calls)
+
+
+async def test_a_failed_tailoring_step_is_retried_on_a_later_run(world: World) -> None:
+    acme_id = await _eligible_acme(world)
+    failing = _Resumes(SnoozeHireError("model step failed: timeout"))
+
+    result = await world.pipeline_with(failing).run(MEMBER, acme_id)
+
+    assert result.status is PipelineStatus.FAILED
+    assert "not ready" in result.detail
+    stored = await world.opportunities.get(MEMBER, acme_id)
+    assert stored is not None
+    assert stored.parked is None
+    assert world.mail.attempts == []
+
+    world.driver.queue(StepResult.ok(GOOD_DRAFT), kind=StepKind.DRAFT_OUTREACH)
+    again = await world.pipeline_with(_Resumes(RESUME)).run(MEMBER, acme_id)
+    assert again.status is PipelineStatus.SENT, again.detail
+
+
+async def test_the_kill_switch_during_tailoring_stops_the_run(world: World) -> None:
+    acme_id = await _eligible_acme(world)
+    stopped = _Resumes(KillSwitchEngaged("outreach stopped: the kill switch is engaged"))
+    with pytest.raises(KillSwitchEngaged):
+        await world.pipeline_with(stopped).run(MEMBER, acme_id)
     assert world.mail.attempts == []
 
 

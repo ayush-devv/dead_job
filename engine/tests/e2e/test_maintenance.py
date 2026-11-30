@@ -1,11 +1,12 @@
-"""The long-running engine's housekeeping (H10, PV3): the run window keeps the laptop
-awake through a keep-awake hold that the runtime acquires and releases itself, and the
-daily retention prune of third-party personal data. The keep-awake backend is a fake:
+"""The long-running engine's housekeeping (H10, PV3, PV6): the run window keeps the laptop
+awake through a keep-awake hold that the runtime acquires and releases itself, the
+daily retention prune of third-party personal data and the expiry of step traces. The keep-awake backend is a fake:
 no test starts ``caffeinate`` or touches the OS power settings."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
@@ -15,6 +16,7 @@ import pytest
 
 from snoozehire.app import Engine, EngineSettings, build_engine
 from snoozehire.app.runtime import EngineRuntime
+from snoozehire.browser.evidence import EvidenceStore, TraceEntry
 from snoozehire.config import StaticConfigProvider
 from snoozehire.contracts.config import RunWindow, SnoozeHireConfig
 from snoozehire.contracts.driver import FakeDriver
@@ -249,3 +251,76 @@ async def test_a_closed_controller_never_acquires_again(setup: Setup) -> None:
     await setup.runtime.stop_maintenance()
     assert await setup.runtime.maintenance.refresh_keep_awake() is False
     assert setup.backend.holds == []
+
+
+def _age(path: Path, at: datetime) -> Path:
+    """Give ``path`` the modification time ``at`` (prune_evidence ages files by mtime)."""
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    return path
+
+
+async def test_expired_step_traces_are_pruned_by_the_daily_maintenance(setup: Setup) -> None:
+    """PV6: the runtime's own daily pass deletes step traces older than
+    ``evidence.trace_retention_days`` (30) under the engine's evidence folder; fresh
+    traces, screenshots, saved pages and confirmations stay. No manual
+    ``snoozehire browser prune-evidence`` is needed."""
+    now = setup.clock()
+    root = setup.engine.settings.evidence_root
+    evidence = EvidenceStore(root, MEMBER, "opp-1", clock=setup.clock)
+    entry = [TraceEntry(at=now.isoformat(), action="click", target="css=#next")]
+    old_trace = _age(Path(evidence.write_trace(entry, "apply").path), now - timedelta(days=31))
+    fresh_trace = _age(Path(evidence.write_trace(entry, "apply").path), now - timedelta(days=29))
+    old_shot = _age(
+        Path(evidence.write_screenshot(b"png", "confirmation").path), now - timedelta(days=400)
+    )
+    old_page = _age(
+        Path(evidence.write_page("<html></html>", "confirmation").path), now - timedelta(days=400)
+    )
+    other = EvidenceStore(root, "bob", "opp-9", clock=setup.clock)
+    bobs_trace = _age(Path(other.write_trace(entry, "apply").path), now - timedelta(days=90))
+
+    report = await setup.runtime.maintenance.tick()
+
+    assert report.traces == {MEMBER: 1}
+    assert not old_trace.exists()
+    assert fresh_trace.exists()
+    assert old_shot.exists()
+    assert old_page.exists()
+    assert bobs_trace.exists()  # bob is not an active member here: only asha's folder
+    # Once a day: a second tick the same day does not walk the folder again ...
+    assert (await setup.runtime.maintenance.tick()).traces == {}
+    # ... and the next day the trace that has aged past 30 days goes too.
+    setup.clock.advance(days=2)
+    assert (await setup.runtime.maintenance.tick()).traces == {MEMBER: 1}
+    assert not fresh_trace.exists()
+    assert old_shot.exists()
+
+
+async def test_the_trace_retention_follows_the_members_config(tmp_path: Path) -> None:
+    """``evidence.trace_retention_days`` is the member's own setting (PV6)."""
+    clock = MutableClock(IN_WINDOW)
+    config = asha_config(evidence={"trace_retention_days": 7})
+    engine = build_engine(
+        EngineSettings(data_dir=tmp_path),
+        configs=StaticConfigProvider([config]),
+        driver=FakeDriver(),
+        clock=clock,
+    )
+    await engine.prepare(migrate=False)
+
+    async def lister() -> list[str]:
+        return [MEMBER]
+
+    runtime = EngineRuntime(engine, members=lister)
+    try:
+        evidence = EvidenceStore(engine.settings.evidence_root, MEMBER, "opp-1", clock=clock)
+        entry = [TraceEntry(at=IN_WINDOW.isoformat(), action="click")]
+        week_old = _age(
+            Path(evidence.write_trace(entry, "apply").path), IN_WINDOW - timedelta(days=8)
+        )
+        report = await runtime.maintenance.tick()
+        assert report.traces == {MEMBER: 1}
+        assert not week_old.exists()
+    finally:
+        await runtime.stop_maintenance()
+        await engine.close()

@@ -1,5 +1,7 @@
 """Settings: caps, run window, autonomy switches and dry run (S1, S6, H4, H6, H10, G2),
-and the resume settings: tracks, output format and template (ON5, C2, C11).
+the resume settings: tracks, output format and template (ON5, C2, C11), and the
+member's portal accounts (BF4, B5): host and login in the account table, the password
+straight into the vault, never shown or logged again (SEC1).
 
 The whole config is re-validated on save; problems are shown next to the form and
 nothing is stored until it is valid (G2). Caps can be lowered or raised only within the
@@ -13,7 +15,7 @@ from datetime import time
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from starlette.datastructures import FormData
 
 from snoozehire.contracts.config import (
@@ -22,6 +24,8 @@ from snoozehire.contracts.config import (
     CapsConfig,
     SnoozeHireConfig,
 )
+from snoozehire.contracts.connectors import PortalAccount
+from snoozehire.contracts.errors import SnoozeHireError
 from snoozehire.contracts.resume import OutputFormat, ResumeTrack
 
 from ..audit import audit
@@ -64,12 +68,19 @@ async def _config(request: Request, member_id: str) -> SnoozeHireConfig:
     return await deps.configs.load(member_id) or SnoozeHireConfig(member_id=member_id)
 
 
-def _page(
+async def _accounts(request: Request, member_id: str) -> list[PortalAccount] | None:
+    """The member's portal accounts, or None when this console has no account table."""
+    book = get_console(request).deps.accounts
+    return await book.list(member_id) if book is not None else None
+
+
+async def _page(
     request: Request,
     principal: Principal,
     config: SnoozeHireConfig,
     *,
     errors: list[str] | None = None,
+    account_errors: list[str] | None = None,
     status_code: int = 200,
 ) -> Response:
     caps = config.caps.model_dump()
@@ -93,6 +104,8 @@ def _page(
             "output_formats": [f.value for f in OutputFormat],
             "builtin_template": BUILTIN_RESUME_TEMPLATE,
             "errors": errors or [],
+            "accounts": await _accounts(request, principal.member_id),
+            "account_errors": account_errors or [],
         },
         principal=principal,
         status_code=status_code,
@@ -102,7 +115,7 @@ def _page(
 @router.get("/settings")
 async def settings_page(request: Request, principal: CurrentUser) -> Response:
     """The settings form."""
-    return _page(request, principal, await _config(request, principal.member_id))
+    return await _page(request, principal, await _config(request, principal.member_id))
 
 
 def _patch(config: SnoozeHireConfig, form: FormData) -> dict[str, object]:
@@ -186,7 +199,7 @@ async def save_settings(request: Request, principal: CurrentUser) -> Response:
     try:
         new_config = updated_config(config, _patch(config, form))
     except ValidationError as exc:
-        return _page(request, principal, config, errors=config_errors(exc), status_code=422)
+        return await _page(request, principal, config, errors=config_errors(exc), status_code=422)
     before = config.model_dump(mode="json")
     after = new_config.model_dump(mode="json")
     changed = sorted(k for k in after if before.get(k) != after[k])
@@ -205,7 +218,7 @@ async def save_resume_settings(request: Request, principal: CurrentUser) -> Resp
     try:
         new_config = updated_config(config, {"resume": _resume_patch(form)})
     except ValidationError as exc:
-        return _page(request, principal, config, errors=config_errors(exc), status_code=422)
+        return await _page(request, principal, config, errors=config_errors(exc), status_code=422)
     await get_console(request).deps.configs.save(new_config)
     resume = new_config.resume
     await audit(
@@ -220,3 +233,73 @@ async def save_resume_settings(request: Request, principal: CurrentUser) -> Resp
     )
     flash(request, "Resume settings saved. They apply from the next tailored job.", "ok")
     return see_other("/settings")
+
+
+@router.post("/settings/accounts")
+async def add_portal_account(request: Request, principal: CurrentUser) -> Response:
+    """Store one of the member's existing portal accounts (BF4, B5). The password goes
+    into the vault only; the page, the flash message and the audit log never carry it."""
+    book = get_console(request).deps.accounts
+    if book is None:
+        flash(request, "Portal accounts are not available on this console.", "error")
+        return see_other("/settings")
+    form = await request.form()
+    host = form_str(form, "account.host", limit=300)
+    email = form_str(form, "account.email", limit=320) or None
+    username = form_str(form, "account.username", limit=200) or None
+    password = SecretStr(form_str(form, "account.password", limit=500))
+    try:
+        account = await book.add(
+            principal.member_id, host, password=password, email=email, username=username
+        )
+    except ValidationError:
+        problems = ["The e-mail address or user name is not valid."]
+    except ValueError as exc:
+        problems = [str(exc)[:200]]
+    else:
+        await audit(
+            request,
+            principal,
+            "console.portal_account.add",
+            target=account.host,
+            details={"host": account.host, "login": "email" if account.email else "username"},
+        )
+        flash(
+            request,
+            f"Saved your account for {account.host}. The engine signs in with it when "
+            "portal sign-in is switched on.",
+            "ok",
+        )
+        return see_other("/settings#portal-accounts")
+    config = await _config(request, principal.member_id)
+    return await _page(request, principal, config, account_errors=problems, status_code=422)
+
+
+@router.post("/settings/accounts/remove")
+async def remove_portal_account(request: Request, principal: CurrentUser) -> Response:
+    """Forget one portal account and delete its password from the vault."""
+    book = get_console(request).deps.accounts
+    if book is None:
+        flash(request, "Portal accounts are not available on this console.", "error")
+        return see_other("/settings")
+    form = await request.form()
+    host = form_str(form, "host", limit=300)
+    try:
+        removed = await book.remove(principal.member_id, host)
+    except ValueError:
+        removed = False
+    except SnoozeHireError:
+        flash(request, "The vault did not delete the password; nothing was removed.", "error")
+        return see_other("/settings#portal-accounts")
+    if removed:
+        await audit(
+            request,
+            principal,
+            "console.portal_account.remove",
+            target=host,
+            details={"host": host},
+        )
+        flash(request, f"Removed the account for {host}.", "ok")
+    else:
+        flash(request, "There is no such portal account.", "error")
+    return see_other("/settings#portal-accounts")

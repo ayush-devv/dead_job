@@ -16,13 +16,17 @@ from snoozehire.contracts.connectors import (
     OtpRequest,
     OtpResult,
     OutgoingEmail,
+    PortalAccount,
     SecretRef,
+    SecretStore,
     SendResult,
 )
 from snoozehire.contracts.errors import SecretUnavailable
 from snoozehire.contracts.policy import ModuleName
 from snoozehire.contracts.resume import ImportFormat
 from snoozehire.contracts.tools import SendStatus
+from snoozehire.vault.accounts import account_host
+from snoozehire.vault.names import portal_password
 
 __all__ = [
     "FakeMailConnector",
@@ -30,6 +34,7 @@ __all__ = [
     "FakeSheetsBackend",
     "FakeSignInLauncher",
     "FakeWorksheet",
+    "InMemoryPortalAccounts",
     "InMemorySecretStore",
     "RecordingRunController",
     "StaticHealthProbe",
@@ -63,6 +68,51 @@ class InMemorySecretStore:
         """Test-only read that does not count as a console read."""
         value = self._values.get(uri)
         return value.get_secret_value() if value is not None else None
+
+
+class InMemoryPortalAccounts:
+    """A :class:`~snoozehire.console.ports.PortalAccounts` in a dict; passwords go into
+    ``secrets`` under the vault's ``portal/<host>/password`` names."""
+
+    def __init__(self, secrets: SecretStore) -> None:
+        self._secrets = secrets
+        self._accounts: dict[tuple[str, str], PortalAccount] = {}
+
+    async def add(
+        self,
+        member_id: str,
+        host: str,
+        *,
+        password: SecretStr,
+        email: str | None = None,
+        username: str | None = None,
+    ) -> PortalAccount:
+        clean = account_host(host)
+        if not password.get_secret_value():
+            msg = "the password is empty"
+            raise ValueError(msg)
+        if not (email or username):
+            msg = "give the account's e-mail address or user name"
+            raise ValueError(msg)
+        ref = portal_password(member_id, clean)
+        account = PortalAccount(
+            member_id=member_id, host=clean, email=email, username=username, password_ref=ref
+        )
+        await self._secrets.put(ref, password)
+        self._accounts[(member_id, clean)] = account
+        return account
+
+    async def list(self, member_id: str) -> list[PortalAccount]:
+        return sorted(
+            (a for (m, _), a in self._accounts.items() if m == member_id), key=lambda a: a.host
+        )
+
+    async def remove(self, member_id: str, host: str) -> bool:
+        account = self._accounts.pop((member_id, account_host(host)), None)
+        if account is None:
+            return False
+        await self._secrets.delete(account.password_ref)
+        return True
 
 
 @dataclass

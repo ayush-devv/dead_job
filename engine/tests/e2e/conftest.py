@@ -67,7 +67,15 @@ from snoozehire.tailoring.tailor import TailorOutput
 from tests.mail.fakes import FakeGmail, fake_settings
 from tests.resume.conftest import rich_bank, truthful_resume
 
-__all__ = ["MEMBER", "TESTBED_HOST", "World", "asha_config", "no_sleep"]
+__all__ = [
+    "MEMBER",
+    "TESTBED_HOST",
+    "World",
+    "asha_config",
+    "no_sleep",
+    "queue_round",
+    "script_prepare",
+]
 
 MEMBER = "asha"
 TESTBED_HOST = "acme-careers.localhost"
@@ -154,6 +162,40 @@ def evaluation(score: float = 96.0) -> EvaluationReport:
     )
 
 
+def script_prepare(driver: FakeDriver, *, score: float = 96.0) -> None:
+    """Script one JD extraction and one ATS-loop round (tailor + evaluator) for a job
+    tailored from :func:`~tests.resume.conftest.rich_bank` (C5-C7)."""
+    driver.queue(
+        StepResult.ok(
+            JdFields(
+                required_skills=["Python", "FastAPI", "PostgreSQL"],
+                years_min=2,
+                keywords=["backend", "APIs"],
+            ),
+            usage=Usage(turns=1, input_tokens=900, output_tokens=200),
+        ),
+        kind=StepKind.JD_EXTRACT,
+    )
+    queue_round(driver, score=score)
+
+
+def queue_round(driver: FakeDriver, *, score: float = 96.0) -> None:
+    """Script one more ATS-loop round."""
+    driver.queue(
+        StepResult.ok(
+            TailorOutput(sections=truthful_resume().sections),
+            usage=Usage(turns=1, input_tokens=2_000, output_tokens=900),
+        ),
+        kind=StepKind.TAILOR,
+    )
+    driver.queue(
+        StepResult.ok(
+            evaluation(score), usage=Usage(turns=1, input_tokens=1_500, output_tokens=300)
+        ),
+        kind=StepKind.EVALUATE,
+    )
+
+
 @dataclass
 class World:
     """One fully wired engine plus the portal, the mailbox and the attacker's sink."""
@@ -212,34 +254,11 @@ class World:
 
     def script_prepare(self, *, score: float = 96.0) -> None:
         """Script one JD extraction and one tailoring round (tailor + evaluator)."""
-        self.driver.queue(
-            StepResult.ok(
-                JdFields(
-                    required_skills=["Python", "FastAPI", "PostgreSQL"],
-                    years_min=2,
-                    keywords=["backend", "APIs"],
-                ),
-                usage=Usage(turns=1, input_tokens=900, output_tokens=200),
-            ),
-            kind=StepKind.JD_EXTRACT,
-        )
-        self.queue_round(score=score)
+        script_prepare(self.driver, score=score)
 
     def queue_round(self, *, score: float = 96.0) -> None:
         """Script one more ATS-loop round."""
-        self.driver.queue(
-            StepResult.ok(
-                TailorOutput(sections=truthful_resume().sections),
-                usage=Usage(turns=1, input_tokens=2_000, output_tokens=900),
-            ),
-            kind=StepKind.TAILOR,
-        )
-        self.driver.queue(
-            StepResult.ok(
-                evaluation(score), usage=Usage(turns=1, input_tokens=1_500, output_tokens=300)
-            ),
-            kind=StepKind.EVALUATE,
-        )
+        queue_round(self.driver, score=score)
 
     async def run(self, opportunity_id: str) -> JobRunReport:
         """Run the job workflow for one opportunity."""

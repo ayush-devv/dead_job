@@ -1,4 +1,5 @@
-"""``snoozehire vault ...``: store, check and remove secrets (SEC1, TM3).
+"""``snoozehire vault ...``: store, check and remove secrets (SEC1, TM3), and the
+member's portal accounts (``snoozehire vault account ...``, BF4, B5).
 
 There is deliberately **no command that prints a secret**: values go in (hidden
 prompt or stdin) and are only ever read by the engine itself.
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -21,12 +23,18 @@ from snoozehire.store.db import Database
 from snoozehire.store.migrations import upgrade
 
 from . import open_secret_store
+from .accounts import PortalAccountBook, account_host
 from .crypto import KeyEncryptionKey
 from .encrypted import EncryptedSecretStore
 
 __all__ = ["app"]
 
 app = typer.Typer(help="Store and remove secrets; values are never printed (SEC1).")
+account_app = typer.Typer(
+    help="Portal accounts (BF4, B5): host -> account, the password in the vault.",
+    no_args_is_help=True,
+)
+app.add_typer(account_app, name="account")
 
 DataDir = Annotated[
     Path | None,
@@ -163,3 +171,113 @@ def init_key(data_dir: DataDir = None) -> None:
         return
     key = KeyEncryptionKey.create(runtime.kek_file)
     typer.echo(f"created {runtime.kek_file} (id {key.key_id}); back it up offline")
+
+
+# --------------------------------------------------------------------------- portal accounts
+
+
+async def _with_book[T](
+    runtime: Runtime, use_keyring: bool | None, action: Callable[[PortalAccountBook], Awaitable[T]]
+) -> T:
+    db = Database.open(runtime.database_url())
+    try:
+        await upgrade(db)
+        store = open_secret_store(
+            runtime.mode, db=db, kek_file=runtime.kek_file, use_keyring=use_keyring
+        )
+        return await action(PortalAccountBook(db, store))
+    finally:
+        await db.dispose()
+
+
+def _host(value: str) -> str:
+    try:
+        return account_host(value)
+    except ValueError:
+        typer.echo(f"error: not a host name or URL: {value!r}", err=True)
+        raise typer.Exit(code=2) from None
+
+
+@account_app.command("add")
+def account_add(
+    host: Annotated[
+        str,
+        typer.Argument(help="The portal's host or sign-in URL, e.g. acme.wd5.myworkdayjobs.com."),
+    ],
+    email: Annotated[
+        str | None, typer.Option("--email", help="The account's e-mail address.")
+    ] = None,
+    username: Annotated[
+        str | None, typer.Option("--username", help="The account's user name, if not the e-mail.")
+    ] = None,
+    member: Member = "local",
+    stdin: Annotated[bool, typer.Option("--stdin", help="Read the password from stdin.")] = False,
+    data_dir: DataDir = None,
+    mode: Mode = RunMode.LAPTOP,
+    keyring_flag: UseKeyring = None,
+) -> None:
+    """Store an existing portal account; the engine signs in with it when
+    ``autonomy.portal_sign_in`` is on (B5). The password is prompted without echo (or
+    read from stdin) and goes straight into the vault."""
+    clean = _host(host)
+    if not (email or username):
+        typer.echo("error: give --email or --username", err=True)
+        raise typer.Exit(code=2)
+    _ref(member, "portal/check")  # the member id is valid
+    password = _read_value(stdin)
+    runtime = Runtime.create(data_dir, mode)
+    try:
+        asyncio.run(
+            _with_book(
+                runtime,
+                keyring_flag,
+                lambda book: book.add(
+                    member, clean, password=password, email=email, username=username
+                ),
+            )
+        )
+    except (ValueError, ValidationError):
+        typer.echo("error: invalid e-mail address or user name", err=True)
+        raise typer.Exit(code=2) from None
+    typer.echo(
+        f"stored the account for {clean} (password in vault://{member}/portal/{clean}/password)"
+    )
+
+
+@account_app.command("list")
+def account_list(
+    member: Member = "local",
+    data_dir: DataDir = None,
+    mode: Mode = RunMode.LAPTOP,
+    keyring_flag: UseKeyring = None,
+) -> None:
+    """List the member's portal accounts: host, login and who created it (never the
+    password)."""
+    _ref(member, "portal/check")
+    runtime = Runtime.create(data_dir, mode)
+    accounts = asyncio.run(_with_book(runtime, keyring_flag, lambda book: book.list(member)))
+    for account in accounts:
+        login = account.username or (str(account.email) if account.email else "")
+        origin = "created by the engine" if account.created_by_engine else "added by you"
+        typer.echo(f"{account.host}\t{login}\t{origin}")
+
+
+@account_app.command("remove")
+def account_remove(
+    host: Annotated[str, typer.Argument(help="The portal's host.")],
+    member: Member = "local",
+    data_dir: DataDir = None,
+    mode: Mode = RunMode.LAPTOP,
+    keyring_flag: UseKeyring = None,
+) -> None:
+    """Forget a portal account and delete its password from the vault."""
+    clean = _host(host)
+    _ref(member, "portal/check")
+    runtime = Runtime.create(data_dir, mode)
+    removed = asyncio.run(
+        _with_book(runtime, keyring_flag, lambda book: book.remove(member, clean))
+    )
+    if not removed:
+        typer.echo(f"no account for {clean}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"removed the account for {clean}")

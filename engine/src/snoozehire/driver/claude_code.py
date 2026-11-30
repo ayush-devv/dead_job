@@ -423,17 +423,24 @@ class ClaudeCodeDriver:
 
     async def cancel(self, member_id: str | None = None) -> int:
         """Kill the running ``claude`` processes of one member (every member when None):
-        the kill switch (H7). Each killed step returns a ``cancelled`` error result."""
+        the kill switch (H7). Each killed step returns a ``cancelled`` error result.
+
+        A runner that can kill its own runs (a member's worker supervisor) is always
+        asked to, even when this process holds no task for the member: a run started
+        before an engine restart keeps running in the worker, with its tokens revoked,
+        until the supervisor kills it. Returns the larger of the local and remote
+        counts (the same run is usually counted on both sides)."""
         members = list(self._active) if member_id is None else [member_id]
         tasks = [t for m in members for t in self._active.get(m, ()) if not t.done()]
         for task in tasks:
             task.cancel()
-        if tasks and isinstance(self._runner, CancellableRunner):
+        remote = 0
+        if isinstance(self._runner, CancellableRunner):
             try:  # a worker supervisor kills the remote process itself
-                await self._runner.cancel_all()
+                remote = await self._runner.cancel_all()
             except Exception:
                 _log.exception("could not cancel the worker's runs")
-        return len(tasks)
+        return max(len(tasks), remote)
 
     async def _launch(
         self,
@@ -589,7 +596,9 @@ class ClaudeCodeDriver:
                 stdin=prompt.user,
                 timeout_s=spec.timeout_s,
             )
-            if process is None:
+            # A worker supervisor reports a run it killed itself (``RemoteRunResult``):
+            # the kill switch engaged in this or another engine process (H7).
+            if process is None or getattr(process, "cancelled", False) is True:
                 return StepResult.failed(
                     StepStatus.ERROR,
                     f"{CANCELLED}: the kill switch stopped this run (H7)",

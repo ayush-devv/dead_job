@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets as _secrets
+from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
 from pydantic import SecretStr
@@ -185,6 +187,9 @@ class VaultAccountService:
 
     Creation is opt-in (autonomy ``account_creation``), keyed by
     :meth:`IdempotencyKey.for_account` and capped by ``account_creations_per_day``.
+    ``persist`` stores a created account durably (the engine's portal account table);
+    it runs before the creation is marked done, so a failure releases the key and
+    removes the generated password instead of losing the account for good.
     """
 
     def __init__(
@@ -194,11 +199,13 @@ class VaultAccountService:
         *,
         email: str | None = None,
         auto_create: bool = False,
+        persist: Callable[[PortalAccount], Awaitable[object]] | None = None,
     ) -> None:
         self._secrets = secrets
         self._policy = policy
         self._email = email
         self._auto_create = auto_create
+        self._persist = persist
         self._accounts: dict[tuple[str, str], PortalAccount] = {}
 
     def add(self, account: PortalAccount) -> None:
@@ -237,12 +244,6 @@ class VaultAccountService:
         except SnoozeHireError:
             return None
         ref = SecretRef(member_id=member_id, name=f"portal/{host}/password")
-        try:
-            await self._secrets.put(ref, SecretStr(_secrets.token_urlsafe(18) + "!A1"))
-        except Exception:
-            await self._policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
-            raise
-        await self._policy.complete(auth, SideEffectOutcome.DONE)
         account = PortalAccount(
             member_id=member_id,
             host=host,
@@ -250,5 +251,19 @@ class VaultAccountService:
             password_ref=ref,
             created_by_engine=True,
         )
+        try:
+            await self._secrets.put(ref, SecretStr(_secrets.token_urlsafe(18) + "!A1"))
+        except Exception:
+            await self._policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
+            raise
+        if self._persist is not None:
+            try:
+                await self._persist(account)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    await self._secrets.delete(ref)
+                await self._policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
+                raise
+        await self._policy.complete(auth, SideEffectOutcome.DONE)
         self.add(account)
         return account

@@ -22,6 +22,7 @@ from .ports import (
     ConfigStore,
     HealthProbe,
     MemberDirectory,
+    PortalAccounts,
     ResumeImporter,
     RunController,
     SignInLauncher,
@@ -59,6 +60,9 @@ class ConsoleDeps:
     fact_banks: FactBankProvider | None = None
     """The versioned fact bank, for the years per skill on the profile step (ON9)."""
     sign_in: SignInLauncher | None = None
+    accounts: PortalAccounts | None = None
+    """The member's portal accounts for sign-in (BF4, B5), edited on the settings page;
+    None hides the section."""
     sheet_sync: SheetSync | None = None
     whatsapp_webhook: WhatsAppWebhook | None = None
     lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None

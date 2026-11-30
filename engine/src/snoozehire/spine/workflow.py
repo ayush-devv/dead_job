@@ -44,7 +44,7 @@ layer inside the browser's ``submit_application`` (idempotency key, caps, kill s
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from enum import StrEnum
 from typing import cast
 
@@ -516,6 +516,39 @@ class JobWorkflow:
         return {"status": result.status.value, "detail": result.reason[:500]}
 
     # ------------------------------------------------------------------ prepare
+
+    async def prepare_resume(
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        *,
+        guard: Callable[[], Awaitable[None]],
+    ) -> Provenance:
+        """The opportunity's tailored, parse-checked resume, without applying (C5-C10).
+
+        For routes this workflow does not apply on, such as an "email me" post whose
+        message attaches the tailored resume (O3). The stored provenance when the ATS
+        loop already ran for the opportunity; otherwise one loop now, inline, on a
+        metered driver (T7 budgets) whose ``guard`` runs before every model step (the
+        caller's kill switch and pause check, H7). Marks the opportunity ``prepared``.
+
+        Raises :class:`~snoozehire.contracts.errors.Parked` (``AtsLoopFailed``
+        included) when no resume can be made, :class:`~snoozehire.spine.steps.RetryLater`
+        on a failed model step, and whatever ``guard`` raises."""
+        stored = await self._s.provenance.get(member_id, opportunity_id)
+        if stored is not None:
+            return stored
+        config = self._s.config.get(member_id)
+        metered = MeteredDriver(
+            self._s.driver,
+            self._s.policy,
+            member_id=member_id,
+            opportunity_id=opportunity_id,
+            budgets=config.budgets,
+            known_portal=True,
+            guard=guard,
+        )
+        return await self._prepare(InlineStepRunner(), member_id, opportunity_id, config, metered)
 
     async def _prepare(
         self,
