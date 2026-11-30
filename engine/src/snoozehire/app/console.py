@@ -29,7 +29,10 @@ console's ports on the real engine: the SQL store, policy, audit log and vault, 
   authorization per country and the standing answers the screener and the answer
   provider read (ON3, ON4, ON11, BF13).
 
-The schema must exist (``snoozehire store migrate``); nothing here migrates.
+On a laptop the console brings the schema up to date when it starts (Alembic, with a
+backup first when the database already holds data, IN4): nothing else in the laptop
+setup migrates, and a fresh install has no tables. A team server migrates explicitly
+(``server install`` / ``server update`` run ``snoozehire store migrate``).
 """
 
 from __future__ import annotations
@@ -762,6 +765,9 @@ def build_console(
 
     @asynccontextmanager
     async def lifespan() -> AsyncGenerator[None]:
+        if mode is RunMode.LAPTOP:
+            # A fresh laptop install has no tables; upgrade() backs up existing data first.
+            await engine.prepare(migrate=True)
         await runtime.start()
         try:
             yield

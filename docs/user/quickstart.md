@@ -22,6 +22,10 @@ snoozehire doctor --install-browsers   # downloads Chromium, then checks everyth
 
 From a checkout instead of PyPI: `uv tool install ./engine` in the repo root.
 
+If `snoozehire` is "command not found" afterwards, uv's tool folder is not on your
+PATH yet: run `uv tool update-shell`, then open a new terminal and restart Claude Code
+(the plugin starts `snoozehire mcp serve` from the same PATH).
+
 The plugin runs this installed `snoozehire` (also as its MCP server, `snoozehire mcp
 serve`); Claude Code never downloads it at session start. Upgrade on purpose with
 `uv tool upgrade snoozehire`.

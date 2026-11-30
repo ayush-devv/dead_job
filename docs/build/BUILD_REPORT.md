@@ -404,6 +404,11 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - The engine runs inside `snoozehire console serve`, but `/snoozehire:setup` and the quickstart only ran `console open`, which opened a dead page.
   - `console open` now checks the port and says how to start the console.
   - The setup command and the quickstart ("Start the engine") now cover starting it, along with the first-run order: `dry_run`, then one real application, then higher caps.
+- **A fresh laptop install could not start.**
+  - `console serve` crashed at startup with `no such table: kill_switches`. Nothing in the laptop setup ran `snoozehire store migrate`, and every console test migrated first, which hid the problem.
+  - The laptop console now migrates on startup (backup first when there is data). A server still migrates through `server install`/`update`.
+  - Checked by starting the real `console serve` on an empty data directory: `/login` returns 200, a second start works, `doctor` reports schema 0003, and no keychain items are created.
+  - Regression test: `engine/tests/e2e/test_console_fresh_start.py`. It fails without the fix.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
 
 ### 7.1 Fix before the live checklist

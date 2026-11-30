@@ -58,6 +58,6 @@ The requirements involved: TM5, E6, E7, H7, H8, Q9 (a sheet + WhatsApp), ADR-000
   - `EngineResumeImporter`;
   - `EngineHealthProbe`.
 
-  The schema must exist first (`snoozehire store migrate`). `ConsoleSettings.data_dir` carries `--data-dir`.
+  On a laptop the console's startup brings the schema up to date (Alembic, with a backup first when the database holds data), because nothing else in the laptop setup migrates. On a server the schema must exist first: `server install` and `server update` run `snoozehire store migrate`. `ConsoleSettings.data_dir` carries `--data-dir`.
 - **Persistence.** `NotificationLog` is the `notification_log` table (`SqlNotificationLog`, migration 0003): alerts, dismissals and per-channel dedupe survive a restart, and old records are pruned with the other third-party data (PV3). The runtime's maintenance timer sends each member's daily digest at `notify.digest_hour`; the digest's key is the local date, so a restart never mails a second one.
 - **Still in memory.** `DigestQueue` (items queued for today's digest are lost on a restart) and `SeenMessages` (a WhatsApp retry delivered across a restart can be handled twice; every command is idempotent).
