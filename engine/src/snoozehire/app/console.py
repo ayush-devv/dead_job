@@ -53,13 +53,16 @@ from filelock import FileLock
 from sqlalchemy import text
 
 from snoozehire.adapters.base import needs_answer_question
+from snoozehire.browser.cookies import LINKEDIN_SESSION_COOKIE, has_live_cookie
+from snoozehire.browser.runtime import default_profile_dir
+from snoozehire.browser.settings import BrowserMode
 from snoozehire.config import FileConfigProvider
 from snoozehire.config.paths import DATABASE_FILE, kek_path, member_dir
 from snoozehire.console.context import ConsoleDeps
 from snoozehire.console.ports import ProposedFact, ResumeImportSummary, RunRefused
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.console.wiring import default_data_dir
-from snoozehire.contracts._base import MemberId, OpportunityId
+from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.config import (
     MemberInfo,
     MemberRole,
@@ -665,8 +668,11 @@ class EngineHealthProbe:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    async def check(self, member_id: MemberId | None) -> list[ConnectorHealth]:
-        """The store, and for a member their mailbox and Claude token."""
+    async def check(
+        self, member_id: MemberId | None, *, live: bool = True
+    ) -> list[ConnectorHealth]:
+        """The store, and for a member their LinkedIn session; with ``live`` also their
+        mailbox login and Claude token, which take seconds (the setup pages skip them)."""
         results: list[ConnectorHealth] = []
         try:
             async with self._engine.db.session() as session:
@@ -676,6 +682,11 @@ class EngineHealthProbe:
             results.append(ConnectorHealth(name="store", ok=False, detail=type(exc).__name__))
         if member_id is None:
             return results
+        linkedin = await self._linkedin(member_id)
+        if linkedin is not None:
+            results.append(linkedin)
+        if not live:
+            return results
         mail = self._engine.mail(member_id)
         if mail is not None:
             results.append(await mail.health())
@@ -683,6 +694,24 @@ class EngineHealthProbe:
         if isinstance(driver, ClaudeCodeDriver | WorkerDriver):
             results.append(await driver.check(member_id))
         return results
+
+    async def _linkedin(self, member_id: MemberId) -> ConnectorHealth | None:
+        """Signed in to LinkedIn in the member's persistent profile (a cookie check, no
+        browser). None for a worker's browser (CDP) or an ephemeral one: not knowable
+        from here."""
+        try:
+            settings = self._engine.sessions.browser_settings(member_id)
+        except Exception:
+            return None
+        if settings.mode is not BrowserMode.PERSISTENT:
+            return None
+        profile = settings.profile_dir or default_profile_dir(
+            self._engine.settings.data_dir, member_id
+        )
+        host, name = LINKEDIN_SESSION_COOKIE
+        signed_in = await asyncio.to_thread(has_live_cookie, profile, host, name, now=utc_now())
+        detail = "signed in" if signed_in else "not signed in in the SnoozeHire browser"
+        return ConnectorHealth(name="linkedin", ok=signed_in, detail=detail)
 
 
 def open_database(settings: EngineSettings) -> Database:

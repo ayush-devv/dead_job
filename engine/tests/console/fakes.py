@@ -227,8 +227,11 @@ class StaticHealthProbe:
     ) -> None:
         self._server = list(server)
         self._member = {k: list(v) for k, v in (member or {}).items()}
+        self.calls: list[tuple[str | None, bool]] = []
+        """(member, live) of every check."""
 
-    async def check(self, member_id: str | None) -> list[ConnectorHealth]:
+    async def check(self, member_id: str | None, *, live: bool = True) -> list[ConnectorHealth]:
+        self.calls.append((member_id, live))
         if member_id is None:
             return list(self._server)
         return list(self._member.get(member_id, []))

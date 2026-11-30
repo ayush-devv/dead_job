@@ -401,6 +401,14 @@ def test_linkedin_status_comes_from_health(laptop: TestClient, env: Env) -> None
     assert response.headers["location"] == "/setup/alerts"
 
 
+def test_setup_pages_run_only_the_local_health_checks(laptop: TestClient, env: Env) -> None:
+    # A mailbox login plus a Claude call made every setup click take ~8 s.
+    for path in ["/setup", *(f"/setup/{s.slug}" for s in STEPS)]:
+        assert laptop.get(path).status_code == 200, path
+    assert env.health.calls
+    assert all(live is False for _, live in env.health.calls)
+
+
 def test_alerts_step_saves_notify_and_sheet(laptop: TestClient, env: Env) -> None:
     token = csrf_of(laptop, "/setup/alerts")
     response = laptop.post(

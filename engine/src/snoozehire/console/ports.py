@@ -181,8 +181,12 @@ class HealthProbe(Protocol):
     """Connector health checks (ON7). ``member_id`` None means server-wide checks only;
     results never include secret values (SEC1)."""
 
-    async def check(self, member_id: MemberId | None) -> list[ConnectorHealth]:
-        """Run the checks and return one result per connector."""
+    async def check(
+        self, member_id: MemberId | None, *, live: bool = True
+    ) -> list[ConnectorHealth]:
+        """Run the checks and return one result per connector. ``live=False`` runs only
+        the local checks (no mailbox login, no model call): what a page shown on every
+        click can afford."""
         ...
 
 

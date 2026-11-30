@@ -421,6 +421,10 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - Shop promotions ("Save up to ₹8,000 with your offer from Google Play") matched the offer rule ("your offer from"). Promotion phrases in the subject are now noise, checked before the decision rules; real offer subjects still classify as offers.
   - Alerts and the digest are now HTML emails with the plain text as their alternative. An alert shows the sender, the time received in the member's zone, any deadline and a readable start of the mail. Snippets drop the `<[link]>` placeholders (`mail.otp.readable_snippet`), and every value is HTML-escaped.
   - Tests: `engine/tests/mail/test_rules.py`, `engine/tests/mail/test_units.py`, `engine/tests/console/test_email_notifier.py`.
+- **Every setup page took about 8 seconds, and the LinkedIn step could never show as done.**
+  - The checklist ran the full health probe on every page: a live IMAP/SMTP login and a Claude token call. It used only one result from it, `linkedin`, and the real probe never produced that one.
+  - Fix: `HealthProbe.check(member_id, live=False)` runs only the local checks. Setup uses it, and pages now load in about 10 ms. The probe now reports `linkedin` from the member's persistent browser profile: an unexpired `li_at` cookie in Chromium's cookie database, read-only, names and expiry only (`browser/cookies.py`). The admin page and `doctor` still run the live checks; `doctor` shows LinkedIn as a warning until the member signs in.
+  - Tests: `engine/tests/browser/test_cookies.py`, `engine/tests/e2e/test_console_health.py`, `engine/tests/console/test_setup.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
 
 ### 7.1 Fix before the live checklist

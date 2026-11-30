@@ -152,7 +152,8 @@ async def _profile_done(deps: ConsoleDeps, member_id: str) -> bool:
 
 
 async def _status(deps: ConsoleDeps, member_id: str, config: SnoozeHireConfig) -> dict[str, bool]:
-    health = {h.name: h.ok for h in await deps.health.check(member_id)}
+    # Local checks only: a mailbox login and a model call took ~8 s on every setup click.
+    health = {h.name: h.ok for h in await deps.health.check(member_id, live=False)}
     mail_secret = SecretRef(member_id=member_id, name=config.mail.app_password_secret)
     submitted = await deps.store.list_for_member(member_id, states=POST_SUBMIT_STATES, limit=500)
     imported = any(
