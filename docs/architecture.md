@@ -1,6 +1,6 @@
 # SnoozeHire Architecture
 
-_Last updated: 2026-11-29 · **Status: Final v1.0**, all 11 decisions accepted, pending the build spikes (§8) · Code: [github.com/ayush-devv/dead_job](https://github.com/ayush-devv/dead_job) · License: Apache-2.0_
+_Last updated: 2026-11-30 · **Status: Final v1.0, built and tested offline** (multi-agent build, 30 November 2026; see the [build report](build/BUILD_REPORT.md)). Not yet verified live: spikes S2, S3, S5 and S6, S4 on real portals, and the team pilot are open (§8, §10) · Code: [github.com/ayush-devv/dead_job](https://github.com/ayush-devv/dead_job) · License: Apache-2.0_
 
 ## 1. Goals and scope
 
@@ -48,6 +48,7 @@ flowchart TB
   subgraph host["Home or office Linux server, Docker Compose"]
     subgraph eng["Engine container, trusted"]
       console["Web console: FastAPI and HTMX"]
+      hook["WhatsApp webhook app, own port 8767"]
       spine["Spine: DBOS workflows, queues, schedules"]
       tools["MCP tool server, one token per job"]
       gate["Policy and submit gate"]
@@ -63,7 +64,7 @@ flowchart TB
     end
   end
   ts["Tailscale serve and funnel"] --> console
-  ts -->|"public: WhatsApp webhook only"| console
+  ts -->|"funnel, public: WhatsApp webhook only"| hook
   spine --> sup
   sup --> runs
   runs -->|"scoped engine tools"| tools
@@ -76,7 +77,7 @@ flowchart TB
   spine --> store
 ```
 
-**Laptop mode:** the same engine package runs locally (`uv tool install snoozehire`) with SQLite in the user data directory, OS-keychain secrets and local Playwright Chromium. The Claude Code plugin (conductor skill + `.mcp.json`) drives it with the user's own `/login`.
+**Laptop mode:** the same engine package runs locally (`uv tool install snoozehire`) with SQLite in the user data directory, OS-keychain secrets and local Playwright Chromium. `snoozehire console serve` hosts the engine runtime (tool server, DBOS spine, schedules, maintenance). Job runs call `claude -p` locally with the token from `claude setup-token`, stored in the keychain at setup, exactly as on the server. The Claude Code plugin is a thin conductor that runs with the user's own `/login`. Its commands call the `snoozehire` CLI or open the console. Its `.mcp.json` runs `snoozehire mcp serve`, a **read-only** stdio server (status, parked jobs) that exposes no job tools (build note, §10).
 
 ## 4. Engine components (C4 L3)
 
@@ -104,7 +105,8 @@ sequenceDiagram
   participant B as Member browser
   participant G as Gmail
   S->>E: next job for member M, check caps, budget and kill switch
-  S->>R: tailor run, fresh context, fact bank only
+  S->>S: BF1 plain HTTP check that the posting is still open
+  S->>R: tailor run, fresh context, fact bank only, best resume track
   R-->>S: tailored resume
   S->>S: code ATS score, then a separate evaluator run, retry at most 3 rounds
   S->>R: apply run with J-scoped engine tools
@@ -159,7 +161,7 @@ sequenceDiagram
 |---|---|---|---|
 | Apply | Portal or LinkedIn down → retry with backoff (BF9), then park. Claude down → spine pauses the queue, resumes later | Confirmation not detected → `unknown`, re-check before any retry, never resubmit blindly | Caps stop it; the queue limits concurrency |
 | OTP | Gmail down → 2 reads, then park "needs code" | Wrong code → one retry from the next email, then park | n/a (≤ applications) |
-| Outreach | SMTP error → retry once (same idempotency key), then mark failed | Bounce spike → auto-pause (S6) | Daily cap |
+| Outreach | Provable SMTP failure → retry once (same idempotency key and Message-ID), then mark failed. Connection lost after sending → `uncertain`, never resent | Bounce spike → auto-pause (S6) | Daily cap |
 | Monitor | IMAP or LinkedIn down → next scheduled check; no data loss (deduped by ID) | Misclassification → QA3 eval gate; offer, interview and assessment favour recall | Batches, cheap model |
 | Scheduling | Server off → missed window caught up next time; workflows resume (DBOS) | Corrupt database → nightly backup restore | Members spread over the window |
 | Tokens | Member's Claude token invalid or expired → that member's runs park, alert sent; others unaffected | n/a | Per-member limits, not pooled |
@@ -175,6 +177,11 @@ sequenceDiagram
 | S5 | Tailscale serve identity headers → console login; Funnel only on the webhook path | Member identified without a separate login; nothing else public | Built-in login with TOTP |
 | S6 | Laptop plugin mode | One application with `/login` on macOS, Windows and Linux | Fix the packaging (ADR-0011) |
 
+**Spike status after the offline build (30 November 2026).** No `docs/spikes/Sx.md` reports exist yet. The build checked what it could without real accounts:
+- **S1, partly verified (macOS only).** Real DBOS 3.7 on SQLite holds the per-member LinkedIn limit (1) and the server limit (3) across 4 members. A `kill -9`-style crash (`os._exit(9)`) resumes without redoing a finished step. Schedules register with each member's time zone. Not verified: durable sleep (not used), schedules actually firing on the clock, Windows and Linux, and Postgres.
+- **S4, verified on the testbed only.** On the testbed, the gate refuses submit-like controls and Enter, `submit_application` is the only submit path, the BF2 backstop catches the hidden-submit "Next", off-domain navigation and typing are refused, and confirmation is detected. Real unknown portals are still to do. A dry run now stops before the first step post, so a real-portal dry run checks only step 1 of a multi-page form.
+- **S2, S3, S5 and S6 need real accounts or hardware.** They are on the manual live checklist in the build report. S6's pass condition changes: laptop job runs use a stored `setup-token`, not `/login` (§10).
+
 The detailed stage plan, tasks, test strategy and estimates are in [`implementation-plan.md`](implementation-plan.md).
 
 **Build order after the spikes** (sequencing, not phased releases):
@@ -189,3 +196,20 @@ The detailed stage plan, tasks, test strategy and estimates are in [`implementat
 
 ## 9. Open items
 - None at the architecture level. Implementation details are settled during the spikes and the build, and changes to locked requirements go through `requirements.md` §12.
+- The build's open gaps and the manual live checklist are in [`build/BUILD_REPORT.md`](build/BUILD_REPORT.md).
+
+## 10. Build notes: where the build deviates (30 November 2026)
+
+The decisions above stand. These are the deviations that change the picture on this page. The details are in each ADR's "Build notes" section.
+
+| Area | What was built instead | ADR |
+|---|---|---|
+| Laptop driver | No separate plugin driver with per-job subagents. Laptop mode runs the server's `ClaudeCodeDriver` locally with a stored `setup-token`. The plugin is a conductor (CLI commands, console, a read-only stdio MCP server `snoozehire mcp serve`). `.mcp.json` runs the installed command, not `uvx snoozehire mcp` | [0001](adr/0001-orchestration-model.md), [0003](adr/0003-agent-architecture-layers.md), [0011](adr/0011-packaging-and-deployment.md) |
+| Engine process | `snoozehire console serve` is the engine's long-running process (and the engine container's command). It starts the MCP tool server, the DBOS spine, every member's schedules and a maintenance timer (keep-awake, retention, digest, sheet sync) | [0001](adr/0001-orchestration-model.md) |
+| Queues | DBOS 3.7 rejects deduplication on partitioned queues. The spine enforces one active workflow per opportunity itself. One queue: server limit 3, one LinkedIn job per member; the "≤2 other portals per member" sizing note is not enforced. The DBOS app version is pinned (`snoozehire-spine-1`) | [0001](adr/0001-orchestration-model.md) |
+| Public webhook | The WhatsApp webhook is a separate ASGI app on its own port (8767). Tailscale Funnel points there; the console has no `/webhooks` route in any mode | [0008](adr/0008-console-and-notifications.md) |
+| Submit gate | Stricter than decided in most places: same-document links, containers, iframes, frameless requests, redirects off the pin, tenant pinning on multi-tenant ATS hosts, answer provenance for tier-2 typing, and OTP target shape. One relaxation: a `type=submit` control whose whole name is a plain step ("Next", "Continue", "Verify code") may be pressed outside a review step. A dry run sends no step at all. The BF2 backstop consumes the key with `record_performed` | [0005](adr/0005-browser-and-submit-gating.md) |
+| Mail | The caller (outreach, notifier) authorises each send; the connector refuses any non-deterministic Message-ID. OTP reads are gated twice (browser and connector). OTP mail must pass DMARC or aligned DKIM, read from a trusted `Authentication-Results` header. Only a provable SMTP failure is retried; an uncertain send is never resent | [0006](adr/0006-gmail-access-and-otp.md) |
+| Storage | The profile, fact bank, Q&A bank, resume artifacts and provenance are versioned files under `<data_dir>/members/<id>/`, not SQL tables. Resume tracks live in the member's config. Postgres is coded but untested (no nightly Postgres CI yet) | [0009](adr/0009-data-model-and-storage.md) |
+| Notifications | Email alerts go through the policy layer as self-notices; safety alerts (kill switch, pause, invalid token) pass the kill switch they report. WhatsApp is gated by the notification dispatcher, not the policy service | [0007](adr/0007-security-model.md), [0008](adr/0008-console-and-notifications.md) |
+| Server CLI | `snoozehire server member add/remove/list`; `update` pulls and pins images before it stops, backs up and migrates | [0011](adr/0011-packaging-and-deployment.md) |

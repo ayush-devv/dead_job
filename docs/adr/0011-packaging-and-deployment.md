@@ -56,7 +56,8 @@ The requirements involved: TM1 (a one-command server install), TM8 and IN1–IN5
 - **Open gaps.**
   - The PyPI name `snoozehire` must be registered by the project before the first public release (owner step). Until then `uv tool install snoozehire` could resolve someone else's package.
 - **Plugin MCP entry (review fix).** `.mcp.json` runs the locally installed `snoozehire mcp serve` (read-only stdio server, ADR-0003 build notes) instead of `uvx snoozehire mcp`. `uvx` resolved an unpinned package from PyPI at every session start, and `snoozehire mcp` was not a stdio server. The engine is installed once, on purpose (`uv tool install`), and upgraded the same way.
-  - The spine scheduler does not yet call `KeepAwakeController.update` (H10).
-  - Server-mode tier-2 runs still use the local subprocess runner. Routing each member's `claude -p` to their worker through `SupervisorProcessRunner` (`workers.json`) is not wired, so tier-2 (unknown-portal) runs need the claude CLI in the engine image until it is.
 - **Members (integration).** The console in the engine container reads members from deploy's `data/server.yaml` (`SNOOZEHIRE_SERVER_CONFIG`), which `snoozehire server member add` writes; those entries win over console edits on every start. The tool server binds where the compose file says (`SNOOZEHIRE_MCP_HOST/PORT/ALLOWED_HOSTS`).
-  - The kill switch does not yet call `SupervisorProcessRunner.cancel_all()` on the worker endpoints.
+- **Gaps from integration, closed in the review rounds** (see `docs/build/BUILD_REPORT.md`):
+  - Keep-awake (H10): the runtime's maintenance timer calls `KeepAwakeController.update_any` with every active member's run window in laptop mode (8e147c0).
+  - Server-mode runs: each member's `claude -p` runs go to their own worker through `WorkerDriver` and `SupervisorProcessRunner` (`workers.json`), with the worker-reachable `mcp_url` (78019e8, b870693).
+  - Kill switch: engaging it cancels in-flight runs, including `SupervisorProcessRunner.cancel_all()` on the member's worker even with no local task (26e3d40, 1866f1a).

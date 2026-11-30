@@ -1,0 +1,494 @@
+# SnoozeHire build report
+
+_30 November 2026 · branch `main` · built on `d1946ab` (this report is the next commit) · **nothing has been pushed**_
+
+## 1. Summary
+
+The automated multi-agent build (`docs/build/BUILD_BRIEF.md`) is finished for everything that can be built and tested offline: implementation-plan Stages 0–11 plus the offline parts of Stage 12 (evals, threat model, user docs).
+
+| Check (as CI runs it, `SNOOZEHIRE_STRICT_CLI=1`) | Result on 30 November 2026 (macOS, Python 3.12.8) |
+|---|---|
+| `uv run pytest` | **2815 passed, 0 failed, 24 deselected** (the `-m live` tests), 363 s |
+| `uv run pyright` (strict, whole repo, pyright 1.1.414) | **0 errors, 0 warnings, 0 informations** |
+| `uv run ruff check .` | All checks passed |
+| `uv run ruff format --check .` | 593 files already formatted |
+| `uv run snoozehire --version` | `snoozehire 0.1.0.dev0` |
+| `uv lock --check` | lock file up to date (137 packages) |
+
+Each number above comes from one run on 30 November 2026, with no reruns. CI on Windows and Ubuntu has never run, because nothing has been pushed.
+
+**Where it stands:**
+- §5 covers all 174 requirement and constraint IDs in `docs/requirements.md` (K1–K6 included). **148 are done**, 16 are partial, 6 are live-only, 2 are missing (C9, BF26) and 2 are deferred by the requirements themselves (M2, BF27). Many "done" rows still need a live check from §8.
+- The code is offline-complete. It has **not** been run against a real account, portal, mailbox, LinkedIn or server. §8 lists the manual live steps.
+- **Before any live step,** add a production switch for `browser.live` (§7.1, item 1). Without it, the running engine cannot reach any real host.
+
+## 2. How the build ran
+
+| Phase | Result | Commits |
+|---|---|---|
+| Foundation | uv workspace, packaging, contracts (`engine/src/snoozehire/contracts/`), CLI auto-discovery, test fixtures and network guard, CI (3 OSes + DCO), repo docs | `cb04e35` |
+| 10 module builders (in parallel) | core, spine, resume, browser, mail, discovery, outreach, console, testbed, deploy; each on `build/<module>` | 10 merge commits |
+| Integration | All branches merged with no conflicts. Contract change requests applied. Composition root `snoozehire.app` built. 16 end-to-end tests added. ADR build notes written | `e86ea6d`, `f74c4c2`, `0ba0eea` |
+| Review round 1 (5 lenses) + fixes | privacy, browser gate, spine recovery, policy, mail/outreach/notify, engine wiring, console wiring, console, plugin/deploy | `e476c87` … `f57457c` |
+| Review round 2 + fixes | QA1 answer tracing, BF1 in the workflow, gate hardening (disguised submits, dry run, frameless requests, redirects, OTP targets), tracks and formats, portal accounts, outreach resume, PV4, PV6, H5 run reports, worker kill switch | `e441fe5` … `d1946ab` |
+
+The fix rounds took every high and medium finding. Low findings were not taken; they are listed in §7.2. Before this report, main had 79 commits, all by the repo-local no-reply identity. Every non-merge commit since the build started is signed off (DCO). The 5 design commits from before the build are not, but the CI DCO job checks pull requests only.
+
+## 3. What was built
+
+About 65,000 lines of Python in 288 source files under `engine/src/snoozehire/`, plus about 53,000 lines of tests (`engine/tests/`, `testbed/tests/`).
+
+| Area | Packages | What it does |
+|---|---|---|
+| Contracts | `contracts/` | Pydantic models and Protocols for jobs, adapters, connectors, driver (with `FakeDriver`), resume, tools, policy, config and errors. Adapter contract version 1.0 (X5) |
+| Core | `store/ vault/ policy/ config/`, `engine/alembic/` | SQLAlchemy 2 store, member-scoped repositories, 3 Alembic migrations with a backup before migrating. Envelope-encryption vault (keyring on laptops). Policy service: caps, per-source daily budgets, the shared LinkedIn action budget, T7 budgets, idempotency keys, kill switch, auto-pause, autonomy switches. Validated YAML config |
+| Spine | `spine/ driver/ mcp/` | DBOS job workflow per opportunity: plan → BF1 posting check → ATS loop → apply → record. Crash recovery with an apply marker and key reconciliation. Per-member and server-wide queue limits, schedules, run windows. `ClaudeCodeDriver` (`claude -p`, clean config dir, engine tools only) and `MeteredDriver` (T7). MCP tool server over loopback HTTP with per-job tokens. Read-only stdio conductor server (`snoozehire mcp serve`) |
+| Resume | `profile/ tailoring/ scoring/ render/` | Import (PDF, DOCX, LaTeX, Markdown) into a fact bank, by script and AI. Versioned profile, standing answers, Q&A bank, country packs, converters. JD extraction, tailoring, machine fabrication check, deterministic ATS scorer, separate evaluator. PDF and DOCX rendering with a parse check |
+| Browser | `browser/ adapters/` | Gated session (submit gate, domain and tenant pinning, BF2 backstop, answer provenance, secret scrubbing), tier-2 `observe/act/extract`, evidence, BF1 check, wall detection, LinkedIn budget and warning detection. Tier-1 adapters: testbed, Greenhouse, Lever, Ashby, Workday, LinkedIn Easy Apply. X6 proposal writer |
+| Mail | `mail/` | IMAP/SMTP connector: read-only `BODY.PEEK`, scoped and authenticated OTP fetch, deterministic Message-IDs, sent log. Job-mail monitor with rules plus a tool-less classifier. Fake IMAP/SMTP servers in `engine/tests/mail/fakes/` |
+| Discovery | `discovery/ screening/` | LinkedIn search, JobSpy boards (incl. Naukri, no proxies), job-alert emails, public ATS board APIs. Cross-source dedup (X8), ghost and repost observations, prior-history import. Screening: role, level, years, stack match, work authorization, locations (LOC1–7), salary, blocklist, cooldown |
+| Outreach | `collector/ outreach/ inbox/` | LinkedIn post collector, classifier, routing, scam flags. Contact finding and Reacher verification, genuineness check, drafting under the fact-bank rule with the tailored resume attached. Gated sending, follow-ups, reply handling, durable SQL store. LinkedIn inbox reader |
+| Console | `console/ notify/` | FastAPI + Jinja2 console: setup wizard (resume + AI read, roles, cities, profile and standing answers, salary, Claude token, Gmail, LinkedIn, past applications), settings (caps, resume tracks, portal accounts), monitoring sheet with funnel and CSV/XLSX/JSON export, Needs attention, run controls, admin. Email, WhatsApp Cloud API and console notifiers; signed webhook; hourly Google Sheets sync |
+| Engine wiring | `app/`, `doctor/` | `build_engine` composition root. `EngineRuntime` (tool server, DBOS spine, every module's schedule, maintenance timer for keep-awake, retention, digest and sheet sync). Worker routing for the team server. `snoozehire doctor` |
+| Deploy | `server/`, `worker/`, `deploy/`, `plugin/`, `skills/`, `docs/user/`, `docs/security/` | Engine and worker Dockerfiles, compose templates, run supervisor. `snoozehire server install/update/rollback/member`, encrypted backups, keep-awake helpers. Claude Code plugin (10 commands, hooks, conductor skill). 16 skills in `skills/`, 7 of them portal playbooks (Ashby, Greenhouse, Lever, LinkedIn, testbed, unknown, Workday). User docs and threat model |
+| Testbed | `testbed/` | "Acme Careers" FastAPI portal: multi-step form, upload, email OTP (code and link), review then submit. Traps: hidden-submit Next, closed posting, prompt injection, CAPTCHA, bot wall. Plus a LinkedIn-like site and 35 HTML snapshots |
+
+## 4. Test and type-check results
+
+**Tests per area** (collected; live tests in brackets, deselected by default):
+
+| Area | Tests | Area | Tests |
+|---|---|---|---|
+| contracts | 132 | mail | 230 (+3 live) |
+| cli | 7 | discovery | 325 (+3 live) |
+| core | 158 (+1 live) | outreach | 241 (+3 live) |
+| spine | 310 (+3 live) | console | 317 (+2 live) |
+| resume | 235 (+2 live) | deploy | 309 (+4 live) |
+| browser | 302 (+3 live) | e2e | 100 |
+| testbed | 143 | repo-wide (privacy guard, network guard) | 6 |
+
+Total: **2815 run, 24 live**.
+
+**End-to-end tests** (`engine/tests/e2e/`, 100 tests). All use the testbed, the fake mail servers and `FakeDriver`, with no network beyond localhost. They cover these flows:
+- **Apply:** a discovered job is screened, tailored and submitted exactly once. The flow includes the OTP from the fake mailbox, confirmation detection and saved evidence.
+- **Traps:**
+  - the hidden-submit Next, caught by the backstop with no duplicate;
+  - injection pages, blocked by pinning;
+  - CAPTCHA and the bot wall, both parked;
+  - a closed posting, closed by BF1 before any browser;
+  - invented tier-2 answers, refused (QA1);
+  - dry runs and held runs, which never submit;
+  - non-Latin company names.
+- **Policy:** the kill switch before a run, during a run, on the worker and from another process; pauses; daily and company caps.
+- **Durable spine:** applies once, then halts.
+- **Modules:** discovery, collector, mail monitor and LinkedIn inbox runners; outreach end to end with follow-up and opt-out.
+- **Notifications:** WhatsApp, webhook, digest and sheet wiring.
+- **Setup and accounts:** portal accounts (Workday sign-in from the vault), the profile step and the BF13 filter, AI resume import.
+- **Other:** worker routing, doctor, tier-2 skills.
+
+**Evals (OS5, offline):**
+
+| Eval | Requirement | Result | Note |
+|---|---|---|---|
+| Post classifier | QA2 | Precision ≥0.95, recall ≥0.9 on 40 labelled posts | With an accurate and an adversarial scripted model |
+| Mail pre-classifier | QA3 | 101/101; offer, interview and assessment recall 1.0 | The set was written alongside the rules, so the score is optimistic |
+| JD extractor | QA4 | 98.75% field-level on 10 JDs | Heuristic extractor; the real-model eval is a live test |
+| Fabrication check and scorer | QA1, C3, BF18 | Unit and e2e tests | |
+
+**Live tests (24, `pytest -m live`, skipped by default):** browser (3), console (2), core vault (1), deploy (4), discovery (3), mail (3), outreach (3), resume (2), spine (3). §8 says which environment variables each needs.
+
+## 5. Requirement coverage matrix
+
+**Status legend:**
+- **done:** built, wired into the running engine (or the repo, docs or CI for project items), and covered by offline tests. "Live" in the notes means the item still needs a check in §8.
+- **partial:** built, with the named gap.
+- **live-only:** the code exists and is tested offline, but the requirement can only be met or proven with real accounts, hardware or the pilot.
+- **missing:** not built.
+- **n/a:** deferred by the requirements themselves.
+
+### ON: Onboarding and profile
+| ID | Status | Evidence / gap |
+|---|---|---|
+| ON1 | done | `/snoozehire:setup` and the console wizard. The resume is read by script, then by AI (`profile import --ai`, console "Read it with AI"), and the member confirms the AI facts before they are saved. AI facts waiting for confirmation are held in memory. Setup time is unmeasured (pilot) |
+| ON2 | done | `profile/importer.py`, `readers.py`: PDF, DOCX, LaTeX, Markdown → fact bank with source references |
+| ON3 | done | Console profile step and `snoozehire profile edit/show`. EEO answers default to "prefer not to say" |
+| ON4 | done | Country packs IN, US, UK/EU. Work authorization per country, used as the BF13 hard filter (e2e `test_profile_wiring.py`) |
+| ON5 | done | `resume.tracks` config with a console editor. `select_track` runs in the workflow; provenance records `track_id`. The `resume_tracks` table is unused |
+| ON6 | partial | Gmail step and LinkedIn sign-in (noVNC on the server, headed browser on a laptop; live). The wizard offers no Naukri sign-in |
+| ON7 | done | `snoozehire doctor`: store, schema, mail, Claude token, caps, browser/CDP, PDF and LaTeX toolchains, adapter contract versions and R4 status, tools |
+| ON8 | done | Unanswered questions park as `needs_answer`. Resolving one saves the answer to the Q&A bank under the question (console, tier-2 parks) |
+| ON9 | done | Profile and fact bank hold years per skill, links (GitHub, portfolio), level ladder, open-source facts |
+| ON10 | done | `snoozehire discovery history --commit` and the console "Past applications" step. A8 screening reads the imported history |
+| ON11 | done | Versioned profile, fact bank and Q&A bank. Provenance records the fact-bank version |
+
+### A: LinkedIn Easy Apply
+| ID | Status | Evidence / gap |
+|---|---|---|
+| A1 | done | `SearchConfig` and the LinkedIn search source. Synthetic fixtures; live |
+| A2 | done | `discovery.pages.suggest_pages` from the caps; the user can override. Also implemented in the config loader, as advisory only |
+| A3 | live-only | Job pages are parsed from fixtures. Lazy-loaded JD scrolling on real LinkedIn is unverified, and there is no dedicated JD reader |
+| A4 | done | `screening/`: role family, level, years, stack match, location, work authorization, pay floor, blocklist, history, cooldown |
+| A5 | done | `linkedin_easy_apply` adapter on a synthetic fixture. Real markup is live |
+| A6 | done | Submitted only on a new confirmation (`ConfirmationTracker`, BF2) |
+| A7 | partial | The tracker is re-checked right before Submit. The job page is re-checked by BF1 before tailoring, not right before Submit |
+| A8 | partial | Screening applies the 90-day cooldown and the per-company cap; the gated submit charges the company cap. The cap is missing from the plan-step precheck and from the console's confirm-submitted path (§7.2) |
+
+### B: Company careers portal
+| ID | Status | Evidence / gap |
+|---|---|---|
+| B1 | done | Portal detection; Greenhouse, Lever, Ashby, Workday and testbed adapters, with tier 2 for iCIMS, SmartRecruiters, Taleo and unknown portals. LinkedIn's off-site Apply leads to the careers adapter (e2e `test_linkedin_external_apply.py`). Live: real markup, and a signed-in Apply button with no href |
+| B2 | done | Tier-2 generic flow, then a proposed adapter or playbook as a diff (X6), never applied |
+| B3 | done | Opt-in account creation through the policy layer; the password goes to the vault (keychain on laptops) and the account is persisted. When on, it creates an account at any credential prompt on a host with no stored account (§7.3) |
+| B4 | done | OTP scope: expected senders (Public Suffix List), DMARC or aligned DKIM, time window, at most 2 reads, never shown to the model, typed only into OTP-shaped fields. Live: Gmail `Authentication-Results` |
+| B5 | done | `fill_credential` from the vault. Portal accounts are added in console settings or with `snoozehire vault account`. Workday sign-in is covered end to end |
+| B6 | partial | CAPTCHA, bot wall and blocked uploads park with their materials. There is no 2FA-push or device-approval detection (a model run can still park `two_factor`) |
+
+### C: Tailor and screen loop
+| ID | Status | Evidence / gap |
+|---|---|---|
+| C1 | done | `tailoring/jd.py`: LLM extractor plus a heuristic one (QA4) |
+| C2 | done | `select_track` in the workflow |
+| C3 | done | `MachineFabricationChecker`: every line cites fact IDs; invented skills, metrics, dates and titles are blocked |
+| C4 | done | Deterministic scorer plus a separate evaluator run that gets no tailoring context |
+| C5 | done | ATS loop with target 90 and at most 3 rounds; every round is logged |
+| C6 | done | After 3 rounds the best version is submitted, whatever its score |
+| C7 | done | Early stop on genuine gaps (`missing_in_master` vs `genuine_gaps`) |
+| C8 | done | `render/parse_check.py`: text layer, reading order, contact info, headings |
+| C9 | missing | `LlmCoverLetterWriter` and `cover_letter_checker` exist but are never called. Cover-letter fields stay unanswered and "why us" questions park |
+| C10 | done | Provenance: the exact file and its hash, every round's score, the chosen round, the JD snapshot, the fact-bank version and the track. Linked to the opportunity by `record_preparation` |
+| C11 | partial | PDF by default; DOCX via config or an adapter that declares DOCX only; the member's own .docx or .tex template. Gaps: no run-time detection of a DOCX-only upload, no console template upload. LaTeX compiling is live (toolchain) |
+
+### D: Passive collector
+| ID | Status | Evidence / gap |
+|---|---|---|
+| D1 | done | Scheduled, budgeted `PostCollector` scan. Real LinkedIn DOM is live |
+| D2 | done | Rules plus a tool-less classifier (QA2) |
+| D3 | done | Job link → apply, "email me" → outreach, "DM me" or comment → park |
+| D4 | done | Durable post log (`collector_posts`, migration 0003) |
+| D5 | done | Scam flags (pay to apply, ID requests, personal-domain HR, messenger-only). Flagged posts are never acted on |
+
+### O: Outreach
+| ID | Status | Evidence / gap |
+|---|---|---|
+| O1 | done | Published address, then pattern guess, then Reacher; catch-all counts as unverified. Live: Reacher with port 25 |
+| O2 | partial | Domain-to-company match is enforced. The company is the post's own (headline), because `LinkedInProfileLookup` (poster's current company) is not wired |
+| O3 | done | Fact-bank draft checked by C3 (`MachineFabricationChecker`); the tailored resume is attached (sha256 matches provenance, e2e) |
+| O4 | done | Automatic send within caps, spacing and a cross-process lock; logged in `SqlOutreachStore` |
+| O5 | done | One follow-up after 5 days, survives a restart (e2e) |
+| O6 | done | Reply classification and a durable suppression list, also checked by the policy layer. Bounce and reply mail is not authenticated (§7.2) |
+| O7 | done | Never the same person twice per campaign; at most 2 contacts per company |
+
+### E: Monitor and tracker
+| ID | Status | Evidence / gap |
+|---|---|---|
+| E1 | partial | One record per opportunity linking sources, provenance, contacts, emails and inbox events. The answers submitted are not persisted (`ApplicationRepository` is unused) |
+| E2 | done | Full lifecycle including `unknown`, `submitted_unplanned` and ghosted after 21 days; park is a flag |
+| E3 | done | `JobMailMonitor` on the mail-monitor schedule, matched to opportunities |
+| E4 | done | `LinkedInInboxReader` on its schedule, deduplicated by thread, within the LinkedIn budget. Real DOM is live |
+| E5 | done | Action items with links and deadlines (assessments, scheduling, "complete your application") |
+| E6 | done | Dispatcher: console Needs attention, email (instant, plus a daily digest), WhatsApp Cloud API templates. Live: WhatsApp |
+| E7 | done | Monitoring sheet with funnel; CSV, XLSX and JSON export; hourly one-way Google Sheets sync. Live: real Sheets |
+| E8 | done | Track and notify only; no automatic replies |
+
+### M: Mail connectors
+| ID | Status | Evidence / gap |
+|---|---|---|
+| M1 | done | IMAP/SMTP with an app password. Live: real Gmail |
+| M2 | n/a | Outlook deferred (Q7) |
+| M3 | done | Optional separate sender mailbox (`sender_address`, `sender_app_password_secret`) |
+| M4 | done | `EXAMINE` + `BODY.PEEK` (never sets `\Seen`), scoped OTP, sending only to verified contacts |
+
+### X: Extension SDK
+| ID | Status | Evidence / gap |
+|---|---|---|
+| X1 | done | `SourceAdapter` contract; 4 source kinds |
+| X2 | done | `ApplyAdapter` detect → fill → submit → verify, with defined outcomes |
+| X3 | done | `MailConnector`, `Notifier`, `SheetSync` contracts with implementations |
+| X4 | done | Offline fixtures for every adapter and source. They are synthetic and must be re-captured (scrubbed) from real pages (live) |
+| X5 | done | `CONTRACT_VERSION = "1.0"`; adapters declare it; doctor checks it |
+| X6 | done | Proposals are written to `<data>/members/<id>/proposals/` and never applied |
+| X7 | done | `docs/user/portal-status.md` and `server/status_matrix.py` from adapter health. Every portal is "untested" until the live runs |
+| X8 | done | Identity key (company + normalized title + requisition ID); platform IDs are aligned through discovery's `align_to`. `IdentityKey.platform_ids` was deferred |
+
+### LOC: Location targeting
+| ID | Status | Evidence / gap |
+|---|---|---|
+| LOC1 | done | Location screening on every source, the collector and outreach |
+| LOC2 | done | Alias table as data (`screening/data/locations.yaml`) |
+| LOC3 | done | Any listed location matches |
+| LOC4 | done | Remote switch (in country / anywhere / none) |
+| LOC5 | done | Unknown location → `screened_skipped` with park info `location_unknown` (stored as skipped, not eligible-and-parked; ADR-0003 note) |
+| LOC6 | done | Source location filters, results always re-checked |
+| LOC7 | done | JD language detection; English by default |
+
+### TM: Team and self-hosted deployment
+| ID | Status | Evidence / gap |
+|---|---|---|
+| TM1 | live-only | `snoozehire server install/update/rollback`, compose, backups. Never run on a real server |
+| TM2 | done | Every repository is member-scoped; `MemberScopeViolation` tests |
+| TM3 | done | Token in the vault, never logged; a rejected token pauses with a HIGH alert; doctor checks it. Live: S2 |
+| TM4 | live-only | noVNC sign-in into a per-member worker profile (S3). Per-member Gmail and portal accounts are done |
+| TM5 | done | Console with Tailscale identity (server) or a localhost token (laptop), CSRF, rate-limited login. Live: S5 |
+| TM6 | partial | Member and admin roles; the admin sees aggregate counts only. Duplicate Tailscale logins are not refused, and rebinding a login is not audited (§7.2) |
+| TM7 | done | Per-member schedules in each member's time zone; one LinkedIn job per member, 3 server-wide. The "≤2 other portals per member" sizing note is not enforced |
+| TM8 | done | Laptop mode (persistent Chromium, keychain, plugin). Live: S6 |
+| TM9 | done | Per-member workers for browser and model runs; a CDP endpoint is claimed by one member; job-scoped tokens. Live with real workers |
+
+### G: Configuration
+| ID | Status | Evidence / gap |
+|---|---|---|
+| G1 | done | `SnoozeHireConfig`: searches, pages, cities, caps, ATS 90 / 3 rounds, schedules, autonomy, resume tracks |
+| G2 | done | Strict validation (unknown keys, YAML 1.2 scalars, duplicate keys); changes apply on the next run |
+
+### H: Run control
+| ID | Status | Evidence / gap |
+|---|---|---|
+| H1 | done | Schedules for apply, discovery, collector, mail monitor, LinkedIn inbox and follow-ups, all with runners |
+| H2 | done | Idempotency keys with unique constraints, member locks, the outreach send lock |
+| H3 | done | DBOS recovery (kill -9 test), apply marker, key reconciliation after a crash |
+| H4 | done | `dry_run` everywhere except submit and send. A dry run sends no form step, so it checks only step 1 of a multi-page form |
+| H5 | done | `run_logs` rows: applied, skipped and parked by reason, errors, tokens, estimate; shown in `policy status` and the console. Collector and mail classifier tokens are not counted |
+| H6 | partial | Switches for submit, OTP, account creation and outreach send; fully automatic by default. With submit off there is no per-job approval path (§7.2) |
+| H7 | done | Kill switch stops in-flight runs (tokens revoked, processes and worker runs cancelled, workflows cancelled). Auto-pause on LinkedIn warning, bounce rate, T4 budget stop (until local midnight) and R4 failures, each with a notification. A global kill switch notifies nobody |
+| H8 | done | Plugin commands: setup, status, run, pause, resume, parked, stop, export, delete, doctor. "Run now" and "resolve a parked item" open the console |
+| H9 | done | A resolved park resumes without redoing finished steps |
+| H10 | done | Run window and keep-awake from the maintenance timer (laptop). Live: real OS helpers |
+
+### Safety (S)
+| ID | Status | Evidence / gap |
+|---|---|---|
+| S1 | done | Per-member caps, the shared LinkedIn action budget, per-source daily budgets, pacing. Unvalidated against LinkedIn's real limits (live). BF26 is missing |
+| S2 | done | C3 machine check; tier-2 answers must trace to `lookup_answer` or contact values (`UNTRACED_ANSWER`) |
+| S3 | done | Tool-less reading steps, job-scoped tools, pinning, allowlisted send, model `park_job` reasons allowlisted |
+| S4 | done | Hard stops on payment fields, ID uploads and sensitive fields. Live: 3 real unknown portals |
+| S5 | done | Scoped `allowed-tools`, defence-in-depth hooks, no permission bypass. Live: S6 |
+| S6 | done | 25 emails a day, spacing, opt-out, bounce pause above 5% |
+| S7 | done | Warning, restriction and sign-in pages are detected and pause the modules. The pause covers every module, MONITOR included, which is broader than the ADR-0006 note. Real page signatures are live |
+
+### SEC: Security
+| ID | Status | Evidence / gap |
+|---|---|---|
+| SEC1 | done | Keychain on laptops (encrypted-store fallback), envelope encryption on the server; secrets scrubbed from model output, logs and traces. Live: real keychain test |
+| SEC2 | done | `docs/security/threat-model.md` |
+| SEC3 | done | `SECURITY.md`, `uv.lock`, Dependabot, adapters reach secrets only through the gate |
+| SEC4 | partial | HTTPS and login with 2FA through Tailscale, rate-limited login, audit log, encrypted backups. Automatic security updates are only documented. The webhook body limit can be bypassed with a chunked body (§7.2). Live: S5 |
+
+### PV: Privacy
+| ID | Status | Evidence / gap |
+|---|---|---|
+| PV1 | done | No project backend; `telemetry: false` by default |
+| PV2 | done | `docs/user/safety.md` |
+| PV3 | done | Third-party data pruned after 180 days (configurable); export, delete; GDPR/DPDP note. LinkedIn inbox thread states are not in the prune |
+| PV4 | done | `snoozehire store export` (zip) and `store delete` (rows, files, evidence, browser profile, keychain secrets, DBOS history) |
+| PV5 | done | `docs/user/safety.md` |
+| PV6 | partial | Saved pages are gzipped, and step traces expire after 30 days in the daily maintenance. Screenshots are full-page PNG, not compressed |
+
+### R: Reliability
+| ID | Status | Evidence / gap |
+|---|---|---|
+| R1 | done | Idempotency keys, the gate, the BF2 backstop with `record_performed`, crash reconciliation; exactly-once e2e tests incl. hidden submit and concurrency |
+| R2 | partial | Adapters park `selector_broken` and never guess-click. There is no changed-DOM fixture test for the Greenhouse or Lever adapters |
+| R3 | done | Known lifecycle state after a crash (marker, `unknown` + re-check park) |
+| R4 | done | `AutoPause` marks an adapter degraded after repeated failures and pauses apply; the status matrix reflects it |
+
+### T: Performance and cost
+| ID | Status | Evidence / gap |
+|---|---|---|
+| T1 | done | Caps (10–25 a day) in config; real throughput is measured in the pilot |
+| T2 | live-only | Schedules and recency filters exist; freshness is measured in the pilot |
+| T3 | live-only | Daily collector schedule; latency is measured in the pilot |
+| T4 | done | Per-run token budget stop (lifts at local midnight); run reports with actual and estimated tokens |
+| T5 | done | Model tiers (cheap / standard / strong). Fit on Pro vs Max is measured in the pilot |
+| T6 | partial | A 30-minute cap per tier-2 step only; no end-to-end deadline per job; the median is unmeasured |
+| T7 | done | Turn and token budgets per application, kept across attempts. The ≤40k baseline is live (S2) |
+
+### IN: Portability
+| ID | Status | Evidence / gap |
+|---|---|---|
+| IN1 | live-only | Plugin marketplace and `uv tool install snoozehire`; the PyPI name is not registered (S6) |
+| IN2 | partial | CI configured for macOS, Windows and Ubuntu; only macOS has run. Windows ACLs on the key file are not checked |
+| IN3 | done | Claude Code CLI plugin; the automation browser is Playwright Chromium (ADR-0005). Desktop app is live (S6) |
+| IN4 | done | Alembic migrations 0001–0003, a backup before migrating, migration tests |
+| IN5 | done | LaTeX is optional |
+
+### OS: Project health
+| ID | Status | Evidence / gap |
+|---|---|---|
+| OS1 | done | Apache-2.0, DCO job in CI |
+| OS2 | done | `CONTRIBUTING.md`, code of conduct, issue templates (portal broke, new portal, new source) |
+| OS3 | partial | CI runs every adapter's fixture tests on 3 OSes. No `CHANGELOG.md` and no release workflow |
+| OS4 | done | `docs/user/`: quickstart, configuration, adapter guide, portal status, safety, server |
+| OS5 | done | QA1–QA4 evals run in pytest on labelled fixtures. Real-model evals are live |
+
+### QA: Quality of AI decisions
+| ID | Status | Evidence / gap |
+|---|---|---|
+| QA1 | done | C3 on every resume and outreach email; tier-2 typed answers traced. Residuals: traced by value, not by question; tier-1 answers come from the provider untraced; cover letters are unreachable |
+| QA2 | done | Offline eval passes (40 posts). There is no real-model live test yet (§7.1) |
+| QA3 | partial | 101/101 offline, but on a set written alongside the rules. The real-model live eval is broken (§7.1), and the set needs real-world samples |
+| QA4 | done | 98.75% offline on 10 JDs. Real model is live |
+
+### L: Legal
+| ID | Status | Evidence / gap |
+|---|---|---|
+| L1 | done | README and first-run disclaimer (`server/disclaimer.py`) |
+| L2 | done | Name "SnoozeHire", no third-party marks |
+| L3 | done | No copied code; `NOTICE` credits the Resume-Matcher weighting idea; the privacy review's n-gram check found only generic phrasing ported from the prototype |
+
+### K: Constraints
+| ID | Status | Evidence / gap |
+|---|---|---|
+| K1 | done | Plugin plus `claude -p` runs |
+| K2 | done | Only the member's own accounts and signed-in browser |
+| K3 | done | App password needs 2-step verification (documented) |
+| K4 | done | Keep-awake during the run window |
+| K5 | done | Blocked uploads park as `upload_blocked` |
+| K6 | done | All commits use the personal no-reply identity |
+
+### BF: Features borrowed from other projects
+| ID | Status | Evidence / gap |
+|---|---|---|
+| BF1 | done | `HttpPostingChecker` step before tailoring (e2e on testbed job qa-7). Live: Cloudflare-fronted pages may park as `bot_wall` |
+| BF2 | done | Change-based `ConfirmationTracker`; unconfirmed → `unknown` |
+| BF3 | done | Screenshot, gzipped page and masked trace per application; dry runs keep evidence |
+| BF4 | done | Portal account table (`portal_accounts` + vault); at most 2 OTP reads per form (gated in browser and connector) |
+| BF5 | done | Bot wall parks as blocked; no retry |
+| BF6 | done | Stuck detection, one escalation to the strong model, then park |
+| BF7 | done | Hard stops on sensitive required fields |
+| BF8 | done | Locked facts plus banned words, with retries |
+| BF9 | done | Expired / retriable / permanent; backoff 1 h doubling to 24 h; park after 4 failures |
+| BF10 | done | Q&A bank with stats, JSON/CSV import and export, overwrite flag |
+| BF11 | done | Parks rather than guesses |
+| BF12 | done | Lakhs, monthly, notice and currency converters |
+| BF13 | done | Sponsorship → authorized → citizenship, per country, also as a hard filter |
+| BF14 | done | Bad words, clearance, title excludes, blocklist |
+| BF15 | done | Weighted stack match with a minimum |
+| BF16 | done | JobSpy incl. Naukri, no proxies, blocked vs zero results. Live: real boards |
+| BF17 | done | Salary parsing and annualizing |
+| BF18 | done | Deterministic scorer listing missing keywords the master resume has |
+| BF19 | done | PDF parse check |
+| BF20 | done | Ghost and repost observations, never verdicts |
+| BF21 | done | Job-alert email source. Live: real alert layout |
+| BF22 | done | Greenhouse, Lever, Ashby board APIs. Live: real APIs |
+| BF23 | done | Follow-ups; replies written back (`record_signal`, lifecycle) |
+| BF24 | done | Reacher client (reachable / risky / invalid / unknown, catch-all, MX). Live: port 25 |
+| BF25 | done | Needs attention queue, skip reasons in run reports |
+| BF26 | missing | No Easy Apply slot rationing beyond `applications_per_day` |
+| BF27 | n/a | Nice-to-have; no external MCP servers adopted |
+
+The product principles (PR-1 to PR-6) and personas (U1 to U5) have no rows of their own; the IDs above cover them.
+
+**Partial (16):** ON6, A7, A8, B6, C11, O2, E1, TM6, H6, SEC4, PV6, R2, T6, IN2, OS3, QA3. **Live-only (6):** A3, TM1, TM4, T2, T3, IN1. **Missing (2):** C9, BF26. **n/a (2):** M2, BF27.
+
+## 6. Deviations from the architecture
+
+The decisions stand. Deviations are recorded in each ADR's "Build notes" section and summarised in `docs/architecture.md` §10. The ones that matter most:
+- **No separate laptop plugin driver.** Laptop job runs use the same `ClaudeCodeDriver` with a stored `setup-token`. The plugin is a thin conductor with a read-only stdio MCP server (ADR-0001, 0003, 0011).
+- **One DBOS queue.** The spine enforces one active workflow per opportunity itself; the "≤2 other portals per member" sizing note is not enforced (ADR-0001).
+- **The WhatsApp webhook is a separate app on port 8767,** and Funnel points only there (ADR-0008).
+- **The submit gate is stricter than ADR-0005 in most places.** It is relaxed in one: a `type=submit` control whose whole name is a plain step ("Next", "Continue", "Verify code") may be pressed outside a review step. Dry runs send no step (ADR-0005).
+- **Resume data lives in versioned files, not SQL tables,** and resume tracks live in config (ADR-0009).
+
+This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 that still listed gaps the review rounds had closed.
+
+## 7. Known gaps
+
+### 7.1 Fix before the live checklist
+1. **No production switch for `browser.live`.** `BrowserSettings.live` defaults to False. Nothing in production turns it on: `EngineSettings.from_env` never sets it, `SnoozeHireConfig` has no `browser` section (a change request that was deferred), there is no console or CLI option, and the compose file and `.env` template set no browser variable either. As a result, `snoozehire console serve` cannot reach any real host: apply sessions, the BF1 check, and LinkedIn discovery, collector and inbox pages. Add an env var such as `SNOOZEHIRE_BROWSER_LIVE`, or the `browser` config section, before §8 step 4.
+2. **PyPI name `snoozehire` is not registered.** Until the owner registers it, `uv tool install snoozehire` could resolve someone else's package. Until then, install from the checkout.
+3. **CI never ran on Windows or Ubuntu,** and there is no nightly Postgres job, although ADR-0009 calls for one. The Postgres code paths have never executed.
+4. **HTMX is not vendored** (`console/static/` has only `app.css`). Every page works as plain forms; partial updates switch on once a pinned `htmx.min.js` is added.
+5. **No spike reports.** Stage 1's exit asks for `docs/spikes/Sx.md`; none exist. `docs/architecture.md` §8 records what the build verified for S1 and S4.
+6. **The QA3 live eval cannot run.** `engine/tests/mail/test_live.py::test_live_model_classifier_meets_qa3` calls `ClaudeCodeDriver()` with no arguments, so with `SNOOZEHIRE_LIVE_DRIVER=1` it raises `TypeError` instead of running. Pyright misses it because the class comes from `getattr`. Switch it to `snoozehire.driver.live_driver_for_tests(tmp_path)`, as the QA4 test does. QA2 has no real-model live test at all.
+
+### 7.2 Low-severity review findings not taken into the fix rounds
+- **T6:** no end-to-end time limit per job; only one tier-2 step is capped at 30 minutes, and a BF6 escalation starts another.
+- **R2:** no changed-DOM fixture test for a tier-1 adapter.
+- **C9:** cover letters and "why us" answers are unreachable.
+- **E1:** the answers submitted are not persisted per opportunity.
+- **OS3:** no changelog and no tagged-release workflow.
+- **H6:** with auto-submit off, Resume re-fills in dry run and parks again; there is no per-job approval.
+- **A8:** the company cap is missing from the plan-step precheck (the job is tailored before refusal and parks as "wait for tomorrow"), and from the console's confirm-submitted charge.
+- **O6/S6:** bounce and reply handling trusts unauthenticated mail. A forged "Undeliverable" mail can suppress a contact and push the bounce rate toward the pause.
+- **Outreach replies** reach the classifier and the stored snippet without `scrub_text` or the OTP/reset-mail guard the mail monitor uses.
+- **WhatsApp webhook:** a chunked POST without `Content-Length` is read fully before the size check.
+- **TM6:** duplicate Tailscale logins are not refused (first match wins), and rebinding a login is not audited.
+- **Outreach batch:** a failing opportunity is logged and retried forever with no park, backoff or alert.
+- **Dead contracts:** `PostingExtra` and `RunContexts` are unused (keys are redefined locally). `resume_tracks`, `applications` and `proposed_adapters` tables are unused, and so is `AuditSink.list_global`.
+- **Test fidelity:** `InMemoryPolicy` (used by about 40 test files) differs from `SqlPolicyService` (implied autonomy, run window, dry run, mandatory charges, final-outcome changes). There is no shared behavioural contract suite.
+- **Run report:** `JobWorkflow._report(metered=...)` is never passed, so stopped, parked and ATS-failed runs report zero usage in the job report. The `run_logs` row has the real usage.
+- **Small doc mismatches:** the `record_usage` docstring says a probe writes nothing, but counter rows are created. `mail.sender_app_password_secret` is missing from `docs/user/configuration.md`. The `fill_otp` link mode was reported as using a raw `page.goto`; this was not re-checked after round 2.
+- **Privacy (low):** some tests use role addresses on real registrable domains (for example `acme.co.in`, `globex.co.in`). The privacy guard scans only `engine/src`, `engine/tests` and `testbed`, not `skills/`, `plugin/`, `docs/` or `deploy/`. The full-history privacy sweep found **no owner data**.
+
+### 7.3 Residuals the fixers recorded
+- **Dry runs:** a field's own XHR (autosave, upload) still goes out. No step is sent, so real-portal dry runs check step 1 only.
+- **Redirect pinning:** off-pin redirects are handled by a backstop, not `route.fetch`, so an unpinned page loads briefly before the session leaves it. Nothing on it is read or trusted.
+- **Live behaviour changes:**
+  - a confirmation that redirects to an unpinned company site is now `unknown`;
+  - an apply link that redirects off the pin parks;
+  - frameless popups from concurrent sessions are checked against the newest session's pin.
+- **Post-sourced jobs:** no member confirmation before the first submit on an unknown host. Submit is limited to the tenant, not the apply URL's exact host, and the tenant rules are not checked against live portals.
+- **Answer provenance:** matched by value, not by question; plain consent boxes may be ticked without a lookup; unticking is not traced; tier-1 fills are not traced.
+- **OTP:**
+  - plain sign-in code mails are still accepted (needed for B5);
+  - `SHARED_HOST_DOMAINS` is hand-curated;
+  - `otp_authserv_ids` exists only in `MailServerSettings` (no `MailConfig` field), so members on other IMAP providers cannot set it from config.
+  - The approximate `registrable_domain` helpers in `mail/filters.py` and `outreach/addresses.py` are unchanged (they are not on the OTP path).
+- **Notifications:**
+  - `config.dry_run` also blocks safety self-notices;
+  - the LinkedIn warning pause also holds routine alerts and the digest (MONITOR is paused);
+  - a global kill switch notifies nobody;
+  - `DigestQueue` and WhatsApp `SeenMessages` live in memory.
+- **B3:** with account creation on, the engine creates an account at any credential prompt on a host with no stored one. The fix needs the `AccountLookup` contract to know it is on a create-account form.
+- **C11:** no run-time DOCX-only detection; no console template upload.
+- **H5/T4:**
+  - an apply run cancelled by the kill switch keeps its run-log row `running`;
+  - collector and mail classifier tokens are not counted;
+  - `store export` leaves out the DBOS history (delete removes it).
+- **Scheduling:**
+  - tick enqueues are not durable (the next tick catches up);
+  - the run window gates APPLY only by default, and no default window is shipped.
+- **Other residuals:**
+  - BF26 slot rationing is not built;
+  - O5 follow-ups do not re-attach the resume (by design; same thread);
+  - ON1 AI facts awaiting confirmation are lost on a console restart;
+  - PV6 screenshots are not compressed;
+  - the LinkedIn inbox `inbox_threads` table is not in the PV3 prune.
+- **Flaky test:** in one of three round-1 full runs, `test_apply_flow.py::test_discovered_job_is_screened_tailored_and_submitted_exactly_once` parked instead of submitting during an unusually slow run. The park reason was not captured. It passed in every later run, including this report's.
+
+### 7.4 Contract change requests still open
+- `IdentityKey.platform_ids`;
+- `Opportunity.last_signal`;
+- a `browser` section in `SnoozeHireConfig` (see 7.1);
+- `last_usage` on the resume protocols;
+- `SendStatus.UNCERTAIN` (mail keeps the `uncertain:` prefix);
+- promoting the console ports (`MemberDirectory`, `ConfigStore`, `RunController`, `ResumeImporter`, `HealthProbe`) into contracts;
+- `SideEffectKind.SEND_NOTIFICATION`, `ModuleName.NOTIFY` and `BudgetKind.NOTIFICATIONS_PER_DAY`;
+- WhatsApp settings in `ServerConfig` (today `whatsapp.yaml`);
+- `record_usage(run_id=)` (T4 goes through `charge()`);
+- a shared network-guard pytest plugin (`testbed/tests/conftest.py` keeps its own copy).
+
+## 8. Manual live checklist
+
+Run these in order on the personal laptop and the team server, with the owner's or a synthetic account. Every `pytest -m live` test skips unless its environment variables are set. Run live tests with `-rs` so the skips are listed, and count a skipped test as not done. On this machine, Playwright downloads may need `NODE_OPTIONS=--use-system-ca`.
+
+**Before you start**
+1. Review this report, then `git push`. Let the first CI run finish on macOS, Windows and Ubuntu, and fix any OS-specific failures.
+2. Add the `browser.live` production switch (§7.1, item 1), and fix the QA3 live eval (§7.1, item 6).
+3. Register `snoozehire` on PyPI, or install from the checkout. Optionally vendor `htmx.min.js` and add the nightly Postgres CI job.
+
+**Live steps**
+
+| # | Step | How | Pass when |
+|---|---|---|---|
+| 4 | **S2: `claude -p` with a member `setup-token`, T7 baseline** | `claude setup-token`, then `SNOOZEHIRE_LIVE_CLAUDE_TOKEN=… uv run pytest -m live engine/tests/spine/test_live_claude_code.py engine/tests/deploy/test_live.py::test_real_claude_runs_tool_less_through_the_supervisor`. Check every `[S2]` flag in `ClaudeCodeSettings` (`--tools ""`, `--strict-mcp-config`, `--mcp-config` with a bearer header, `--allowedTools`, `--json-schema`, `--model` per tier) and the JSON result fields. Then run the real-model evals: `resume/test_jd.py::test_live_model_meets_qa4` (needs `SNOOZEHIRE_LIVE_CLAUDE_TOKEN`) and, after the step-2 fix, `mail/test_live.py::test_live_model_classifier_meets_qa3` (needs `SNOOZEHIRE_LIVE_DRIVER=1` plus the token) | Token check passes; baseline ≤40k input per turn; one `get_job` round trip; 3 members' runs in parallel stay isolated; QA3 ≥95% with offer, interview and assessment recall ≥98%; QA4 ≥95% |
+| 5 | **S3: noVNC LinkedIn sign-in** | Build the worker image (pinned `CLAUDE_CODE_VERSION`). Sign in to LinkedIn, including 2FA, through the console's noVNC view. Restart the worker. Run `SNOOZEHIRE_CDP_URL=… uv run pytest -m live engine/tests/browser/test_runtime.py` and the keychain test `engine/tests/core/test_vault.py::test_real_os_keychain_round_trip` | The session survives the restart and the engine attaches over CDP |
+| 6 | **S5: Tailscale identity** | `tailscale serve` for the console and `tailscale funnel` for the webhook port 8767 only | `Tailscale-User-Login` maps to the member with no separate login; the proxy comes from loopback; Funnel exposes only `/webhooks/whatsapp`; the console refuses Funnel traffic |
+| 7 | **S1 on the real server** | Real DBOS on SQLite on Linux. Let a schedule fire on the clock. Kill the engine container mid-job. Read LinkedIn with low caps: `SNOOZEHIRE_LIVE_CDP_URL=… uv run pytest -m live engine/tests/discovery/test_live.py::test_live_linkedin_search_within_budget engine/tests/outreach/test_live.py::test_live_linkedin_read_within_budget` (budget capped at 2 actions) | The job resumes with no duplicate side effect; one LinkedIn job per member and 3 server-wide; the LinkedIn action counter matches the pages loaded; no warning page. Re-capture the LinkedIn search, job, post, profile and inbox fixtures (scrubbed) |
+| 8 | **Real-portal dry runs (S4)** | `dry_run: true`. Greenhouse, Lever, Ashby, Workday and 3 unknown portals: `SNOOZEHIRE_LIVE_APPLY_URL=…` (`browser/test_live.py::test_live_gate_marks_submit_in_dry_run`) and `SNOOZEHIRE_LIVE_POSTING_URL=… SNOOZEHIRE_LIVE_PORTAL=…` (BF1). Also JobSpy (`SNOOZEHIRE_LIVE_JOBSPY=1`) and ATS boards (`SNOOZEHIRE_LIVE_ATS_BOARD=greenhouse:<token>`) | The gate refuses raw submits and Enter; pinning holds; walls are detected. Note that a dry run checks only step 1 of a multi-page form. Then do one real submit with `applications_per_day: 1` and check that exactly one application and its confirmation are recorded. Update `docs/user/portal-status.md` and re-capture the adapter fixtures (scrubbed) |
+| 9 | **Gmail** | `SNOOZEHIRE_LIVE_GMAIL_ADDRESS=… SNOOZEHIRE_LIVE_GMAIL_APP_PASSWORD=… uv run pytest -m live engine/tests/mail/test_live.py`. Trigger one real portal OTP | Read-only (no `\Seen` change). The OTP mail's `Authentication-Results` from `mx.google.com` shows DMARC or aligned DKIM pass, so the OTP is accepted. Job-alert emails parse (BF21) |
+| 10 | **Outreach** | Self-hosted Reacher with outbound port 25: `SNOOZEHIRE_LIVE_REACHER_URL=… SNOOZEHIRE_LIVE_REACHER_EMAIL=…`; `SNOOZEHIRE_LIVE_DNS=1` for MX. Send one cold email to a consenting test address | Verdicts are correct; one email is sent with the tailored resume attached; a follow-up after 5 days; an opt-out reply suppresses the address |
+| 11 | **WhatsApp Business setup** | Create the Meta business account and number, get the `snoozehire_alert` template approved (3 body params), point the webhook at the Funnel URL. Run `SNOOZEHIRE_LIVE_WA_TOKEN/_PHONE_ID/_TEMPLATE/_TO … uv run pytest -m live engine/tests/console/test_live.py`. Google Sheets: `SNOOZEHIRE_LIVE_SA_JSON`, `SNOOZEHIRE_LIVE_SHEET_ID` | The verify handshake and `X-Hub-Signature-256` pass; a template alert arrives; `stop` engages the kill switch; the sheet syncs |
+| 12 | **Home-server install** | On the Linux box (4 cores, 8 GB, 50 GB): `snoozehire server install`, `server member add`, `vault init-key`, `store migrate`, then `update` and `rollback`. Enable the nightly backup timer. Export the KEK and backup key offline. Turn on automatic security updates and disk encryption. Run `uv run pytest -m live engine/tests/deploy/test_live.py` | Images build with SBOMs and pinned digests; a restore keeps the data; preflight passes |
+| 13 | **S6: laptop plugin** | `/plugin marketplace add ayush-devv/dead_job`, `/plugin install snoozehire`, `uv tool install snoozehire`, then `/snoozehire:setup` (with `claude setup-token`) on macOS, Windows and Linux. Run the keep-awake test (`deploy/test_live.py::test_real_keep_awake_helper_starts_and_stops`). With tectonic or pdflatex installed, run `resume/test_render.py::test_latex_compiles_when_a_toolchain_is_installed` | One application completes on each OS; `caffeinate`, `systemd-inhibit` or `SetThreadExecutionState` holds during the window; hook latency is acceptable |
+| 14 | **The 2-week pilot** | The team uses it for 2 weeks | Zero duplicates, zero LinkedIn restrictions, T7 met per application, unplanned submits and outages counted. Then tune the caps, measure T2, T3 and T6, write `docs/spikes/Sx.md`, and mark ADR-0001 "Accepted, verified" |
