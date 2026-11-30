@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -65,10 +66,11 @@ def test_store_commands(data_dir: Path, tmp_path: Path) -> None:
     backup = runner.invoke(store_app, ["backup", str(tmp_path / "b.db")])
     assert backup.exit_code == 0, backup.output
     assert (tmp_path / "b.db").exists()
-    out = tmp_path / "export.json"
+    out = tmp_path / "export.zip"
     exported = runner.invoke(store_app, ["export", str(out), "--member", "asha"])
     assert exported.exit_code == 0, exported.output
-    assert "opportunities" in json.loads(out.read_text())
+    with zipfile.ZipFile(out) as archive:
+        assert "opportunities" in json.loads(archive.read("database.json"))
     assert runner.invoke(store_app, ["delete", "--member", "asha"]).exit_code == 1
     deleted = runner.invoke(store_app, ["delete", "--member", "asha", "--yes"])
     assert deleted.exit_code == 0, deleted.output
@@ -97,7 +99,10 @@ def test_vault_laptop_uses_the_keychain(data_dir: Path, memory_keyring: MemoryKe
     del data_dir
     put = runner.invoke(vault_app, ["put", "mail/app_password", "--stdin"], input=SECRET)
     assert put.exit_code == 0, put.output
-    assert memory_keyring.store == {("snoozehire", "vault://local/mail/app_password"): SECRET}
+    assert memory_keyring.store == {
+        ("snoozehire", "vault://local/mail/app_password"): SECRET,
+        ("snoozehire", "vault-index://local"): '["mail/app_password"]',
+    }
 
 
 def test_policy_kill_pause_and_status(data_dir: Path) -> None:

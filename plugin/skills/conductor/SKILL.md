@@ -51,7 +51,8 @@ Before setup, show the user this notice and get an explicit yes:
 | `/snoozehire:pause` / `resume` | `snoozehire policy pause` / `resume` | One module or all |
 | `/snoozehire:stop` | `snoozehire policy kill` | The kill switch: every module stops at once (H7) |
 | `/snoozehire:parked` | `snoozehire console open` | The "Needs attention" view lists parked jobs and why |
-| `/snoozehire:export` | `snoozehire store export <file>` | All of the user's data as JSON (PV4) |
+| `/snoozehire:export` | `snoozehire store export <file>` | All of the user's data as one zip: `database.json` plus their files and evidence; secret names only (PV4) |
+| `/snoozehire:delete` | `snoozehire store delete --yes` | Erase all of it: rows, files, evidence, browser profile, settings and every secret, keychain included (PV4) |
 | `/snoozehire:doctor` | `snoozehire doctor` | Config, database, mail, Claude token, caps, browser, PDF toolchain and adapter checks, each with a fix (ON7) |
 
 ## Read-only MCP tools

@@ -59,7 +59,12 @@ This is the notice shown and confirmed on first run:
   need it: SnoozeHire deletes recruiter contacts, outreach messages and inbox messages
   after `privacy.third_party_retention_days` (180 days by default; lower it if you can),
   once a day while it runs or with `snoozehire store prune`. `snoozehire store export`
-  and `snoozehire store delete` answer an access or erasure request for your workspace.
+  and `snoozehire store delete` answer an access or erasure request for your workspace:
+  the export is one zip with every database row and your files (profile, Q&A bank,
+  resumes, evidence, settings; passwords by name only), and the delete removes all of
+  that plus the browser profile and every stored secret, in the OS keychain too. On a
+  team server your `config.yaml` stays until the admin runs
+  `snoozehire server member remove --purge`.
 - **Watch what reaches the model.** Job descriptions, your resume, form contents and
   emails that are classified pass through your Claude Code account to Anthropic.
   Passwords, codes and tokens don't. Your job search also passes through whatever

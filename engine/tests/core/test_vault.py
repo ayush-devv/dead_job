@@ -210,10 +210,17 @@ async def test_keyring_store_round_trip(memory_keyring: MemoryKeyring, member_id
     ref = claude_token(member_id)
     assert not await store.exists(ref)
     await store.put(ref, SecretStr(PLAIN))
-    assert memory_keyring.store == {("snoozehire", "vault://asha/claude/token"): PLAIN}
+    assert memory_keyring.store == {
+        ("snoozehire", "vault://asha/claude/token"): PLAIN,
+        # The per-member index holds names only, never a value (PV4 erasure).
+        ("snoozehire", "vault-index://asha"): '["claude/token"]',
+    }
+    assert await store.names(member_id) == ["claude/token"]
     assert (await store.get(ref)).get_secret_value() == PLAIN
     assert await store.exists(ref)
     await store.delete(ref)
+    assert memory_keyring.store == {}
+    assert await store.names(member_id) == []
     await store.delete(ref)
     with pytest.raises(SecretUnavailable, match="not stored"):
         await store.get(ref)
