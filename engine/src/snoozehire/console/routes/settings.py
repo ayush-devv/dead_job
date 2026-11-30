@@ -1,4 +1,5 @@
-"""Settings: caps, run window, autonomy switches and dry run (S1, S6, H4, H6, H10, G2).
+"""Settings: caps, run window, autonomy switches and dry run (S1, S6, H4, H6, H10, G2),
+and the resume settings: tracks, output format and template (ON5, C2, C11).
 
 The whole config is re-validated on save; problems are shown next to the form and
 nothing is stored until it is valid (G2). Caps can be lowered or raised only within the
@@ -7,6 +8,7 @@ schema's bounds. Changes apply on the next run (G1).
 
 from __future__ import annotations
 
+import re
 from datetime import time
 
 from fastapi import APIRouter, Depends, Request
@@ -14,7 +16,13 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 from starlette.datastructures import FormData
 
-from snoozehire.contracts.config import AutonomyConfig, CapsConfig, SnoozeHireConfig
+from snoozehire.contracts.config import (
+    BUILTIN_RESUME_TEMPLATE,
+    AutonomyConfig,
+    CapsConfig,
+    SnoozeHireConfig,
+)
+from snoozehire.contracts.resume import OutputFormat, ResumeTrack
 
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
@@ -27,6 +35,7 @@ from ..web import (
     form_str,
     render,
     see_other,
+    split_list,
     updated_config,
 )
 
@@ -46,6 +55,8 @@ saving this form keeps them as they are."""
 
 _AUTONOMY: tuple[str, ...] = tuple(AutonomyConfig.model_fields)
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_TRACK_FIELD = re.compile(r"^track\.(\d{1,2})\.")
+_MAX_TRACKS = 20
 
 
 async def _config(request: Request, member_id: str) -> SnoozeHireConfig:
@@ -64,6 +75,7 @@ def _page(
     caps = config.caps.model_dump()
     autonomy = config.autonomy.model_dump()
     window = config.run_window
+    tracks = config.resume.tracks
     return render(
         request,
         "settings.html",
@@ -76,6 +88,10 @@ def _page(
             "window_end": window.end.strftime("%H:%M") if window else "06:00",
             "window_days": window.days if window else list(range(7)),
             "weekdays": list(enumerate(_WEEKDAYS)),
+            "resume": config.resume,
+            "track_rows": [*enumerate(tracks), (len(tracks), None)],
+            "output_formats": [f.value for f in OutputFormat],
+            "builtin_template": BUILTIN_RESUME_TEMPLATE,
             "errors": errors or [],
         },
         principal=principal,
@@ -115,6 +131,46 @@ def _patch(config: SnoozeHireConfig, form: FormData) -> dict[str, object]:
     }
 
 
+def _track(form: FormData, row: int, default: str) -> dict[str, object] | None:
+    """One track row of the resume form, or None when it is empty or removed."""
+    field = f"track.{row}"
+    if form_bool(form, f"{field}.remove"):
+        return None
+    name = form_str(form, f"{field}.name", limit=100)
+    track_id = form_str(form, f"{field}.id", limit=128) or _slug(name)
+    if not name and not track_id:
+        return None
+    return ResumeTrack.model_validate(
+        {
+            "id": track_id,
+            "name": name or track_id,
+            "include_keywords": split_list(form_str(form, f"{field}.include")),
+            "exclude_keywords": split_list(form_str(form, f"{field}.exclude")),
+            "fact_ids": split_list(form_str(form, f"{field}.facts")),
+            "default": default == str(row),
+        }
+    ).model_dump()
+
+
+def _resume_patch(form: FormData) -> dict[str, object]:
+    """The ``resume`` section from the resume form: format, template and tracks (ON5,
+    C2, C11). A track row with no id and no name, or ticked "remove", is dropped; a row
+    without an id gets one made from its name. Raises ValidationError on a bad row."""
+    rows = sorted({int(m.group(1)) for key in form if (m := _TRACK_FIELD.match(key))})
+    default = form_str(form, "track.default")
+    tracks = [t for row in rows[:_MAX_TRACKS] if (t := _track(form, row, default)) is not None]
+    return {
+        "output_format": form_str(form, "resume.output_format") or OutputFormat.PDF.value,
+        "template": form_str(form, "resume.template", limit=200) or BUILTIN_RESUME_TEMPLATE,
+        "tracks": tracks,
+    }
+
+
+def _slug(name: str) -> str:
+    """A track id made from its name: lower case, letters, digits and ``._-``."""
+    return re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-.")[:128]
+
+
 def _parse_time(value: str) -> time | str:
     try:
         return time.fromisoformat(value)
@@ -137,4 +193,30 @@ async def save_settings(request: Request, principal: CurrentUser) -> Response:
     await get_console(request).deps.configs.save(new_config)
     await audit(request, principal, "console.settings.update", details={"changed": [*changed]})
     flash(request, "Settings saved. They apply from the next run.", "ok")
+    return see_other("/settings")
+
+
+@router.post("/settings/resume")
+async def save_resume_settings(request: Request, principal: CurrentUser) -> Response:
+    """Validate and save the resume tracks, output format and template (ON5, C2, C11,
+    G2). Only the ``resume`` section changes; the rest of the config is kept."""
+    config = await _config(request, principal.member_id)
+    form = await request.form()
+    try:
+        new_config = updated_config(config, {"resume": _resume_patch(form)})
+    except ValidationError as exc:
+        return _page(request, principal, config, errors=config_errors(exc), status_code=422)
+    await get_console(request).deps.configs.save(new_config)
+    resume = new_config.resume
+    await audit(
+        request,
+        principal,
+        "console.settings.resume",
+        details={
+            "tracks": [t.id for t in resume.tracks],
+            "output_format": resume.output_format.value,
+            "template": resume.template,
+        },
+    )
+    flash(request, "Resume settings saved. They apply from the next tailored job.", "ok")
     return see_other("/settings")

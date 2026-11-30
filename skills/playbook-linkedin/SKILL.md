@@ -13,8 +13,8 @@ reload or re-open pages "to check".
 1. `get_job` tells you the apply URL, the pinned hosts and whether this is a dry run.
 2. `observe` the job page. If you see a sign-in wall, "unusual activity", a security
    check, a restriction notice or any re-verification page: **stop** and
-   `park_job(reason="account_warning")`. The engine pauses every LinkedIn module; never
-   try to get around it (S7).
+   `park_job(reason="account_warning")`. The engine checks the page itself and pauses
+   every LinkedIn module when it confirms the warning; never try to get around it (S7).
 3. If the page says the job is no longer accepting applications, `park_job` is not
    needed: report it and stop (the engine marks it closed).
 

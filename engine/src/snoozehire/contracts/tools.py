@@ -35,6 +35,7 @@ from .policy import SideEffectKind
 from .resume import Answer, ScreeningQuestion
 
 __all__ = [
+    "MODEL_PARK_REASONS",
     "TOOL_SPECS",
     "ActAction",
     "ActInput",
@@ -72,6 +73,7 @@ __all__ = [
     "ToolRegistry",
     "ToolSpec",
     "UploadArtifact",
+    "model_park_reason",
 ]
 
 
@@ -342,8 +344,42 @@ class LookupAnswerOutput(ContractModel):
         return self
 
 
+MODEL_PARK_REASONS: frozenset[ParkReason] = frozenset(
+    {
+        ParkReason.CAPTCHA,
+        ParkReason.BOT_WALL,
+        ParkReason.TWO_FACTOR,
+        ParkReason.SIGN_IN_REQUIRED,
+        ParkReason.ACCOUNT_WARNING,
+        ParkReason.NEEDS_ANSWER,
+        ParkReason.NEEDS_CODE,
+        ParkReason.LOW_CONFIDENCE,
+        ParkReason.SENSITIVE_FIELD,
+        ParkReason.ID_UPLOAD_APPROVAL,
+        ParkReason.LOCATION_UNKNOWN,
+        ParkReason.UPLOAD_BLOCKED,
+        ParkReason.STUCK,
+        ParkReason.OTHER,
+    }
+)
+"""The park reasons a model run may give ``park_job`` (S3, H7): what it can see on the
+page. The rest are engine-only, because the engine acts on them or only it can know
+them: ``token_invalid`` pauses every module, ``adapter_failed`` and ``selector_broken``
+count towards the R4 auto-pause, ``budget_exceeded`` and ``unconfirmed_submit`` are
+the engine's own findings, and the outreach reasons belong to another module."""
+
+
+def model_park_reason(reason: ParkReason) -> ParkReason:
+    """``reason`` when a model run may give it, else ``low_confidence`` (S3, H7)."""
+    return reason if reason in MODEL_PARK_REASONS else ParkReason.LOW_CONFIDENCE
+
+
 class ParkJobInput(ContractModel):
-    """Input of ``park_job``: the run hands the job to the member (E2, BF11, B6)."""
+    """Input of ``park_job``: the run hands the job to the member (E2, BF11, B6).
+
+    ``reason`` and ``detail`` are the model's (untrusted): the handler maps a reason
+    outside :data:`MODEL_PARK_REASONS` to ``low_confidence``, and the detail reaches
+    the member labelled as unverified. Engine-observed parks never use this model."""
 
     reason: ParkReason
     detail: str = Field(default="", max_length=2000)

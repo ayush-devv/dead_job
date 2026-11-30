@@ -49,6 +49,11 @@ Rules the engine enforces (your adapter can't get around them):
 - Adapters can't read secrets beyond what their contract grants (SEC3): there is no
   vault access in `ApplyContext`.
 
+If the portal's resume upload takes only some formats, say so with a `resume_formats`
+property, most preferred first (with `BaseFormAdapter`, set the class attribute
+`accepted_resume_formats`). A portal that rejects PDF declares `(OutputFormat.DOCX,)`, and
+the engine renders that job's resume as DOCX before the adapter runs (C11).
+
 ## Source adapters (X1)
 
 A source adapter implements `SourceAdapter.discover(query, ctx) -> DiscoveryResult`:

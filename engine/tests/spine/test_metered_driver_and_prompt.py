@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import select
 
 from snoozehire.config import StaticConfigProvider
 from snoozehire.contracts.config import ModelBudgetConfig, SnoozeHireConfig
@@ -21,6 +24,7 @@ from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason
 from snoozehire.driver import MeteredDriver, neutralise, render_prompt
 from snoozehire.policy.service import SqlPolicyService
 from snoozehire.store.db import Database
+from snoozehire.store.models import PauseRow
 from tests.contracts.fakes import InMemoryPolicy
 
 
@@ -224,6 +228,51 @@ async def test_resumed_job_gets_only_what_is_left(
         assert (await metered.run(_spec())).status is StepStatus.BUDGET_EXCEEDED
         assert len(fake.calls) == 1
         assert (await policy.usage_for("asha", "opp-1")).turns == 15  # 15 of 15, never 30
+    finally:
+        await db.dispose()
+
+
+async def test_run_budget_stop_on_the_real_policy_lifts_at_local_midnight(
+    sqlite_path: Path, asha_config: SnoozeHireConfig
+) -> None:
+    # T4/H7 on the real policy layer: the run's token budget pauses apply only until
+    # the member's next local midnight. The driver must not re-pause without that expiry.
+    config = asha_config.model_copy(
+        update={"budgets": ModelBudgetConfig(max_input_tokens_per_run=1000)}
+    )
+    now = [datetime(2026, 11, 30, 17, 0, tzinfo=UTC)]  # 22:30 in Asia/Kolkata
+    db = Database.for_sqlite_file(sqlite_path)
+    await db.create_all()
+    policy = SqlPolicyService(db, StaticConfigProvider([config]), clock=lambda: now[0])
+    try:
+        fake = FakeDriver([_ok(inp=600), _ok(inp=600), _ok()])
+        metered = MeteredDriver(
+            fake,
+            policy,
+            member_id="asha",
+            opportunity_id="opp-1",
+            budgets=config.budgets,
+            known_portal=True,
+            run_id="asha:apply:20261130T223000",
+        )
+        await metered.run(_spec())
+        await metered.run(_spec())  # 1200 > 1000: the run stops (T4)
+        assert metered.run_stop is not None
+        with pytest.raises(ModulePaused):
+            await metered.run(_spec())
+        assert await policy.paused_reason("asha", ModuleName.APPLY) is PauseReason.BUDGET_STOP
+
+        async with db.session() as session:
+            row = (await session.execute(select(PauseRow))).scalars().one()
+        until = row.until
+        assert until is not None  # never an open-ended pause
+        midnight = datetime(2026, 12, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
+        assert until.replace(tzinfo=until.tzinfo or UTC) == midnight
+
+        now[0] = datetime(2026, 11, 30, 18, 29, tzinfo=UTC)  # 23:59 local: still paused
+        assert await policy.paused_reason("asha", ModuleName.APPLY) is PauseReason.BUDGET_STOP
+        now[0] = datetime(2026, 11, 30, 18, 31, tzinfo=UTC)  # 00:01 local: lifted
+        assert await policy.paused_reason("asha", ModuleName.APPLY) is None
     finally:
         await db.dispose()
 

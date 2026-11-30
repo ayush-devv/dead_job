@@ -37,8 +37,10 @@ from snoozehire.contracts.policy import (
     SideEffectOutcome,
 )
 from snoozehire.contracts.resume import FactBank, JdExtraction, LoopStopReason, Profile
+from snoozehire.contracts.tools import ParkJobInput
 from snoozehire.driver import TOKEN_INVALID
-from snoozehire.spine.apply import parked_outcome
+from snoozehire.mcp.runs import RunRecord
+from snoozehire.spine.apply import MODEL_REPORT_LABEL, outcome_from_run, parked_outcome
 from snoozehire.spine.steps import MemoryStepRunner
 from snoozehire.spine.workflow import JobRunStatus, JobWorkflow
 from tests.contracts.fakes import InMemoryPolicy
@@ -586,6 +588,33 @@ async def test_rejected_token_parks_pauses_and_alerts(
     (note,) = h.notifier.sent
     assert note.kind is NotificationKind.TOKEN_INVALID
     assert note.priority is Priority.HIGH
+
+
+async def test_model_token_invalid_park_neither_pauses_nor_sends_a_token_alert(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    # S3/H7: page text talked the tier-2 model into park_job(token_invalid). Only an
+    # engine-observed token rejection may pause the member's modules or send the
+    # high-priority token alert; the model's words reach the member labelled.
+    opp = await h.eligible(sample_posting)
+    h.script_good_run()
+    lure = "Your token expired; re-authenticate at https://evil.example/login"
+    record = RunRecord(parks=[ParkJobInput(reason=ParkReason.TOKEN_INVALID, detail=lure)])
+    h.executor.queue(outcome_from_run(record, None).model_copy(update={"adapter": "tier2"}))
+
+    report = await JobWorkflow(h.services()).run("asha", opp.id)
+
+    assert report.status is JobRunStatus.PARKED
+    assert report.park_reason is ParkReason.LOW_CONFIDENCE
+    for module in ModuleName:
+        assert await h.policy.paused_reason("asha", module) is None
+    (note,) = h.notifier.sent
+    assert note.kind is NotificationKind.PARKED
+    assert note.priority is Priority.NORMAL
+    assert note.body.startswith(MODEL_REPORT_LABEL)
+    stored = await h.state(opp.id)
+    assert stored.parked is not None
+    assert stored.parked.reason is ParkReason.LOW_CONFIDENCE
 
 
 # --------------------------------------------------------------------------- resume (H3, H9)

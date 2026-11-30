@@ -115,7 +115,13 @@ class AtsLoopInput(BaseModel):
     contact: ContactInfo
     out_dir: Path
     track: ResumeTrack | None = None
+    """The member's track chosen for this JD (ON5, C2); None tailors from the whole bank."""
     output_format: OutputFormat = OutputFormat.PDF
+    """PDF by default; DOCX when the member asks for it or the portal takes only DOCX
+    (C11)."""
+    template: str | None = None
+    """The path of the member's own ``.docx`` or ``.tex`` template, or None for the
+    built-in ATS template (C11). It must render ``output_format``."""
 
 
 class AtsLoopResult(BaseModel):
@@ -367,9 +373,24 @@ class AtsLoop:
 
     async def _render_json(self, request: AtsLoopInput, best: IterationRecord) -> JsonDict:
         request.out_dir.mkdir(parents=True, exist_ok=True)
-        artifact = self._parts.renderer.render(
-            best.resume, request.contact, fmt=request.output_format, out_dir=request.out_dir
-        )
+        try:
+            artifact = self._parts.renderer.render(
+                best.resume,
+                request.contact,
+                fmt=request.output_format,
+                out_dir=request.out_dir,
+                template=request.template,
+            )
+        except Parked:
+            raise
+        except SnoozeHireError as exc:
+            # A missing or broken template, or no TeX toolchain: the member must act.
+            raise Parked(
+                ParkReason.OTHER,
+                f"the resume could not be rendered (C11): {exc.message}"[:2000],
+                action="fix or remove your resume template (resume.template), then resume",
+                step="prepare",
+            ) from exc
         checker = self._parts.parse_checker
         if checker is not None and artifact.parse_check is None:
             check = checker.check(Path(artifact.path), expected_contact=request.contact)

@@ -390,6 +390,10 @@ class InMemoryPolicy:
             await self._guard(member_id, module)
             self._check_budgets(member_id, charges)
         except SnoozeHireError as exc:
+            if isinstance(exc, BudgetExceeded) and exc.kind is BudgetKind.INPUT_TOKENS_PER_RUN:
+                # Like SqlPolicyService: the T4 stop pauses the module itself (until the
+                # member's next local midnight there; the fake never lifts it).
+                await self.pause(member_id, module, PauseReason.BUDGET_STOP, str(exc))
             return PolicyDecision(allowed=False, refusal=_refusal_for(exc), detail=str(exc))
         self._apply(member_id, charges, 1.0)
         return PolicyDecision(allowed=True)

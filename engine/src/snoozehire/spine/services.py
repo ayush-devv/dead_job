@@ -26,6 +26,7 @@ from snoozehire.contracts.policy import AuditSink, PolicyService
 from snoozehire.contracts.resume import (
     FactBankProvider,
     JdExtractor,
+    OutputFormat,
     ProfileSource,
     ProvenanceStore,
 )
@@ -60,6 +61,12 @@ class ApplyExecutor(Protocol):
 
     def known_portal(self, posting: JobPosting) -> bool:
         """True when a tier-1 adapter handles this posting (15 turns, else 40; T7)."""
+        ...
+
+    def resume_formats(self, posting: JobPosting) -> tuple[OutputFormat, ...] | None:
+        """The resume formats this posting's portal accepts, most preferred first, as
+        its adapter declares them; None when any format will do (C11: "DOCX when a
+        portal asks for it")."""
         ...
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:

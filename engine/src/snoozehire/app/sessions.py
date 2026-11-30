@@ -39,7 +39,7 @@ from snoozehire.contracts.connectors import MailConnector, SecretStore
 from snoozehire.contracts.errors import DomainNotAllowed, MemberScopeViolation, Parked
 from snoozehire.contracts.jobs import OpportunityStore, ParkInfo, ParkReason
 from snoozehire.contracts.policy import PolicyService
-from snoozehire.contracts.tools import JobTokenClaims, ParkJobInput, ToolContext
+from snoozehire.contracts.tools import JobTokenClaims, ToolContext
 from snoozehire.mail.otp import otp_sender_domains
 from snoozehire.mcp.runs import ActiveRuns
 
@@ -193,6 +193,10 @@ class RunSessionProvider:
         return self._runs.session(ToolContext(claims=claims))
 
     async def park(self, claims: JobTokenClaims, info: ParkInfo) -> None:
-        """Record the park on the run; the spine parks the job when the run ends."""
+        """Record a park the gated session found (CAPTCHA, wall, account warning) on the
+        run; the spine parks the job when the run ends. These are engine findings, so
+        they go with the other engine parks, never with the model's ``park_job`` requests
+        (whose reasons are restricted, S3)."""
         run = self._runs.get(ToolContext(claims=claims))
-        run.record.parks.append(ParkJobInput(reason=info.reason, detail=info.detail[:2000]))
+        if info not in run.record.engine_parks:
+            run.record.engine_parks.append(info)

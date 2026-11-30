@@ -17,9 +17,12 @@ opportunity:
 * an optional ``guard`` runs before every step; the spine uses it to stop at once when
   the kill switch is engaged or the module is paused (H7);
 * with a ``run_id``, each step's input tokens are also charged to the scheduled run's
-  budget (``input_tokens_per_run``, T4). When that budget is refused, the apply module
-  is paused with ``budget_stop`` (H7, which notifies the member) and the next step
-  raises :class:`ModulePaused`, so the run stops without parking the job.
+  budget (``input_tokens_per_run``, T4). When that budget is refused, the policy layer
+  itself pauses the apply module with ``budget_stop`` until the member's next local
+  midnight (H7, which notifies the member; see :meth:`PolicyService.charge`), and the
+  next step raises :class:`ModulePaused`, so the run stops without parking the job.
+  The driver never pauses on its own: a second pause without the midnight expiry
+  would replace it and keep apply stopped for good.
 """
 
 from __future__ import annotations
@@ -152,7 +155,10 @@ class MeteredDriver:
         return result
 
     async def _charge_run(self, usage: Usage) -> None:
-        """T4: charge the scheduled run's input-token budget; stop the run when refused."""
+        """T4: charge the scheduled run's input-token budget; stop the run when refused.
+
+        The refusal itself pauses apply until the member's next local midnight (the
+        policy layer's T4 rule), so only the run is stopped here."""
         tokens = usage.total_input_tokens
         if self.run_id is None or tokens <= 0:
             return
@@ -162,10 +168,6 @@ class MeteredDriver:
         decision = await self._policy.charge(self.member_id, ModuleName.APPLY, [charge])
         if not decision.allowed and decision.refusal is PolicyRefusal.CAP_REACHED:
             self.run_stop = decision
-            detail = f"run {self.run_id} reached its input-token budget (T4): {decision.detail}"
-            await self._policy.pause(
-                self.member_id, ModuleName.APPLY, PauseReason.BUDGET_STOP, detail
-            )
 
     async def sync(self) -> bool:
         """Read the application's persisted T7 counters (a resumed workflow's earlier

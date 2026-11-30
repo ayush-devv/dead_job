@@ -20,7 +20,7 @@ from snoozehire.contracts.jobs import (
     Opportunity,
     ScreeningDecision,
 )
-from snoozehire.contracts.resume import FactBank, Profile
+from snoozehire.contracts.resume import FactBank, OutputFormat, Profile
 from snoozehire.spine.ats_loop import AtsLoopParts
 from snoozehire.spine.provenance import FileProvenanceStore
 from snoozehire.spine.services import JobServices
@@ -99,9 +99,12 @@ class ScriptedExecutor:
         *,
         known: bool = True,
         delay_s: float = 0.0,
+        formats: tuple[OutputFormat, ...] | None = None,
     ) -> None:
         self._outcomes = deque(outcomes)
         self.known = known
+        self.formats = formats
+        """What the scripted portal's upload accepts (C11); None: any format."""
         self.delay_s = delay_s
         self.jobs: list[ApplyJob] = []
         self.running = 0
@@ -116,6 +119,9 @@ class ScriptedExecutor:
 
     def known_portal(self, posting: JobPosting) -> bool:
         return self.known
+
+    def resume_formats(self, posting: JobPosting) -> tuple[OutputFormat, ...] | None:
+        return self.formats
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
         self.jobs.append(job)
@@ -174,6 +180,7 @@ class Harness:
     audit: InMemoryAuditSink = field(default_factory=InMemoryAuditSink)
     scorer: ScriptedScorer = field(default_factory=lambda: ScriptedScorer([]))
     tailorer: DriverTailorer = field(default_factory=DriverTailorer)
+    renderer: FileRenderer = field(default_factory=FileRenderer)
     clock: FixedClock = field(
         default_factory=lambda: FixedClock(datetime(2026, 11, 30, 18, 0, tzinfo=UTC))
     )
@@ -197,7 +204,7 @@ class Harness:
                 tailorer=self.tailorer,
                 checker=LineChecker(),
                 scorer=self.scorer,
-                renderer=FileRenderer(),
+                renderer=self.renderer,
                 evaluator=ScriptedEvaluator(),
                 parse_checker=StubParseChecker(),
             ),

@@ -468,7 +468,10 @@ class PolicyService(Protocol):
         Refuses (without charging) when the kill switch is on, the module is paused or
         any budget would be exceeded. The T4 run budget is charged here as
         ``BudgetCharge(kind=INPUT_TOKENS_PER_RUN, subject=<run id>)`` and enforced against
-        ``ModelBudgetConfig.max_input_tokens_per_run`` (None means unlimited).
+        ``ModelBudgetConfig.max_input_tokens_per_run`` (None means unlimited). Refusing
+        that budget also pauses ``module`` with ``budget_stop`` until the member's next
+        local midnight (T4, H7); callers only stop their run and must not pause again
+        (a pause without ``until`` would replace the expiry).
         """
         ...
 

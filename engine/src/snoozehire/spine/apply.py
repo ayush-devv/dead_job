@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from snoozehire.adapters.base import SubmittedDuringFill
@@ -51,7 +52,7 @@ from snoozehire.contracts.errors import (
 )
 from snoozehire.contracts.jobs import JobPosting, ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.policy import PauseReason, PolicyService
-from snoozehire.contracts.resume import AnswerProvider, ContactInfo
+from snoozehire.contracts.resume import AnswerProvider, ContactInfo, OutputFormat
 from snoozehire.contracts.tools import (
     ActInput,
     ActOutput,
@@ -70,6 +71,7 @@ from snoozehire.contracts.tools import (
     SubmitStatus,
     ToolName,
     ToolOk,
+    model_park_reason,
 )
 from snoozehire.driver.claude_code import TOKEN_INVALID
 from snoozehire.driver.metered import MeteredDriver
@@ -82,9 +84,11 @@ __all__ = [
     "APPLY_INSTRUCTIONS",
     "APPLY_TOOLS",
     "ATS_HOSTS",
+    "MODEL_REPORT_LABEL",
     "TIER2_ADAPTER",
     "AdapterApplyExecutor",
     "AgentApplyExecutor",
+    "DeclaresResumeFormats",
     "RecordingSession",
     "adapter_health",
     "allowed_hosts",
@@ -134,6 +138,25 @@ _APPLY_TIMEOUT_S = 1800.0
 
 TIER2_ADAPTER = "tier2"
 """The adapter name recorded for the generic tier-2 model run (R4 health)."""
+
+
+@runtime_checkable
+class DeclaresResumeFormats(Protocol):
+    """A tier-1 adapter whose portal's resume upload takes only some formats (C11).
+
+    ``resume_formats`` lists them, most preferred first, e.g. ``(OutputFormat.DOCX,)``
+    for a portal that rejects PDF; the workflow then renders the resume in the member's
+    configured format when it is listed, else in the first one listed."""
+
+    @property
+    def resume_formats(self) -> tuple[OutputFormat, ...]:
+        """The accepted resume formats, most preferred first."""
+        ...
+
+
+MODEL_REPORT_LABEL = "Unverified report from the apply run (page text, not checked): "
+"""Prefix of every park detail a model wrote (``park_job``), so the member never reads
+it as the engine's own finding in the console or a notification (S3)."""
 
 _ADAPTER_BROKEN = frozenset({ParkReason.ADAPTER_FAILED, ParkReason.SELECTOR_BROKEN})
 """Parks that mean the adapter itself broke (R4), not the job or the portal."""
@@ -386,13 +409,17 @@ def outcome_from_run(
         )
     if record.parks:
         park = record.parks[0]
+        # S3/H7: the model's reason and words are untrusted. A reason only the engine may
+        # give (token_invalid pauses everything) becomes low_confidence, and the detail
+        # reaches the member labelled as the run's unverified report.
+        reason = model_park_reason(park.reason)
         detail = park.detail or "parked by the apply run"
         action: str | None = None
         if park.question is not None:
             # The member must see what to answer (BF11, H9). Page text: shown, never run.
             detail = f"{detail} | question: {park.question.text}"
             action = "answer the question, then resume the job"
-        return parked_outcome(park.reason, detail, action=action)
+        return parked_outcome(reason, f"{MODEL_REPORT_LABEL}{detail}", action=action)
     untraced = _untraced_park(observed)
     if untraced is not None:
         return untraced
@@ -508,6 +535,11 @@ class AgentApplyExecutor:
         """Tier 2 always counts as an unknown portal (40 turns, T7)."""
         return False
 
+    def resume_formats(self, posting: JobPosting) -> tuple[OutputFormat, ...] | None:
+        """Tier 2 knows nothing about the portal in advance: any format (C11)."""
+        del posting
+        return None
+
     def _spec(self, job: ApplyJob, playbook: str | None, tier: ModelTier) -> StepSpec:
         return StepSpec(
             kind=StepKind.APPLY,
@@ -570,6 +602,9 @@ class AgentApplyExecutor:
                 record = recorder.record
                 for run in staged.runs:
                     record.parks.extend(run.record.parks)
+                    for found in run.record.engine_parks:  # walls the browser tools saw
+                        if found not in record.engine_parks:
+                            record.engine_parks.append(found)
             outcome = outcome_from_run(record, result, recorder)
         except Parked as exc:
             outcome = ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
@@ -658,6 +693,17 @@ class AdapterApplyExecutor:
     def known_portal(self, posting: JobPosting) -> bool:
         """True when a tier-1 adapter claims the posting's apply URL (T7: 15 turns)."""
         return self.pick(posting.apply_route.url) is not None
+
+    def resume_formats(self, posting: JobPosting) -> tuple[OutputFormat, ...] | None:
+        """What the claiming adapter says its portal's upload accepts (C11), else what
+        the fallback says; None when nobody restricts the format."""
+        adapter = self.pick(posting.apply_route.url)
+        if adapter is None:
+            fallback = self._fallback
+            return fallback.resume_formats(posting) if fallback is not None else None
+        if isinstance(adapter, DeclaresResumeFormats):
+            return tuple(adapter.resume_formats) or None
+        return None
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
         """Apply with the best adapter, or the fallback. The outcome names the adapter

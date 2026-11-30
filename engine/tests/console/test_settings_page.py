@@ -132,3 +132,100 @@ def test_settings_for_member_without_config_start_from_defaults(
     token = csrf_of(laptop, "/settings")
     assert laptop.post("/settings", data=_form(token)).status_code == 303
     assert _config(env).member_id == "asha"
+
+
+# --------------------------------------------------------------------------- resume (ON5, C11)
+
+
+def _tracks_form(token: str, **overrides: str) -> dict[str, str]:
+    data = {
+        "csrf_token": token,
+        "resume.output_format": "docx",
+        "resume.template": "builtin-ats",
+        "track.0.id": "backend",
+        "track.0.name": "Backend",
+        "track.0.include": "Python, FastAPI, backend",
+        "track.0.exclude": "PyTorch",
+        "track.0.facts": "bullet-1, bullet-2",
+        "track.1.id": "",
+        "track.1.name": "AI / ML",
+        "track.1.include": "PyTorch, LLM",
+        "track.default": "1",
+        "track.2.id": "",
+        "track.2.name": "",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_page_shows_the_resume_editor(laptop: TestClient) -> None:
+    page = laptop.get("/settings").text
+    assert 'action="/settings/resume"' in page
+    for name in ("resume.output_format", "resume.template", "track.0.name", "track.0.include"):
+        assert f'name="{name}"' in page
+
+
+def test_save_resume_tracks_format_and_template(laptop: TestClient, env: Env) -> None:
+    caps_before = _config(env).caps
+    token = csrf_of(laptop, "/settings")
+
+    response = laptop.post("/settings/resume", data=_tracks_form(token))
+
+    assert response.status_code == 303
+    resume = _config(env).resume
+    assert resume.output_format.value == "docx"
+    assert [(t.id, t.name, t.default) for t in resume.tracks] == [
+        ("backend", "Backend", False),
+        ("ai-ml", "AI / ML", True),  # an id made from the name; the blank row is dropped
+    ]
+    backend = resume.tracks[0]
+    assert backend.include_keywords == ["Python", "FastAPI", "backend"]
+    assert backend.exclude_keywords == ["PyTorch"]
+    assert backend.fact_ids == ["bullet-1", "bullet-2"]
+    assert _config(env).caps == caps_before  # only the resume section changes
+    event = next(e for e in env.audit.events if e.action == "console.settings.resume")
+    assert event.details["tracks"] == ["backend", "ai-ml"]
+    page = laptop.get("/settings").text
+    assert 'value="Python, FastAPI, backend"' in page  # shown again for editing
+
+
+def test_the_other_settings_form_keeps_the_tracks(laptop: TestClient, env: Env) -> None:
+    laptop.post("/settings/resume", data=_tracks_form(csrf_of(laptop, "/settings")))
+    laptop.post("/settings", data=_form(csrf_of(laptop, "/settings"), dry_run="on"))
+    config = _config(env)
+    assert config.dry_run is True
+    assert [t.id for t in config.resume.tracks] == ["backend", "ai-ml"]
+
+
+def test_removing_a_track(laptop: TestClient, env: Env) -> None:
+    laptop.post("/settings/resume", data=_tracks_form(csrf_of(laptop, "/settings")))
+    token = csrf_of(laptop, "/settings")
+    laptop.post("/settings/resume", data=_tracks_form(token, **{"track.0.remove": "on"}))
+    assert [t.id for t in _config(env).resume.tracks] == ["ai-ml"]
+
+
+def test_invalid_resume_settings_are_reported_and_nothing_saved(
+    laptop: TestClient, env: Env
+) -> None:
+    before = _config(env)
+    token = csrf_of(laptop, "/settings")
+    response = laptop.post(
+        "/settings/resume",
+        data=_tracks_form(
+            token, **{"resume.template": "../ravi/cv.tex", "resume.output_format": "pdf"}
+        ),
+    )
+    assert response.status_code == 422
+    assert "Nothing was saved" in response.text
+    assert "templates folder" in response.text
+    assert _config(env) == before
+
+
+def test_a_template_must_match_the_output_format(laptop: TestClient, env: Env) -> None:
+    before = _config(env)
+    token = csrf_of(laptop, "/settings")
+    response = laptop.post(
+        "/settings/resume", data=_tracks_form(token, **{"resume.template": "cv.tex"})
+    )  # a .tex template with DOCX output
+    assert response.status_code == 422
+    assert _config(env) == before

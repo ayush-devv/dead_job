@@ -18,7 +18,10 @@ truth (ADR-0001 design rule 1).
     a bot wall or CAPTCHA parks the job (BF5); anything else goes on.
 ``load_inputs`` / ``jd_extract`` / ``ats_round_N`` / ``ats_render`` / ``mark_prepared``
     Only when the opportunity is not yet prepared: fact bank and profile, JD
-    extraction, the ATS loop (C5-C7), provenance saved (C10), ``-> prepared``.
+    extraction, the member's best resume track for the JD (ON5, C2), the ATS loop
+    (C5-C7) rendering the chosen version as PDF, or DOCX when the member or the portal
+    asks for it, with the member's own template when it fits (C11), provenance saved
+    (C10), ``-> prepared``.
     A resumed job that is already prepared skips all of this (H9).
 ``apply``
     Re-checks state and the submit key, then writes the apply marker durably and runs
@@ -41,6 +44,7 @@ layer inside the browser's ``submit_application`` (idempotency key, caps, kill s
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import cast
 
@@ -49,7 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from snoozehire.browser.posting import PostingStatus
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.adapters import ApplyJob, ApplyOutcome, ApplyStatus
-from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.config import ResumeConfig, SnoozeHireConfig, template_format
 from snoozehire.contracts.connectors import Notification, NotificationKind, Priority
 from snoozehire.contracts.driver import Usage
 from snoozehire.contracts.errors import (
@@ -84,10 +88,13 @@ from snoozehire.contracts.resume import (
     FactBank,
     JdExtraction,
     LoopStopReason,
+    OutputFormat,
     Provenance,
+    ResumeTrack,
 )
 from snoozehire.driver.claude_code import TOKEN_INVALID
 from snoozehire.driver.metered import MeteredDriver
+from snoozehire.tailoring.tracks import select_track
 
 from .apply import adapter_health, allowed_hosts
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
@@ -96,7 +103,7 @@ from .services import JobServices
 from .steps import InlineStepRunner, JsonDict, RetryLater, SkipJob, StepRunner, run_guarded
 from .windows import window_open
 
-__all__ = ["JobRunReport", "JobRunStatus", "JobWorkflow"]
+__all__ = ["JobRunReport", "JobRunStatus", "JobWorkflow", "choose_output"]
 
 _log = logging.getLogger(__name__)
 _ACTOR = "engine"
@@ -140,6 +147,8 @@ class JobRunReport(BaseModel):
     ats_score: float | None = None
     iterations: int = 0
     stop_reason: LoopStopReason | None = None
+    track_id: str | None = None
+    """The resume track the JD was tailored with (ON5, C2), when the member has tracks."""
     usage: Usage = Field(default_factory=Usage)
 
 
@@ -158,6 +167,8 @@ class _Plan(BaseModel):
     detail: str = ""
     park: ParkInfo | None = None
     known_portal: bool = False
+    resume_formats: list[OutputFormat] | None = None
+    """What the portal's resume upload takes, per its adapter (C11); None: any."""
     dry_run: bool = False
     hold_for_approval: bool = False
     config: SnoozeHireConfig | None = None
@@ -177,6 +188,24 @@ def _dump(model: BaseModel) -> JsonDict:
 
 def _stop(status: JobRunStatus, detail: str) -> JsonDict:
     return _dump(_Plan(action=_Action.STOP, status=status, detail=detail))
+
+
+def choose_output(
+    resume: ResumeConfig, accepted: Sequence[OutputFormat] | None = None
+) -> tuple[OutputFormat, str | None]:
+    """The resume format and the member template to render it with (C11).
+
+    PDF by default, or the member's ``resume.output_format``; when the portal's upload
+    takes only other formats (``accepted``, from its adapter), the first of those, so a
+    DOCX-only portal gets DOCX. The member's template is used only when it renders that
+    format (a ``.tex`` template cannot make DOCX); otherwise the built-in ATS template
+    renders it. Returns ``(format, template file name or None for the built-in)``."""
+    fmt = resume.output_format
+    if accepted and fmt not in accepted:
+        fmt = accepted[0]
+    fixed = template_format(resume.template)
+    template = resume.template if fixed is not None and fixed is fmt else None
+    return fmt, template
 
 
 class JobWorkflow:
@@ -217,7 +246,9 @@ class JobWorkflow:
             metered = self._metered(member_id, opportunity_id, config, plan.known_portal, run_id)
             provenance: Provenance | None = None
             if plan.action is _Action.PREPARE:
-                provenance = await self._prepare(runner, member_id, opportunity_id, config, metered)
+                provenance = await self._prepare(
+                    runner, member_id, opportunity_id, config, metered, plan.resume_formats
+                )
             outcome = ApplyOutcome.model_validate(
                 await run_guarded(
                     runner,
@@ -364,10 +395,12 @@ class JobWorkflow:
         prepared = False
         if opp.state is LifecycleState.PREPARED:
             prepared = await self._s.provenance.get(member_id, opportunity_id) is not None
+        formats = self._s.apply.resume_formats(opp.posting)
         return _dump(
             _Plan(
                 action=_Action.APPLY if prepared else _Action.PREPARE,
                 known_portal=known_portal,
+                resume_formats=list(formats) if formats else None,
                 dry_run=config.dry_run,
                 hold_for_approval=hold,
                 config=config,
@@ -491,6 +524,7 @@ class JobWorkflow:
         opportunity_id: OpportunityId,
         config: SnoozeHireConfig,
         metered: MeteredDriver,
+        accepted: Sequence[OutputFormat] | None = None,
     ) -> Provenance:
         inputs = _Inputs.model_validate(
             await run_guarded(runner, "load_inputs", lambda: self._load_inputs(member_id))
@@ -500,6 +534,10 @@ class JobWorkflow:
             await run_guarded(runner, "jd_extract", lambda: self._extract(member_id, opp, metered))
         )
         loop = AtsLoop(self._s.ats, config.ats_loop)
+        # ON5/C2: pick the member's best track for this JD. Pure code over checkpointed
+        # inputs (the JD step, the plan's config), so a replay picks the same one.
+        track = self._pick_track(opportunity_id, config.resume, jd)
+        fmt, template = choose_output(config.resume, accepted)
         request = AtsLoopInput(
             member_id=member_id,
             opportunity_id=opportunity_id,
@@ -508,6 +546,9 @@ class JobWorkflow:
             jd_text=opp.posting.description,
             contact=inputs.contact,
             out_dir=self._s.data_root / member_id / "resumes" / opportunity_id,
+            track=track,
+            output_format=fmt,
+            template=self._template_path(member_id, template),
         )
         result = await loop.run(request, metered, steps=runner)
         data = await run_guarded(
@@ -518,6 +559,40 @@ class JobWorkflow:
             ),
         )
         return Provenance.model_validate(data)
+
+    @staticmethod
+    def _pick_track(
+        opportunity_id: OpportunityId, resume: ResumeConfig, jd: JdExtraction
+    ) -> ResumeTrack | None:
+        """The member's best track for ``jd`` (C2), or None without eligible tracks. The
+        choice is recorded in the provenance (``track_id``, C10) and the run report."""
+        if not resume.tracks:
+            return None
+        choice = select_track(resume.tracks, jd)
+        _log.info(
+            "opportunity %s: resume track %s (scores %s, excluded %s)",
+            opportunity_id,
+            choice.track.id if choice.track else None,
+            choice.scores,
+            list(choice.excluded),
+        )
+        return choice.track
+
+    def _template_path(self, member_id: MemberId, template: str | None) -> str | None:
+        """The member's own template file, which must stay inside their templates folder
+        (``<data_root>/<member>/templates``; TM2: never another member's files)."""
+        if template is None:
+            return None
+        folder = (self._s.data_root / member_id / "templates").resolve()
+        path = (folder / template).resolve()
+        if not path.is_relative_to(folder):
+            raise Parked(
+                ParkReason.OTHER,
+                f"the resume template {template!r} is outside your templates folder",
+                action=f"put the template in {folder} or use builtin-ats",
+                step="prepare",
+            )
+        return str(path)
 
     async def _load_inputs(self, member_id: MemberId) -> JsonDict:
         fact_bank = await self._s.fact_banks.latest(member_id)
@@ -752,6 +827,7 @@ class JobWorkflow:
             "ats_score": chosen.combined_score if chosen else None,
             "iterations": len(provenance.iterations) if provenance else 0,
             "stop_reason": provenance.stop_reason if provenance else None,
+            "track_id": provenance.track_id if provenance else None,
         }
         status = outcome.status
         state_for = {

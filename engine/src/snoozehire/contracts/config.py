@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, time
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol, Self, runtime_checkable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,9 +25,10 @@ from ._base import ContractModel, MemberId
 from .driver import ModelTier
 from .jobs import Salary, SourceKind
 from .policy import AutonomyAction
-from .resume import Level
+from .resume import Level, OutputFormat, ResumeTrack
 
 __all__ = [
+    "BUILTIN_RESUME_TEMPLATE",
     "CONFIG_SCHEMA_VERSION",
     "DEFAULT_SOURCE_REQUEST_LIMITS",
     "AtsLoopConfig",
@@ -45,6 +46,7 @@ __all__ = [
     "OutreachConfig",
     "PrivacyConfig",
     "RemoteMode",
+    "ResumeConfig",
     "RoleFamily",
     "RunMode",
     "RunWindow",
@@ -57,6 +59,7 @@ __all__ = [
     "StorageConfig",
     "UnknownLocationPolicy",
     "source_budget_key",
+    "template_format",
 ]
 
 CONFIG_SCHEMA_VERSION = 1
@@ -321,6 +324,82 @@ class AtsLoopConfig(ContractModel):
     )
 
 
+BUILTIN_RESUME_TEMPLATE = "builtin-ats"
+"""The built-in ATS-friendly resume template (C11), for PDF and DOCX."""
+
+_TEMPLATE_FORMATS: dict[str, OutputFormat] = {
+    ".docx": OutputFormat.DOCX,
+    ".tex": OutputFormat.PDF,
+}
+
+
+def template_format(template: str) -> OutputFormat | None:
+    """The only output format ``template`` can render (a ``.docx`` template renders DOCX,
+    a ``.tex`` one PDF), or None for the built-in template, which renders both (C11)."""
+    if template == BUILTIN_RESUME_TEMPLATE:
+        return None
+    return _TEMPLATE_FORMATS.get(PurePosixPath(template).suffix.lower())
+
+
+class ResumeConfig(ContractModel):
+    """Resume tracks, output format and template (ON5, C2, C11)."""
+
+    tracks: list[ResumeTrack] = Field(
+        default_factory=list[ResumeTrack],
+        description="Resume tracks such as backend or AI, each with include and exclude "
+        "keywords and preferred facts. Each JD gets the best-matching track (C2); with "
+        "none, the whole fact bank is used in JD-relevance order (ON5).",
+    )
+    output_format: OutputFormat = Field(
+        default=OutputFormat.PDF,
+        description="pdf (default) or docx. A portal that takes only DOCX gets DOCX "
+        "whatever this says (C11).",
+    )
+    template: str = Field(
+        default=BUILTIN_RESUME_TEMPLATE,
+        description="builtin-ats, or the file name of your own .docx (DOCX output) or "
+        ".tex (PDF output) template in your templates folder, "
+        "<data>/members/<you>/templates/ (C11).",
+    )
+
+    @field_validator("template")
+    @classmethod
+    def _template(cls, value: str) -> str:
+        name = value.strip()
+        if name == BUILTIN_RESUME_TEMPLATE:
+            return name
+        path = PurePosixPath(name.replace("\\", "/"))
+        if not name or path.is_absolute() or ".." in path.parts or ":" in name:
+            msg = (
+                f"template must be {BUILTIN_RESUME_TEMPLATE!r} or a file name inside your "
+                "templates folder (no absolute path, no '..')"
+            )
+            raise ValueError(msg)
+        if template_format(name) is None:
+            msg = "a resume template must be a .docx or a .tex file"
+            raise ValueError(msg)
+        return name
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        ids = [t.id for t in self.tracks]
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        if dupes:
+            msg = f"resume track ids must be unique, duplicated: {dupes}"
+            raise ValueError(msg)
+        if sum(1 for t in self.tracks if t.default) > 1:
+            msg = "at most one resume track can be the default"
+            raise ValueError(msg)
+        fixed = template_format(self.template)
+        if fixed is not None and fixed is not self.output_format:
+            msg = (
+                f"the template {self.template!r} renders {fixed.value}; set output_format "
+                f"to {fixed.value} or use {BUILTIN_RESUME_TEMPLATE!r}"
+            )
+            raise ValueError(msg)
+        return self
+
+
 class RunWindow(ContractModel):
     """The active window, e.g. overnight, in the member's time zone (H10, S1)."""
 
@@ -544,6 +623,7 @@ class SnoozeHireConfig(ContractModel):
     caps: CapsConfig = Field(default_factory=CapsConfig)
     budgets: ModelBudgetConfig = Field(default_factory=ModelBudgetConfig)
     ats_loop: AtsLoopConfig = Field(default_factory=AtsLoopConfig)
+    resume: ResumeConfig = Field(default_factory=ResumeConfig)
     run_window: RunWindow | None = None
     schedules: ScheduleConfig = Field(default_factory=ScheduleConfig)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)

@@ -47,4 +47,37 @@
   </fieldset>
   <button type="submit">Save settings</button>
 </form>
+<form method="post" action="/settings/resume" class="card" id="resume-settings">
+  {% include "_csrf.html" %}
+  <h2>Resume</h2>
+  <fieldset>
+    <legend>Format and template</legend>
+    <label>Output format
+      <select name="resume.output_format">
+      {% for fmt in output_formats %}
+        <option value="{{ fmt }}"{% if resume.output_format.value == fmt %} selected{% endif %}>{{ fmt | upper }}</option>
+      {% endfor %}
+      </select>
+    </label>
+    <p class="hint">PDF by default. A portal that takes only DOCX gets DOCX either way.</p>
+    <label>Template <input type="text" name="resume.template" value="{{ resume.template }}" placeholder="{{ builtin_template }}"></label>
+    <p class="hint">{{ builtin_template }} is the built-in ATS-friendly template. To use your own, put a .docx (DOCX output) or .tex (PDF output) file in your templates folder, data/members/&lt;you&gt;/templates/, and enter its file name.</p>
+  </fieldset>
+  <fieldset>
+    <legend>Tracks</legend>
+    <p class="hint">Each JD is tailored with the track that matches it best: its include keywords count, and any exclude keyword rules the track out. With no tracks, the whole fact bank is used. Separate keywords with commas.</p>
+    {% for index, track in track_rows %}
+    <div class="track">
+      <label>Id <input type="text" name="track.{{ index }}.id" value="{{ track.id if track else '' }}" placeholder="backend"></label>
+      <label>Name <input type="text" name="track.{{ index }}.name" value="{{ track.name if track else '' }}" placeholder="{{ 'Add a track' if not track else '' }}"></label>
+      <label>Include keywords <input type="text" name="track.{{ index }}.include" value="{{ track.include_keywords | join(', ') if track else '' }}" placeholder="Python, FastAPI, backend"></label>
+      <label>Exclude keywords <input type="text" name="track.{{ index }}.exclude" value="{{ track.exclude_keywords | join(', ') if track else '' }}"></label>
+      <label>Preferred fact ids <input type="text" name="track.{{ index }}.facts" value="{{ track.fact_ids | join(', ') if track else '' }}"></label>
+      <label><input type="radio" name="track.default" value="{{ index }}"{% if track and track.default %} checked{% endif %}> Default track</label>
+      {% if track %}<label><input type="checkbox" name="track.{{ index }}.remove"> Remove</label>{% endif %}
+    </div>
+    {% endfor %}
+  </fieldset>
+  <button type="submit">Save resume settings</button>
+</form>
 {% endblock %}

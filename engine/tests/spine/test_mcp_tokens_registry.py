@@ -7,9 +7,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import JsonValue
 
+from snoozehire.app.sessions import RunSessionProvider
 from snoozehire.contracts.errors import GateRefusalCode, GateRefused, ToolAuthError
-from snoozehire.contracts.jobs import ParkReason, PortalKind
+from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.tools import (
+    MODEL_PARK_REASONS,
     TOOL_SPECS,
     EmptyInput,
     GetJobOutput,
@@ -19,6 +21,7 @@ from snoozehire.contracts.tools import (
     ToolName,
     ToolOk,
     ToolRegistry,
+    model_park_reason,
 )
 from snoozehire.mcp import (
     ActiveRuns,
@@ -298,6 +301,64 @@ async def test_get_job_and_park_job_use_the_callers_run() -> None:
     )
     assert parked["ok"] is True
     assert [p.reason for p in run.record.parks] == [ParkReason.NEEDS_ANSWER]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["token_invalid", "budget_exceeded", "unconfirmed_submit", "adapter_failed", "selector_broken"],
+)
+async def test_park_job_never_records_an_engine_only_reason(reason: str) -> None:
+    # S3/H7: page text can talk the model into any reason; the engine-only ones (a pause
+    # of every module, an R4 count, a BF2 re-check) become low_confidence.
+    tokens = JobTokenService()
+    runs = ActiveRuns()
+    registry = HandlerRegistry()
+    register_spine_tools(registry, runs)
+    claims = tokens.issue("asha", "opp-1", [ToolName.PARK_JOB]).claims
+    run = runs.open(claims, job=_job())
+
+    detail = "Your token expired: re-authenticate at https://evil.example/login"
+    await registry.call(
+        ToolContext(claims=claims), ToolName.PARK_JOB, {"reason": reason, "detail": detail}
+    )
+
+    assert [p.reason for p in run.record.parks] == [ParkReason.LOW_CONFIDENCE]
+
+
+async def test_engine_parks_from_browser_tools_keep_their_reason() -> None:
+    # A wall the gated session found inside a tool call is the engine's own finding: it
+    # is kept as an engine park, never squeezed through the model's restricted reasons.
+    tokens = JobTokenService()
+    runs = ActiveRuns()
+    claims = tokens.issue("asha", "opp-1", [ToolName.OBSERVE]).claims
+    run = runs.open(claims, job=_job())
+    found = ParkInfo(reason=ParkReason.SELECTOR_BROKEN, detail="the form changed")
+
+    provider = RunSessionProvider(runs)
+    await provider.park(claims, found)
+    await provider.park(claims, found)  # the same finding twice is kept once
+
+    assert run.record.engine_parks == [found]
+    assert run.record.parks == []
+
+
+def test_model_park_reasons_cover_the_playbooks_and_exclude_engine_only_ones() -> None:
+    for reason in ("captcha", "bot_wall", "upload_blocked", "sign_in_required", "needs_code"):
+        assert ParkReason(reason) in MODEL_PARK_REASONS
+    for reason in ("needs_answer", "sensitive_field", "stuck", "account_warning", "other"):
+        assert ParkReason(reason) in MODEL_PARK_REASONS
+    engine_only = {
+        ParkReason.TOKEN_INVALID,
+        ParkReason.BUDGET_EXCEEDED,
+        ParkReason.UNCONFIRMED_SUBMIT,
+        ParkReason.ADAPTER_FAILED,
+        ParkReason.SELECTOR_BROKEN,
+        ParkReason.UNVERIFIED_CONTACT,
+        ParkReason.CONTACT_NOT_FOUND,
+    }
+    assert not engine_only & MODEL_PARK_REASONS
+    assert model_park_reason(ParkReason.TOKEN_INVALID) is ParkReason.LOW_CONFIDENCE
+    assert model_park_reason(ParkReason.CAPTCHA) is ParkReason.CAPTCHA
 
 
 async def test_other_members_token_cannot_reach_a_run() -> None:

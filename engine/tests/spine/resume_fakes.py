@@ -190,6 +190,8 @@ class FileRenderer:
 
     def __init__(self) -> None:
         self.rendered: list[TailoredResume] = []
+        self.calls: list[tuple[OutputFormat, str | None]] = []
+        """``(fmt, template)`` of every render call (C11)."""
 
     def render(
         self,
@@ -201,6 +203,7 @@ class FileRenderer:
         template: str | None = None,
     ) -> ResumeArtifact:
         self.rendered.append(resume)
+        self.calls.append((fmt, template))
         body = f"{contact.full_name}\n{contact.email}\n{resume.plain_text()}\n".encode()
         path = out_dir / f"resume-{resume.iteration}.{fmt.value}"
         path.write_bytes(body)
@@ -208,6 +211,7 @@ class FileRenderer:
             path=str(path),
             sha256=hashlib.sha256(body).hexdigest(),
             format=fmt,
+            template=Path(template).name if template else "builtin-ats",
             page_count=1,
         )
 

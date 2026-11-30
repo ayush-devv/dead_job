@@ -32,7 +32,7 @@ from snoozehire.contracts.adapters import (
 from snoozehire.contracts.errors import FailureKind, GateRefusalCode
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.policy import PolicyRefusal
-from snoozehire.contracts.resume import Answer, AnswerValue, ScreeningQuestion
+from snoozehire.contracts.resume import Answer, AnswerValue, OutputFormat, ScreeningQuestion
 from snoozehire.contracts.tools import (
     ActAction,
     ActInput,
@@ -379,11 +379,22 @@ class BaseFormAdapter:
     form_scope: ClassVar[str | None] = None
     submit_selectors: ClassVar[tuple[str, ...]] = ()
     min_confidence: ClassVar[float] = 0.7
+    accepted_resume_formats: ClassVar[tuple[OutputFormat, ...]] = (
+        OutputFormat.PDF,
+        OutputFormat.DOCX,
+    )
+    """What the portal's resume upload takes, most preferred first (C11). A portal that
+    rejects PDF sets ``(OutputFormat.DOCX,)`` and gets a DOCX resume."""
 
     @property
     def name(self) -> str:
         """Unique adapter name (X5)."""
         return self.adapter_name
+
+    @property
+    def resume_formats(self) -> tuple[OutputFormat, ...]:
+        """The resume formats the portal accepts (C11; read by the spine)."""
+        return self.accepted_resume_formats
 
     @property
     def portal(self) -> PortalKind:

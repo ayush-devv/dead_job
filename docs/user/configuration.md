@@ -137,6 +137,41 @@ included); other sources carry on.
 | `early_stop_on_genuine_gaps` | `true` | Stop when only skills you don't have are missing (C7) |
 | `evaluator_weight` | `0.3` *[A]* | Share of the recruiter rubric in the combined score |
 
+## `resume` (ON5, C2, C11)
+
+Also editable on the console's Settings page (the Resume form).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `tracks` | `[]` | Resume tracks such as backend or AI. Each JD is tailored with the best-matching track (C2); with none, the whole fact bank is used in JD-relevance order |
+| `output_format` | `pdf` | `pdf` or `docx`. A portal whose adapter says it takes only DOCX gets DOCX whatever this says |
+| `template` | `builtin-ats` | The built-in ATS-friendly template, or the file name of your own `.docx` (needs `output_format: docx`) or `.tex` (needs `pdf` and a TeX toolchain) template in `data/members/<you>/templates/`. When a portal needs the other format, the built-in template renders it. A template that fails to render parks the job |
+
+Each track:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id` | required | A unique id: letters, digits and `._:@-` |
+| `name` | required | A label |
+| `include_keywords` | `[]` | Each one scores 2 when it is in the JD title, plus 2 when it is in the required skills (or 1 when it is only elsewhere in the JD); the highest total wins |
+| `exclude_keywords` | `[]` | Any one found in the JD rules the track out |
+| `fact_ids` | `[]` | Fact-bank items to lead with, in order |
+| `default` | `false` | At most one track; it wins ties and JDs that match no track |
+
+```yaml
+resume:
+  output_format: pdf
+  tracks:
+    - id: backend
+      name: Backend
+      include_keywords: [Python, FastAPI, PostgreSQL, backend]
+      exclude_keywords: [PyTorch]
+    - id: ai
+      name: AI
+      include_keywords: [PyTorch, LLM, machine learning]
+      default: true
+```
+
 ## `run_window` (H10, S1)
 
 Optional. **Without a window, the `schedules` below are your active hours** (S1): by
