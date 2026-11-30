@@ -52,13 +52,28 @@ Members open `https://<server>.<tailnet>.ts.net/` from a device on the tailnet. 
 identified by their Tailscale login; there is no separate password.
 
 **WhatsApp alerts and commands (optional).** The only public endpoint is the WhatsApp
-webhook. Funnel is enabled per port, so it uses its own port with only that path:
+webhook. It is its own small app on its own port (8767), never a console route, and
+Funnel is enabled per port, so it uses its own HTTPS port with only that path:
 
 ```sh
 snoozehire server install --webhook-funnel --accept-terms   # records the choice
 sudo tailscale funnel --bg --https=8443 --set-path=/webhooks/whatsapp \
-  http://127.0.0.1:8765/webhooks/whatsapp
+  http://127.0.0.1:8767/webhooks/whatsapp
 ```
+
+WhatsApp is set up once by the admin: put the business number's settings in
+`data/whatsapp.yaml` (no secret values), for example
+
+```yaml
+enabled: true
+phone_number_id: "<the business phone number ID from Meta>"
+default_template: snoozehire_alert
+```
+
+and store the access token, app secret and verify token in the vault under the
+server owner (`whatsapp/access_token`, `whatsapp/app_secret`, `whatsapp/verify_token`).
+The engine then sends alerts to each member's `notify.whatsapp_number` and answers the
+fixed commands (`status`, `pause`, `resume`, `stop`) from registered numbers only.
 
 Never enable Funnel on the console's port: that would make the whole console public.
 

@@ -145,5 +145,6 @@ def funnel_command(state: ServerState) -> list[str]:
         "--bg",
         f"--https={state.ports.webhook_https}",
         f"--set-path={WEBHOOK_PATH}",
-        f"http://127.0.0.1:{state.ports.console_host}{WEBHOOK_PATH}",
+        # The webhook's own app and port, never the console's (ADR-0008).
+        f"http://127.0.0.1:{state.ports.webhook_host}{WEBHOOK_PATH}",
     ]

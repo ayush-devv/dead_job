@@ -13,10 +13,15 @@ console's ports on the real engine: the SQL store, policy, audit log and vault, 
   background run is logged, audited and alerted;
 * :class:`EngineResumeImporter`: resume upload -> fact bank (ON1, ON2);
 * :class:`EngineHealthProbe`: store, mailbox and Claude token checks (ON7);
-* the notification dispatcher (E6, H7): the console log plus the ``email`` channel to
-  the member's own address (:func:`email_channel`). The engine's own alerts (pauses,
-  the kill switch, parked jobs) reach it through :class:`DispatchRelay`, so a member
-  with only email learns about an auto-pause.
+* the notification dispatcher (E6, H7): the durable console log
+  (:class:`~snoozehire.notify.sql_log.SqlNotificationLog`), the ``email`` channel to the
+  member's own address (:func:`email_channel`, with the daily digest sent by the
+  runtime's maintenance timer) and, when the admin set it up, the ``whatsapp`` channel
+  (:mod:`snoozehire.app.notifications`). The engine's own alerts (pauses, the kill
+  switch, parked jobs, mail and LinkedIn alerts, failed console runs) reach it through
+  :class:`DispatchRelay`, so a member with only email learns about an auto-pause;
+* the one-way Google Sheets sync (E7) and the WhatsApp webhook, which ``console serve
+  --server`` serves on its own port for Tailscale Funnel.
 
 The schema must exist (``snoozehire store migrate``); nothing here migrates.
 """
@@ -71,7 +76,7 @@ from snoozehire.contracts.resume import ImportFormat, Profile
 from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.email_digest import EmailNotifier, InMemoryDigestQueue
-from snoozehire.notify.log import InMemoryNotificationLog
+from snoozehire.notify.sql_log import SqlNotificationLog
 from snoozehire.profile import import_resume
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker
@@ -80,6 +85,7 @@ from snoozehire.store.db import Database
 from snoozehire.vault import open_secret_store
 
 from .engine import Engine, EngineSettings, build_engine
+from .notifications import DigestSender, build_whatsapp, load_whatsapp_settings, sheet_sync
 from .runtime import EngineRuntime
 from .workers import WorkerDriver
 
@@ -594,7 +600,8 @@ def build_console(
         if mode is RunMode.LAPTOP
         else None
     )
-    log = InMemoryNotificationLog()
+    # E6: alerts, their dismissals and the per-channel dedupe survive a restart.
+    log = SqlNotificationLog(db)
     members = FileMemberDirectory(
         data_dir / "members.json",
         seed=seed,
@@ -616,15 +623,29 @@ def build_console(
         finally:
             await runtime.stop()
 
-    # E6, H7: the console log first, then email to the member's own address; the
-    # engine's pauses and kill switch reach the same dispatcher through the relay.
+    # E6, H7: the console log first, then email to the member's own address, then
+    # WhatsApp when the admin set it up; the engine's pauses, kill switch, parked jobs,
+    # mail and LinkedIn alerts reach the same dispatcher through the relay.
+    email = email_channel(engine, configs)
+    channels: list[Notifier] = [email]
+    whatsapp_settings = load_whatsapp_settings(data_dir)
+    whatsapp = (
+        build_whatsapp(
+            whatsapp_settings, engine=engine, secrets=vault, members=members, configs=configs
+        )
+        if whatsapp_settings is not None
+        else None
+    )
+    if whatsapp is not None and whatsapp.webhook.settings.enabled:
+        channels.append(whatsapp.notifier)
     dispatcher = NotificationDispatcher(
         log=log,
         kill_switch=engine.policy.kill_switch,
         audit=engine.audit,
-        channels=[email_channel(engine, configs)],
+        channels=channels,
     )
     relay.target = dispatcher
+    runtime.maintenance.digests = DigestSender(email=email, configs=provider)
     deps = ConsoleDeps(
         store=engine.store,
         policy=engine.policy,
@@ -638,6 +659,10 @@ def build_console(
         notifications=log,
         dispatcher=dispatcher,
         policy_notifies=True,
+        sheet_sync=sheet_sync(engine, configs, vault),
+        # Served on its own port by ``console serve --server`` (Funnel), never mounted
+        # on the console app itself.
+        whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,
         lifespan=lifespan,
     )
     return ConsoleEngine(deps=deps, engine=engine, runtime=runtime)

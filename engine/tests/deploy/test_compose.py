@@ -111,13 +111,16 @@ def test_runs_directory_has_the_same_path_in_engine_and_worker() -> None:
         assert env["SNOOZEHIRE_RUNS_DIR"] == runs["target"]
 
 
-def test_only_the_console_is_published_and_only_on_loopback() -> None:
+def test_only_the_console_and_webhook_are_published_and_only_on_loopback() -> None:
     for name, service in _services().items():
         if name != ENGINE_SERVICE:
             assert "ports" not in service
-    ports = cast("list[dict[str, object]]", _services()[ENGINE_SERVICE]["ports"])
-    assert len(ports) == 1
-    assert ports[0]["host_ip"] == "127.0.0.1"
+    engine = _services()[ENGINE_SERVICE]
+    ports = cast("list[dict[str, object]]", engine["ports"])
+    assert [p["target"] for p in ports] == [8765, 8767]  # console, WhatsApp webhook
+    assert all(p["host_ip"] == "127.0.0.1" for p in ports)
+    command = cast("list[str]", engine["command"])
+    assert command[command.index("--webhook-port") + 1] == "8767"
 
 
 def test_hardening_on_every_service() -> None:

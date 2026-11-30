@@ -1,19 +1,33 @@
-"""``snoozehire console serve`` and ``snoozehire console open`` (TM5, H8).
+"""``snoozehire console serve`` and ``snoozehire console open`` (TM5, H8, E6).
 
 ``open`` signs the browser in with the per-install token without printing it, so the
 token never lands in a terminal transcript or a model's context (SEC1).
+
+In server mode with WhatsApp set up, ``serve`` also serves the WhatsApp webhook as its
+own app on ``--webhook-port`` (the port Tailscale Funnel points at, ADR-0008): a Funnel
+request can then never reach a console route. The webhook is never mounted on the
+console app here.
 """
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Protocol
 
 import typer
 
 from snoozehire.contracts.config import RunMode
 
-__all__ = ["app"]
+if TYPE_CHECKING:  # pragma: no cover
+    from fastapi import FastAPI
+
+__all__ = ["DEFAULT_WEBHOOK_PORT", "app", "serve_apps"]
+
+DEFAULT_WEBHOOK_PORT = 8767
+"""Where ``console serve --server`` serves the WhatsApp webhook (deploy's Funnel target)."""
 
 app = typer.Typer(name="console", help="The SnoozeHire web console.", no_args_is_help=True)
 
@@ -31,6 +45,10 @@ def serve(
     novnc_url: Annotated[
         str | None, typer.Option(help="Per-member noVNC URL template with {member_id}.")
     ] = None,
+    webhook_port: Annotated[
+        int,
+        typer.Option(help="Port of the WhatsApp webhook (server mode, Tailscale Funnel)."),
+    ] = DEFAULT_WEBHOOK_PORT,
 ) -> None:
     """Serve the console. Laptop mode only binds to localhost."""
     from .wiring import ConsoleNotWired, build_deps, default_data_dir, make_settings
@@ -52,19 +70,68 @@ def serve(
 
     from .app import create_app
 
+    # ADR-0008: the webhook is its own app on its own port, never a console route.
+    webhook = deps.whatsapp_webhook
+    deps = dataclasses.replace(deps, whatsapp_webhook=None)
+    console = create_app(deps, settings)
     typer.echo(f"SnoozeHire console on http://{host}:{port} ({mode.value} mode).")
     if mode is RunMode.LAPTOP:
         typer.echo("Sign in with: snoozehire console open")
+    if mode is RunMode.SERVER and webhook is not None:
+        from snoozehire.notify.whatsapp_webhook import WEBHOOK_PATH, create_webhook_app
+
+        typer.echo(f"WhatsApp webhook on http://{host}:{webhook_port}{WEBHOOK_PATH}.")
+        serve_apps([(console, port), (create_webhook_app(webhook), webhook_port)], host=host)
+        return
     # proxy_headers stays off: the trusted-proxy check needs the real TCP peer (ADR-0007).
     # The log config redacts ?token= so the sign-in link never reaches the logs (SEC1).
     uvicorn.run(
-        create_app(deps, settings),
+        console,
         host=host,
         port=port,
         proxy_headers=False,
         server_header=False,
         log_config=uvicorn_log_config(),
     )
+
+
+class _Server(Protocol):
+    should_exit: bool
+
+    async def serve(self) -> None: ...
+
+
+def serve_apps(apps: Sequence[tuple[FastAPI, int]], *, host: str) -> None:
+    """Serve several ASGI apps on their own ports in one process until one stops (a
+    signal stops them all), with the console's uvicorn settings."""
+    import uvicorn
+
+    servers = [
+        uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host=host,
+                port=port,
+                proxy_headers=False,
+                server_header=False,
+                log_config=uvicorn_log_config(),
+            )
+        )
+        for app, port in apps
+    ]
+    asyncio.run(serve_together(servers))
+
+
+async def serve_together(servers: Sequence[_Server]) -> None:
+    """Run every server; when one stops (a signal reaches only the last one installed),
+    tell the others to stop too, and wait for all of them."""
+    tasks = [asyncio.ensure_future(server.serve()) for server in servers]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for server in servers:
+            server.should_exit = True
+        await asyncio.gather(*tasks)
 
 
 def uvicorn_log_config() -> dict[str, object]:

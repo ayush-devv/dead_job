@@ -106,6 +106,15 @@ def test_funnel_port_must_differ_from_console() -> None:
         Ports(console_https=443, webhook_https=443)
 
 
+@pytest.mark.parametrize(
+    "ports", [{"webhook": 8765}, {"webhook_host": 8765}], ids=["engine", "host"]
+)
+def test_webhook_port_must_differ_from_console(ports: dict[str, int]) -> None:
+    """ADR-0008: Funnel points at the webhook's own app, never at the console."""
+    with pytest.raises(ValidationError, match="webhook port must differ"):
+        Ports.model_validate(ports)
+
+
 def test_image_set_pinned() -> None:
     assert not ImageSet(engine="r/e:1", worker="r/w:1").pinned
     digest = "sha256:" + "0" * 64

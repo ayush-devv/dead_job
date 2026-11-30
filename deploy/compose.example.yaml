@@ -16,6 +16,8 @@ services:
     - 10.89.0.2
     - --port
     - '8765'
+    - --webhook-port
+    - '8767'
     - --data-dir
     - /data
     - --novnc-url
@@ -50,6 +52,10 @@ services:
     ports:
     - target: 8765
       published: '8765'
+      host_ip: 127.0.0.1
+      protocol: tcp
+    - target: 8767
+      published: '8767'
       host_ip: 127.0.0.1
       protocol: tcp
     networks:

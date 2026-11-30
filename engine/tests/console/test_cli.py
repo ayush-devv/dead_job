@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from pathlib import Path
@@ -175,3 +176,26 @@ def test_redact_filter_rewrites_access_log_records() -> None:
     assert "/auth?token=[redacted]&x=1" in message
     assert redact("/login?next=/sheet") == "/login?next=/sheet"
     assert redact("csrf_token=abc") == "csrf_token=[redacted]"
+
+
+class _FakeServer:
+    """Stands in for ``uvicorn.Server``, which also polls ``should_exit`` in a loop."""
+
+    def __init__(self, *, stops_at_once: bool = False) -> None:
+        self.should_exit = stops_at_once
+        self.served = False
+
+    async def serve(self) -> None:
+        self.served = True
+        while not self.should_exit:  # noqa: ASYNC110 - uvicorn's own main loop polls
+            await asyncio.sleep(0)
+
+
+async def test_serve_together_stops_every_server_when_one_stops() -> None:
+    """``console serve --server``: a signal reaches one uvicorn server; the webhook and
+    the console must both stop (ADR-0008)."""
+    console, webhook = _FakeServer(), _FakeServer(stops_at_once=True)
+    await asyncio.wait_for(console_cli.serve_together([console, webhook]), timeout=5)
+    assert console.served
+    assert webhook.served
+    assert console.should_exit

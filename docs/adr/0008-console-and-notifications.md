@@ -44,14 +44,18 @@ The requirements involved: TM5, E6, E7, H7, H8, Q9 (a sheet + WhatsApp), ADR-000
   - **Safety alerts** (kill switch, pause, invalid token; `SAFETY_KINDS`) are `self_notice=safety`. They are mailed at once even with the digest on, and they pass the kill switch and pauses they report (H7). Offers, interviews, assessments and the digest are `routine`, so the kill switch or a monitor pause still blocks them.
   - `build_console` wires the `email` channel into the dispatcher. The engine's own alerts (pauses, the kill switch) reach the dispatcher through `DispatchRelay`, and the run controls no longer send a second alert (`ConsoleDeps.policy_notifies`).
 - **WhatsApp and sheet sync.** WhatsApp alerts go through `NotificationDispatcher`. Sheets sync is kill-switch gated with RAW writes. The webhook is a separate small ASGI app for the Funnel port. WhatsApp "resume" never releases the kill switch.
+  - The admin sets WhatsApp up once in `<data_dir>/whatsapp.yaml` (`WhatsAppSettings`, no secret values; the tokens live in the vault under the server owner). `build_console` then adds the `whatsapp` channel to the dispatcher (fixer round 1).
+  - `console serve --server` serves the webhook app on its own port (`--webhook-port`, 8767 by default). The compose file publishes that port on loopback only, and `tailscale funnel` points there, never at the console's port. The console app never mounts the webhook in production.
+  - `ConsoleDeps.sheet_sync` is a `GoogleSheetsSync` with the service account key read from the vault at each sync. It does nothing until the member enables `sheet.sync_enabled`.
 - **Admin page.** It shows aggregate counts only, and reads the global switch with `KillSwitch.state(None)` (integration).
 - **Laptop member.** A laptop member missing from the directory is treated as the admin.
 - **Wiring (integration).** `snoozehire.app.console.build_console_deps` is the default factory of `snoozehire console serve`. It runs on the real SQL store, policy, audit log and vault, with:
   - `FileMemberDirectory` (`<data_dir>/members.json`);
   - `FileConfigStore`;
-  - `EngineRunController`, which runs the apply workflow in the console process;
+  - `EngineRunController`. "Run now" runs any module through the spine's ticker (kill switch, pause and run window checked) and refuses what cannot run (`RunRefused`). Resuming a `needs_answer` park saves the answer to the Q&A bank first. A failed background run is audited and alerted;
   - `EngineResumeImporter`;
   - `EngineHealthProbe`.
 
   The schema must exist first (`snoozehire store migrate`). `ConsoleSettings.data_dir` carries `--data-dir`.
-- **Not persisted yet.** `NotificationLog`, `DigestQueue` and `SeenMessages` are still in memory (deferred change request).
+- **Persistence.** `NotificationLog` is the `notification_log` table (`SqlNotificationLog`, migration 0003): alerts, dismissals and per-channel dedupe survive a restart, and old records are pruned with the other third-party data (PV3). The runtime's maintenance timer sends each member's daily digest at `notify.digest_hour`; the digest's key is the local date, so a restart never mails a second one.
+- **Still in memory.** `DigestQueue` (items queued for today's digest are lost on a restart) and `SeenMessages` (a WhatsApp retry delivered across a restart can be handled twice; every command is idempotent).

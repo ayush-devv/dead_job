@@ -138,6 +138,8 @@ def _engine_command(state: ServerState) -> list[JsonValue]:
         _engine_ip(state, 0),
         "--port",
         str(state.ports.console),
+        "--webhook-port",
+        str(state.ports.webhook),
         "--data-dir",
         ENGINE_DATA_DIR,
     ]
@@ -185,7 +187,15 @@ def _engine_service(state: ServerState) -> dict[str, JsonValue]:
                 "published": str(state.ports.console_host),
                 "host_ip": "127.0.0.1",
                 "protocol": "tcp",
-            }
+            },
+            # The WhatsApp webhook is its own app on its own port: Funnel points here,
+            # so a public request can never reach a console route (ADR-0008).
+            {
+                "target": state.ports.webhook,
+                "published": str(state.ports.webhook_host),
+                "host_ip": "127.0.0.1",
+                "protocol": "tcp",
+            },
         ],
         "networks": networks,
         "read_only": True,

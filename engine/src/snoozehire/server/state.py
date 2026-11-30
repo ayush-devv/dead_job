@@ -95,6 +95,12 @@ class Ports(_Model):
     novnc: int = Field(default=6080, ge=1, le=65535)
     console_https: int = Field(default=443, ge=1, le=65535)
     webhook_https: int = Field(default=8443, ge=1, le=65535)
+    webhook_host: int = Field(
+        default=8767, ge=1024, le=65535, description="Host port of the WhatsApp webhook app."
+    )
+    webhook: int = Field(
+        default=8767, ge=1, le=65535, description="Engine port of the WhatsApp webhook app."
+    )
 
     @model_validator(mode="after")
     def _funnel_port_differs(self) -> Self:
@@ -102,6 +108,11 @@ class Ports(_Model):
         # make the whole console public (ADR-0007 control 7).
         if self.console_https == self.webhook_https:
             msg = "the webhook (Funnel) port must differ from the console's HTTPS port"
+            raise ValueError(msg)
+        # The webhook is its own app (ADR-0008): on the console's port, Funnel would
+        # forward public requests to the console.
+        if self.webhook == self.console or self.webhook_host == self.console_host:
+            msg = "the WhatsApp webhook port must differ from the console's port"
             raise ValueError(msg)
         return self
 

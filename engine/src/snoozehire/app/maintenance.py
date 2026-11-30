@@ -12,6 +12,8 @@
   (:func:`~snoozehire.store.retention.prune_third_party_data`), along with old entries
   of the member's mail sent log and of the in-process outreach store behind the
   ``send_email`` tool.
+* **digest (E6):** each member's daily email digest once their ``notify.digest_hour``
+  has passed, when the console wired one (:attr:`RuntimeMaintenance.digests`).
 
 A member whose config does not load is skipped; a failing step is logged and never
 raised into the runtime.
@@ -38,7 +40,13 @@ from snoozehire.store.retention import prune_third_party_data
 
 from .engine import Engine
 
-__all__ = ["MaintenanceReport", "MemberLister", "PrunableStore", "RuntimeMaintenance"]
+__all__ = [
+    "DigestTicker",
+    "MaintenanceReport",
+    "MemberLister",
+    "PrunableStore",
+    "RuntimeMaintenance",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -55,6 +63,15 @@ class PrunableStore(Protocol):
         ...
 
 
+@runtime_checkable
+class DigestTicker(Protocol):
+    """Sends a member's daily digest when it is due (E6)."""
+
+    async def tick(self, member_id: MemberId, now: datetime) -> bool:
+        """Send today's digest if due; True when one was delivered."""
+        ...
+
+
 @dataclass(slots=True)
 class MaintenanceReport:
     """What one maintenance tick did."""
@@ -63,6 +80,8 @@ class MaintenanceReport:
     """Whether the machine is held awake (None: keep-awake is not managed here)."""
     pruned: dict[MemberId, int] = field(default_factory=dict[MemberId, int])
     """Rows and sent-log records removed per member pruned on this tick (PV3)."""
+    digests: list[MemberId] = field(default_factory=list[MemberId])
+    """Members whose daily digest went out on this tick (E6)."""
 
 
 class RuntimeMaintenance:
@@ -91,6 +110,8 @@ class RuntimeMaintenance:
         self._prune_every = prune_every
         self._stores = list(stores)
         self._pruned_at: dict[MemberId, datetime] = {}
+        self.digests: DigestTicker | None = None
+        """The daily email digest; the console sets it once its email channel exists."""
 
     @classmethod
     def for_engine(
@@ -143,7 +164,23 @@ class RuntimeMaintenance:
                 _log.exception("retention prune failed for %s", member_id)
                 continue
             self._pruned_at[member_id] = now
+        await self._send_digests(configs, now, report)
         return report
+
+    async def _send_digests(
+        self,
+        configs: Mapping[MemberId, SnoozeHireConfig],
+        now: datetime,
+        report: MaintenanceReport,
+    ) -> None:
+        if self.digests is None:
+            return
+        for member_id in configs:
+            try:
+                if await self.digests.tick(member_id, now):
+                    report.digests.append(member_id)
+            except Exception:
+                _log.exception("daily digest failed for %s", member_id)
 
     async def refresh_keep_awake(
         self, configs: Mapping[MemberId, SnoozeHireConfig] | None = None

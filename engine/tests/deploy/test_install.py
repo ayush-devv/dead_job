@@ -167,6 +167,8 @@ def test_install_prints_tailscale_commands_or_runs_them(
     assert "--https=443" in serve
     assert "--https=8443" in funnel
     assert "--set-path=/webhooks/whatsapp" in funnel
+    # Funnel reaches the webhook's own app, never the console's port (ADR-0008).
+    assert funnel[-1] == "http://127.0.0.1:8767/webhooks/whatsapp"
 
 
 def test_install_reports_a_failing_tailscale_serve(layout: ServerLayout) -> None:
