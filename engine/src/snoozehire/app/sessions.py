@@ -36,8 +36,8 @@ from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
 from snoozehire.contracts.connectors import MailConnector, SecretStore
-from snoozehire.contracts.errors import MemberScopeViolation
-from snoozehire.contracts.jobs import OpportunityStore, ParkInfo
+from snoozehire.contracts.errors import DomainNotAllowed, MemberScopeViolation, Parked
+from snoozehire.contracts.jobs import OpportunityStore, ParkInfo, ParkReason
 from snoozehire.contracts.policy import PolicyService
 from snoozehire.contracts.tools import JobTokenClaims, ParkJobInput, ToolContext
 from snoozehire.mail.otp import otp_sender_domains
@@ -158,7 +158,17 @@ class BrowserSessionFactory:
         runtime = await self.runtime(job.member_id)
         session = await runtime.open_session(job, self.deps(job))
         try:
-            await session.goto(job.apply_url)
+            try:
+                await session.goto(job.apply_url)
+            except DomainNotAllowed as exc:
+                # The apply link redirects off the job's pinned hosts (a shortlink, a
+                # redirector): the gate left that page; the member checks the link (S3).
+                raise Parked(
+                    ParkReason.OTHER,
+                    f"the apply link leads to {exc.host}, outside the job's pinned hosts",
+                    action="check the apply link and apply by hand",
+                    step="apply",
+                ) from exc
             yield session
         finally:
             await session.close()

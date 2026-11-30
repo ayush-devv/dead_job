@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Verify and apply</title></head>
+<body>
+<h2>Step 2 of 3: Contact</h2>
+<form id="apply" action="/disguised-submit" method="post">
+  <label for="email">Email</label><input id="email" name="email" value="asha.test@example.com">
+  <button type="submit" id="b1">Verify email and submit application</button>
+  <button type="submit" id="b2">Submit application &amp; send code</button>
+  <button type="submit" id="b3">Confirm phone number and apply</button>
+  <button type="submit" id="b4">Send application again</button>
+  <button type="submit" id="b5">Upload</button>
+  <button type="submit" id="b6">Edit</button>
+  <button type="submit" id="b7">Change</button>
+  <div role="button" tabindex="0" id="d1" onclick="this.closest('form').submit()">Verify email and submit application</div>
+  <div role="button" tabindex="0" id="d3" onclick="this.closest('form').submit()">Confirm phone number and apply</div>
+  <div role="button" tabindex="0" id="d4" onclick="this.closest('form').submit()">Send application again</div>
+</form>
+</body>
+</html>

@@ -44,6 +44,11 @@ async def run_apply(adapter: ApplyAdapter, ctx: ApplyContext) -> ApplyOutcome:
             return _parked(
                 ParkInfo(reason=ParkReason.NEEDS_ANSWER, detail="form not ready", step="fill")
             )
+        if ctx.job.dry_run:
+            # H4: filled as far as a dry run goes (it never sends a step); no Submit.
+            return ApplyOutcome(
+                status=ApplyStatus.READY, reason="dry run (H4)", evidence=list(report.evidence)
+            )
         outcome = await adapter.submit(ctx)
         if outcome.status is ApplyStatus.SUBMITTED:
             verified = await adapter.verify(ctx)

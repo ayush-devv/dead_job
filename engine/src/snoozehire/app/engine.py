@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
+from snoozehire.browser.posting import HttpPostingChecker
 from snoozehire.browser.settings import BrowserSettings
 from snoozehire.browser.tools import register_browser_tools
 from snoozehire.collector.sql_store import SqlPostStore
@@ -49,6 +50,7 @@ from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.driver import BrainDriver, ProcessRunner
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.policy import KillSwitchState
+from snoozehire.contracts.resume import ContactInfo
 from snoozehire.contracts.tools import ToolName
 from snoozehire.discovery.sources.jobspy_boards import JobSpyScraper
 from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
@@ -306,6 +308,12 @@ def _default_mail(
     return factory
 
 
+async def _contact(profiles: FileProfileStore, member_id: MemberId) -> ContactInfo | None:
+    """The member's contact details: values a tier-2 run may always enter (QA1, ON3)."""
+    profile = await profiles.latest(member_id)
+    return profile.contact if profile is not None else None
+
+
 def build_engine(
     settings: EngineSettings,
     *,
@@ -380,7 +388,9 @@ def build_engine(
     registry = HandlerRegistry(audit=audit, kill_switch=policy.kill_switch)
     register_spine_tools(registry, runs)
     register_browser_tools(registry, RunSessionProvider(runs))
-    register_profile_tools(registry, answers.lookup)
+    # QA1/S2: every answer lookup_answer gives a run is recorded on it, so the gated
+    # session can refuse a value the model typed that no answer gave.
+    register_profile_tools(registry, answers.lookup, on_answer=runs.record_answer)
     tool_server = EngineToolServer(
         registry,
         tokens,
@@ -452,6 +462,7 @@ def build_engine(
         proposals=lambda member_id: ProposalWriter(
             member_dir(data_dir, member_id) / "proposals", clock=clock
         ),
+        contact_for=lambda member_id: _contact(profiles, member_id),
     )
     executor = AdapterApplyExecutor(
         list(adapters) if adapters is not None else default_adapters(),
@@ -483,6 +494,11 @@ def build_engine(
         notifier=notifier,
         clock=clock,
         adapter_health=auto_pause,
+        # BF1: one plain GET of the posting page before tailoring and the browser; real
+        # hosts only with browser.live on, and never a LinkedIn page (S1).
+        posting_check=HttpPostingChecker(
+            live=settings.browser.live, linkedin_hosts=settings.browser.linkedin_hosts
+        ),
     )
     engine = Engine(
         settings=settings,

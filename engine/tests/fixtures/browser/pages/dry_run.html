@@ -9,6 +9,8 @@
     <option value="">Select</option>
     <option value="IN">India</option>
   </select>
+  <label for="notes">Notes</label>
+  <input id="notes" name="notes" oninput="fetch('/dry-autosave', {method: 'POST', body: this.value}).catch(() => {})">
   <label><input type="checkbox" id="agree" name="agree" onclick="this.form.submit()"> I agree to the terms</label>
   <button type="button" id="go" onclick="this.form.submit()">Go</button>
   <button type="button" id="save" onclick="fetch('/dry-save', {method: 'POST', body: 'draft'}).then(() => { document.getElementById('saved').hidden = false; })">Save progress</button>

@@ -32,7 +32,10 @@ from .settings import BrowserMode, BrowserSettings
 __all__ = ["BrowserRuntime", "default_profile_dir", "validate_cdp_url"]
 
 _DEFAULT_ARGS: tuple[str, ...] = ()
-"""No extra flags: no fingerprint spoofing, stealth flags or user-agent overrides (§5.3)."""
+"""No extra flags: no fingerprint spoofing, stealth flags or user-agent overrides (§5.3).
+
+Contexts the runtime creates block service workers: a worker's requests have no frame,
+so the gate could not tell whose they are (S3, H4)."""
 
 
 def default_profile_dir(data_dir: Path, member_id: str) -> Path:
@@ -126,17 +129,29 @@ class BrowserRuntime:
                 validate_cdp_url(self._settings.cdp_url)
             )
             contexts = self._browser.contexts
-            self._context = contexts[0] if contexts else await self._browser.new_context()
+            # The worker's own context keeps its service workers (no option for an
+            # existing context): each gated page bypasses them instead (S3).
+            self._context = (
+                contexts[0]
+                if contexts
+                else await self._browser.new_context(service_workers="block")
+            )
             self._owns_context = not contexts
         elif mode is BrowserMode.PERSISTENT:
             profile = self.profile_dir
             profile.mkdir(parents=True, exist_ok=True)
             self._context = await chromium.launch_persistent_context(
-                str(profile), headless=self._settings.headless, args=args, accept_downloads=False
+                str(profile),
+                headless=self._settings.headless,
+                args=args,
+                accept_downloads=False,
+                service_workers="block",
             )
         else:
             self._browser = await chromium.launch(headless=self._settings.headless, args=args)
-            self._context = await self._browser.new_context(accept_downloads=False)
+            self._context = await self._browser.new_context(
+                accept_downloads=False, service_workers="block"
+            )
         return self._context
 
     async def stop(self) -> None:

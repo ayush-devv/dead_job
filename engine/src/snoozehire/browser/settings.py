@@ -48,9 +48,11 @@ class BrowserSettings(BaseModel):
     allow_step_advance_submit: bool = Field(
         default=True,
         description=(
-            "Let act press a type=submit control that is clearly a step button ('Next', "
-            "'Continue', 'Save and continue') outside a review step. The BF2 backstop still "
-            "runs after it. False applies ADR-0005's type=submit rule literally."
+            "Let act press a type=submit control whose whole name is a plain forward step "
+            "('Next', 'Continue', 'Save and continue') outside a review step; 'Back', 'Edit', "
+            "'Upload' or 'Resend code' never qualify. The BF2 backstop still runs after it, "
+            "and a dry run never sends the step (H4). False applies ADR-0005's type=submit "
+            "rule literally."
         ),
     )
     pin_all_known_ats_hosts: bool = Field(
@@ -66,15 +68,6 @@ class BrowserSettings(BaseModel):
         description=(
             "Extra multi-tenant hosts whose first path segment names the company, as "
             "host -> portal family (see hosts.PATH_TENANT_HOSTS)."
-        ),
-    )
-    dry_run_blocks_writes: bool = Field(
-        default=True,
-        description=(
-            "In a dry run (H4), abort every non-GET request outside an act, and every form "
-            "post (non-GET navigation) except from a plain step button ('Next', "
-            "'Continue'). A control the gate missed then cannot submit during a dry run; a "
-            "flow that posts its steps from other controls stops early instead."
         ),
     )
     auto_capture_pre_submit_evidence: bool = Field(

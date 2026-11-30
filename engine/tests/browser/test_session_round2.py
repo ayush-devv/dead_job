@@ -1,0 +1,311 @@
+"""Gate hardening, review round 2 (ADR-0005, R1, S3, H4, H6, BF2, A8, QA1).
+
+* submit names in disguise ("Verify email and submit application") are refused, in a
+  real run and in a dry run, and nothing is posted;
+* a service worker's requests and a popup's first navigation have no frame: the gate
+  treats them as its own and fails closed;
+* a redirect from a pinned URL to an unpinned host is left at once, and a confirmation
+  on that page is never trusted;
+* the BF2 backstop always records the unplanned submit, even when the key cannot be
+  consumed, and charges the company cap with the raw (non-Latin) company name;
+* a model run's typed values, options and ticks must be traced to a known value.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+import pytest
+from playwright.async_api import BrowserContext
+
+from snoozehire.browser.session import GatedSession
+from snoozehire.browser.settings import BrowserMode
+from snoozehire.browser.values import KnownValues
+from snoozehire.contracts.adapters import ApplyStatus
+from snoozehire.contracts.errors import DomainNotAllowed, GateRefusalCode
+from snoozehire.contracts.policy import BudgetKind, IdempotencyKey, SideEffectRequest
+from snoozehire.contracts.resume import ContactInfo
+from snoozehire.contracts.tools import (
+    ActAction,
+    ActInput,
+    FillOtpInput,
+    FillOtpStatus,
+    ObserveInput,
+)
+from tests.browser.conftest import Harness, browser_settings
+from tests.browser.helpers import MEMBER, OTP_CODE, make_job
+from tests.contracts.fakes import InMemoryPolicy
+
+pytestmark = pytest.mark.slow
+
+KEY = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+
+
+def _click(target: str) -> ActInput:
+    return ActInput(target=target, action=ActAction.CLICK)
+
+
+# --------------------------------------------------------------------------- submit names
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        ("css=#b1", "submit_name"),
+        ("css=#b2", "submit_name"),
+        ("css=#b3", "submit_name"),
+        ("css=#b4", "submit_name"),
+        ("css=#b5", "type_submit"),
+        ("css=#b6", "type_submit"),
+        ("css=#b7", "type_submit"),
+        ("css=#d1", "submit_name"),
+        ("css=#d3", "submit_name"),
+        ("css=#d4", "submit_name"),
+    ],
+)
+async def test_disguised_submit_controls_are_refused(
+    harness: Harness, target: str, reason: str, dry_run: bool
+) -> None:
+    harness.site.state.post_routes["/disguised-submit"] = "/pages/thanks.html"
+    session = await harness.open("pages/disguised_submit.html", dry_run=dry_run)
+    out = await session.act(_click(target))
+    assert out.refused is GateRefusalCode.SUBMIT_LIKE_CONTROL, out
+    assert reason in out.detail
+    assert harness.site.state.posts("/disguised-submit") == []
+    assert session.submit_status is None
+    assert KEY not in harness.policy.keys
+
+
+# --------------------------------------------------------------------------- frameless requests
+
+
+@pytest.fixture
+async def sw_context(browser_context: BrowserContext) -> AsyncIterator[BrowserContext]:
+    """A context that allows service workers, like a worker browser's own context in CDP
+    mode (the runtime blocks them in the contexts it creates)."""
+    browser = browser_context.browser
+    assert browser is not None
+    context = await browser.new_context()
+    yield context
+    await context.close()
+
+
+async def _sw_session(
+    harness: Harness, context: BrowserContext, *, dry_run: bool, **settings: object
+) -> GatedSession:
+    url = harness.site.url("pages/sw.html")
+    job = make_job(url, harness.tmp, dry_run=dry_run)
+    session = await GatedSession.open(context, job, harness.deps(browser_settings(**settings)))
+    harness.sessions.append(session)
+    await session.goto(url)
+    await session.page.wait_for_function("document.getElementById('state').textContent === 'ready'")
+    return session
+
+
+async def test_a_service_worker_post_is_blocked_in_a_dry_run(
+    harness: Harness, sw_context: BrowserContext
+) -> None:
+    session = await _sw_session(harness, sw_context, dry_run=True)
+    await session.page.evaluate("swSend('/sw-dry')")
+    await asyncio.sleep(1.0)
+    # The worker's POST has no frame: the gate owns it and the dry run blocks it (H4).
+    assert harness.site.state.posts("/sw-dry") == []
+
+
+async def test_a_service_worker_cannot_reach_a_submission_endpoint_while_the_gate_is_closed(
+    harness: Harness, sw_context: BrowserContext
+) -> None:
+    session = await _sw_session(
+        harness, sw_context, dry_run=False, extra_submission_endpoints=[r"/sw-submit$"]
+    )
+    await session.page.evaluate("swSend('/sw-submit')")
+    await session.page.evaluate("swSend('/sw-other')")
+    await asyncio.sleep(1.0)
+    assert harness.site.state.posts("/sw-submit") == []
+    # Ordinary worker traffic of a real run still flows (only the gate's rules apply).
+    assert len(harness.site.state.posts("/sw-other")) == 1
+
+
+async def test_cdp_mode_pages_bypass_service_workers(
+    harness: Harness, sw_context: BrowserContext
+) -> None:
+    session = await _sw_session(harness, sw_context, dry_run=False, mode=BrowserMode.CDP)
+    await session.page.reload()
+    controlled = await session.page.evaluate("!!navigator.serviceWorker.controller")
+    body = await session.page.evaluate("fetch('/pages/probe-sw').then((r) => r.text())")
+    assert controlled is False
+    assert body != "from-sw"  # the page's own request went to the network, through the gate
+
+
+@pytest.mark.parametrize("button", ["css=#partner", "css=#partner-noopener"])
+async def test_a_popup_to_an_unpinned_host_never_loads(harness: Harness, button: str) -> None:
+    session = await harness.open("pages/popup.html")
+    out = await session.act(_click(button))
+    await asyncio.sleep(0.5)
+    assert out.refused is GateRefusalCode.OFF_DOMAIN_NAVIGATION or not out.navigated, out
+    with harness.site.state.lock:
+        evil = [h for h in harness.site.state.hits if h.path == "/pages/evil.html"]
+    assert evil == []  # its first navigation was aborted: no page, no script ran
+    assert "popup.html" in session.page.url
+
+
+# --------------------------------------------------------------------------- redirects
+
+
+async def test_a_redirect_off_the_pin_is_left_and_never_trusted(harness: Harness) -> None:
+    harness.site.state.redirects["/redir/away"] = "http://localhost:{port}/pages/thanks.html"
+    session = await harness.open("pages/redirect_link.html")
+    out = await session.act(_click("css=#out"))
+    assert out.refused is GateRefusalCode.OFF_DOMAIN_NAVIGATION, out
+    assert "localhost" in out.detail
+    assert not out.submitted_unplanned
+    assert session.page.url == "about:blank"
+    # "Thank you for applying!" on the unpinned page is not a confirmation (BF2, S3).
+    assert session.submit_status is None
+    assert KEY not in harness.policy.keys
+    assert all(call[0] != "submitted_unplanned" for call in harness.events.calls)
+    snapshot = await session.observe(ObserveInput())
+    assert snapshot.nodes == []
+    assert "localhost" not in snapshot.url
+
+
+async def test_goto_a_pinned_url_that_redirects_elsewhere_is_refused(harness: Harness) -> None:
+    harness.site.state.redirects["/redir/away"] = "http://localhost:{port}/pages/thanks.html"
+    session = await harness.open("pages/form.html")
+    with pytest.raises(DomainNotAllowed):
+        await session.goto(harness.site.url("redir/away"))
+    assert session.page.url == "about:blank"
+    assert "Thank you" not in await session.html()
+    assert session.submit_status is None
+
+
+async def test_a_redirect_within_the_pin_is_fine(harness: Harness) -> None:
+    harness.site.state.redirects["/redir/home"] = "http://127.0.0.1:{port}/pages/form.html"
+    session = await harness.open("pages/redirect_link.html")
+    await session.goto(harness.site.url("redir/home"))
+    assert session.page.url.endswith("/pages/form.html")
+
+
+# --------------------------------------------------------------------------- BF2 backstop
+
+
+class _BrokenPolicy(InMemoryPolicy):
+    """``record_performed`` fails like a locked database would."""
+
+    async def record_performed(self, request: SideEffectRequest) -> bool:
+        del request
+        msg = "database is locked"
+        raise RuntimeError(msg)
+
+
+async def test_the_backstop_records_the_submit_even_when_the_key_cannot_be_consumed(
+    harness: Harness,
+) -> None:
+    deps = harness.deps(policy=_BrokenPolicy())
+    session = await harness.open("pages/hidden_submit.html", deps=deps)
+    out = await session.act(_click("css=#sneaky-next"))
+    assert out.submitted_unplanned, out
+    assert session.submit_status is ApplyStatus.SUBMITTED_UNPLANNED
+    # The lifecycle event is the durable record: the job can never be filled again (R1).
+    assert [c[0] for c in harness.events.calls] == ["submitted_unplanned"]
+
+
+@pytest.mark.parametrize("company", ["株式会社メルカリ", "-"])
+async def test_the_company_cap_is_charged_with_the_raw_company_name(
+    harness: Harness, company: str
+) -> None:
+    session = await harness.open("pages/hidden_submit.html", company=company)
+    out = await session.act(_click("css=#sneaky-next"))
+    assert out.submitted_unplanned, out
+    assert harness.policy.keys[KEY] is not None
+    (performed,) = harness.policy.performed
+    subjects = {c.kind: c.subject for c in performed.charges}
+    assert subjects[BudgetKind.ACTIVE_APPLICATIONS_PER_COMPANY] == company
+
+
+# --------------------------------------------------------------------------- QA1 provenance
+
+
+def _known() -> KnownValues:
+    known = KnownValues()
+    known.add_contact(
+        ContactInfo(full_name="Asha Test", email="asha.test@example.com", phone="+1-555-0100")
+    )
+    known.add_answer("Years of experience", 4.0)
+    return known
+
+
+async def test_untraced_values_are_refused_when_answers_must_be_traced(
+    harness: Harness,
+) -> None:
+    session = await harness.open("pages/hidden_submit.html")
+    session.require_traced_answers(_known())
+    invented = await session.act(ActInput(target="css=#years", action=ActAction.TYPE, value="5"))
+    assert invented.refused is GateRefusalCode.UNTRACED_ANSWER, invented
+    assert "lookup_answer" in invented.detail
+    assert session.untraced_fields == ["Years of experience"]
+    traced = await session.act(ActInput(target="css=#years", action=ActAction.TYPE, value="4"))
+    assert traced.ok, traced
+    assert await session.page.input_value("#years") == "4"
+
+
+async def test_tier1_sessions_do_not_trace_answers(harness: Harness) -> None:
+    session = await harness.open("pages/hidden_submit.html")
+    out = await session.act(ActInput(target="css=#years", action=ActAction.TYPE, value="5"))
+    assert out.ok, out
+
+
+def test_known_values_matching_rules() -> None:
+    known = _known()
+    known.add_answer("Are you authorized to work in India?", True)
+    known.add_answer("Notice period", "30 days")
+    known.add_answer("Country", "India")
+    assert known.traces_text("Asha")
+    assert known.traces_text("asha.test@example.com")
+    assert known.traces_text("555-0100 ")  # the same phone without its country prefix
+    assert known.traces_text("4")
+    assert known.traces_text("")
+    assert not known.traces_text("5")
+    assert not known.traces_text("3")  # not a sub-span of "30 days"
+    assert not known.traces_text("I love Acme because of its culture")
+    assert known.traces_option("Yes, I am authorised")
+    assert known.traces_option("India (+91)")
+    assert known.traces_option("4 years")
+    assert not known.traces_option("40+ years")
+    assert not known.traces_option("Kubernetes")
+    assert known.traces_checkbox("I agree to the privacy policy")
+    assert known.traces_checkbox("Are you authorized to work in India?")
+    assert not known.traces_checkbox("I have 5 years of Kubernetes experience")
+
+
+# --------------------------------------------------------------------------- OTP targets
+
+
+@pytest.mark.parametrize("target", ["css=#q1", "css=#q2", "css=#q3"])
+async def test_an_emailed_code_never_goes_into_a_question_field(
+    harness: Harness, target: str
+) -> None:
+    """B4/SEC1: an employer's free-text question ("enter the code we emailed you") never
+    receives a code, and no mail is even read for it."""
+    session = await harness.open("pages/otp_question.html")
+    out = await session.fill_otp(FillOtpInput(target=target))
+    assert out.status is FillOtpStatus.REFUSED, out
+    assert harness.mail.requests == []
+    assert OTP_CODE not in await session.html()
+
+
+async def test_a_short_numeric_code_box_takes_the_code(harness: Harness) -> None:
+    session = await harness.open("pages/otp_question.html")
+    out = await session.fill_otp(FillOtpInput(target="css=#q4"))
+    assert out.status is FillOtpStatus.FILLED, out
+    assert await session.page.input_value("#q4") == OTP_CODE
+
+
+async def test_no_code_is_fetched_for_a_page_that_asks_for_none(harness: Harness) -> None:
+    session = await harness.open("pages/otp_no_prompt.html")
+    out = await session.fill_otp(FillOtpInput(target="css=#extra"))
+    assert out.status is FillOtpStatus.REFUSED, out
+    assert "does not ask" in out.detail
+    assert harness.mail.requests == []

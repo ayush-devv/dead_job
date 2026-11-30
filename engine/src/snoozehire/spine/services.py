@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from snoozehire.browser.posting import PostingCheck
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplyOutcome, SessionFactory
 from snoozehire.contracts.config import ConfigProvider
@@ -36,10 +37,21 @@ __all__ = [
     "AdapterHealth",
     "ApplyExecutor",
     "JobServices",
+    "PostingChecker",
     "ProfileSource",
     "ProvenanceStore",
     "SessionFactory",
 ]
+
+
+@runtime_checkable
+class PostingChecker(Protocol):
+    """BF1: is the posting still open? One plain request, before tailoring and before the
+    browser (``browser.posting.HttpPostingChecker``)."""
+
+    async def check(self, posting: JobPosting) -> PostingCheck:
+        """``closed``, ``blocked`` (a wall: park, BF5), ``open`` or ``unknown`` (go on)."""
+        ...
 
 
 @runtime_checkable
@@ -92,6 +104,8 @@ class JobServices:
     adapter_health: AdapterHealth | None = None
     """Where each apply outcome is counted for its adapter (R4); repeated failures
     pause apply (H7). None: not counted."""
+    posting_check: PostingChecker | None = None
+    """The BF1 posting-open check run before tailoring and the browser; None: skipped."""
 
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""

@@ -535,6 +535,13 @@ class MultiStepAdapter(BaseFormAdapter):
             if output.refused is GateRefusalCode.SUBMIT_LIKE_CONTROL:
                 report = report_from(progress, ready=True)
                 return report
+            if output.refused is GateRefusalCode.GATE_CLOSED and ctx.job.dry_run:
+                # H4/H6: a dry run never sends a step; it ends here, filled and ready.
+                report = report_from(progress, ready=True)
+                report.evidence = [
+                    await ctx.session.save_evidence(EvidenceKind.SCREENSHOT, "filled")
+                ]
+                return report
             if not output.ok or not output.page_changed:
                 progress.park = ParkInfo(
                     reason=ParkReason.STUCK,

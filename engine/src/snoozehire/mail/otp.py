@@ -27,6 +27,7 @@ __all__ = [
     "extract_code",
     "extract_link",
     "has_verification_link",
+    "looks_like_account_alert",
     "looks_like_otp_mail",
     "otp_sender_domains",
     "redact_codes",
@@ -144,6 +145,24 @@ def _texts(message: MailMessage) -> list[str]:
     if message.html:
         texts.append(html_to_text(message.html))
     return [t for t in texts if t]
+
+
+_ACCOUNT_ALERT = re.compile(
+    r"reset (?:your )?password|password reset|forgot (?:your )?password|"
+    r"change (?:your )?password|recover (?:your )?account|account recovery|"
+    r"new (?:sign[- ]?in|log[- ]?in)|(?:sign[- ]?in|log[- ]?in) attempt|"
+    r"unusual (?:sign[- ]?in|log[- ]?in|activity)|"
+    r"someone (?:is )?(?:trying|tried) to (?:sign|log) ?in|was this you",
+    re.IGNORECASE,
+)
+
+
+def looks_like_account_alert(message: MailMessage) -> bool:
+    """True for a password-reset, account-recovery or sign-in alert mail. Its code
+    unlocks the member's account, not an application, so ``fill_otp`` never uses it:
+    an employer's form asking for "the code we emailed you" must not get it (B4, SEC1).
+    Plain sign-in codes stay usable for portal sign-in (B5)."""
+    return any(_ACCOUNT_ALERT.search(text[:3000]) for text in _texts(message))
 
 
 def looks_like_otp_mail(subject: str, text: str) -> bool:

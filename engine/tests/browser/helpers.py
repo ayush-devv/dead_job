@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from pydantic import SecretStr
 
@@ -67,6 +67,8 @@ class ServerState:
     root: Path
     post_routes: dict[str, str] = field(default_factory=dict[str, str])
     status: dict[str, int] = field(default_factory=dict[str, int])
+    redirects: dict[str, str] = field(default_factory=dict[str, str])
+    """GET path -> ``Location`` of a 302 (``{port}`` is replaced by the server's port)."""
     hits: list[Hit] = field(default_factory=list[Hit])
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -91,15 +93,24 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self._record()
         path = self.path.split("?", 1)[0]
+        redirect = self.state.redirects.get(path)
+        if redirect is not None:
+            self.send_response(302)
+            port = cast("ThreadingHTTPServer", self.server).server_port
+            self.send_header("Location", redirect.replace("{port}", str(port)))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         target = (self.state.root / path.lstrip("/")).resolve()
         if not target.is_file() or self.state.root not in target.parents:
             self.send_error(404)
             return
         data = target.read_bytes()
         self.send_response(self.state.status.get(path, 200))
-        kind = (
-            "text/html; charset=utf-8" if target.suffix == ".html" else "application/octet-stream"
-        )
+        kind = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+        }.get(target.suffix, "application/octet-stream")
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

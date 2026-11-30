@@ -6,6 +6,8 @@
   BF2). :class:`StoreApplyEvents` writes them to the opportunity store.
 * :class:`AccountLookup`: host -> portal account (BF4, B3, B5). :class:`VaultAccountService`
   keeps accounts in memory with passwords in the vault and can create one (opt-in, B3).
+* :class:`ObservedSession`: what a gated session saw itself (a submit, where a dry run
+  stopped, refused untraced answers); apply executors read it as engine truth (BF2, H4).
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import SecretStr
 
-from snoozehire.contracts.adapters import ApplyJob
+from snoozehire.contracts.adapters import ApplyJob, ApplyStatus
 from snoozehire.contracts.connectors import PortalAccount, SecretRef, SecretStore
 from snoozehire.contracts.errors import SnoozeHireError
 from snoozehire.contracts.jobs import (
@@ -44,10 +46,34 @@ __all__ = [
     "AccountLookup",
     "ApplyEvents",
     "AtsGate",
+    "ObservedSession",
     "ProvenanceAtsGate",
     "StoreApplyEvents",
     "VaultAccountService",
 ]
+
+
+@runtime_checkable
+class ObservedSession(Protocol):
+    """Facts a gated session observed itself, whatever its callers saw (ADR-0001 rule 1).
+
+    A tool error or a lost ``act`` output can hide a backstop hit from a run's record;
+    these properties cannot be lost that way."""
+
+    @property
+    def submit_status(self) -> ApplyStatus | None:
+        """``submitted``, ``submitted_unplanned`` or ``unknown`` once Submit happened."""
+        ...
+
+    @property
+    def dry_run_stop(self) -> str | None:
+        """The page where a dry run stopped because a step would have been sent (H4)."""
+        ...
+
+    @property
+    def untraced_fields(self) -> list[str]:
+        """Labels of fields whose value was refused as untraced (QA1, BF11)."""
+        ...
 
 
 @runtime_checkable

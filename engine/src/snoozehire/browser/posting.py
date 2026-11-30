@@ -7,22 +7,35 @@ or a challenge page is ``blocked`` (BF5, never retried around); anything else is
 
 Real portals are only contacted when the caller passes ``live=True`` (or its own HTTP
 client); tests use ``httpx.MockTransport``.
+
+:class:`HttpPostingChecker` is the job workflow's BF1 step: before any tailoring and
+before the browser, one GET of the posting page (the job's own page on the apply host,
+else the apply URL). LinkedIn pages are never fetched this way (S1: only the member's
+browser session reads LinkedIn); every hop of a redirect obeys ``browser.live``, and
+``*.localhost`` names always mean loopback (RFC 6761), as in the testbed.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
 import httpx
 
-from snoozehire.contracts.jobs import PortalKind
+from snoozehire.contracts.jobs import ApplyRouteKind, JobPosting, PortalKind
 
-from .hosts import host_of, is_loopback_host
+from .hosts import host_matches, host_of, is_loopback_host
 from .walls import WallKind, detect_wall
 
-__all__ = ["PostingCheck", "PostingStatus", "check_posting_open", "closed_signs_for"]
+__all__ = [
+    "HttpPostingChecker",
+    "PostingCheck",
+    "PostingStatus",
+    "check_posting_open",
+    "closed_signs_for",
+]
 
 _USER_AGENT = "SnoozeHire/0.1 (+posting check; one request)"
 _MAX_BODY = 500_000
@@ -131,3 +144,72 @@ async def check_posting_open(
     if code >= 400:
         return PostingCheck(PostingStatus.UNKNOWN, f"HTTP {code}", code, final_url)
     return PostingCheck(PostingStatus.OPEN, "no closed signs", code, final_url)
+
+
+class _GatedTransport(httpx.AsyncBaseTransport):
+    """Connects ``*.localhost`` names to 127.0.0.1 (RFC 6761) and refuses every
+    non-loopback host unless ``live`` is on, on every hop of a redirect."""
+
+    def __init__(self, *, live: bool) -> None:
+        self._live = live
+        self._inner = httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if not self._live and not is_loopback_host(host):
+            msg = f"live checks are disabled (browser.live): {host}"
+            raise httpx.ConnectError(msg, request=request)
+        if host.endswith(".localhost"):
+            request.url = request.url.copy_with(host="127.0.0.1")  # the Host header stays
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+class HttpPostingChecker:
+    """BF1 for the job workflow: is the posting still open, before tailoring and before
+    the browser? One plain GET; ``UNKNOWN`` (go on) when there is nothing safe to fetch."""
+
+    def __init__(
+        self,
+        *,
+        live: bool,
+        linkedin_hosts: Sequence[str] = ("linkedin.com",),
+        timeout_s: float = 15.0,
+    ) -> None:
+        self._live = live
+        self._linkedin = tuple(linkedin_hosts)
+        self._timeout = timeout_s
+
+    def url_for(self, posting: JobPosting) -> str | None:
+        """The page to check: the job's own page on the apply host (a source URL), else
+        the apply URL; None for routes without a portal page or on LinkedIn (S1)."""
+        route = posting.apply_route
+        if route.kind is not ApplyRouteKind.EXTERNAL_PORTAL or not route.url:
+            return None
+        apply_host = host_of(route.url)
+        if not apply_host or self._is_linkedin(apply_host):
+            return None
+        for ref in posting.source_refs:
+            if ref.url and host_of(ref.url) == apply_host:
+                return ref.url
+        return route.url
+
+    def _is_linkedin(self, host: str) -> bool:
+        return any(host_matches(host, h) for h in self._linkedin)
+
+    async def check(self, posting: JobPosting) -> PostingCheck:
+        """Run the BF1 check for ``posting`` (never raises for network trouble)."""
+        url = self.url_for(posting)
+        if url is None:
+            return PostingCheck(PostingStatus.UNKNOWN, "no portal page to check")
+        if not self._live and not is_loopback_host(host_of(url)):
+            return PostingCheck(PostingStatus.UNKNOWN, "live checks are disabled (browser.live)")
+        async with httpx.AsyncClient(
+            transport=_GatedTransport(live=self._live),
+            timeout=self._timeout,
+            follow_redirects=True,
+            headers={"User-Agent": _USER_AGENT},
+        ) as client:
+            return await check_posting_open(url, portal=posting.apply_route.portal, client=client)

@@ -109,6 +109,7 @@ def site(fixture_server: FixtureServer) -> FixtureServer:
     state.post_routes.update(DEFAULT_POST_ROUTES)
     state.status.clear()
     state.status["/pages/botwall.html"] = 403
+    state.redirects.clear()
     return fixture_server
 
 

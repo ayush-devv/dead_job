@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 
 from snoozehire.adapters.base import SubmittedDuringFill
 from snoozehire.browser.learning import ProposalWriter, TracedSession
+from snoozehire.browser.services import ObservedSession
+from snoozehire.browser.values import KnownValues, TracesAnswers
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
     ApplyAdapter,
@@ -49,7 +51,7 @@ from snoozehire.contracts.errors import (
 )
 from snoozehire.contracts.jobs import JobPosting, ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.policy import PauseReason, PolicyService
-from snoozehire.contracts.resume import AnswerProvider
+from snoozehire.contracts.resume import AnswerProvider, ContactInfo
 from snoozehire.contracts.tools import (
     ActInput,
     ActOutput,
@@ -215,6 +217,24 @@ class RecordingSession:
         """The session's opportunity."""
         return self._inner.opportunity_id
 
+    @property
+    def submit_status(self) -> ApplyStatus | None:
+        """The gated session's own submit status (engine-observed, BF2)."""
+        inner = self._inner
+        return inner.submit_status if isinstance(inner, ObservedSession) else None
+
+    @property
+    def dry_run_stop(self) -> str | None:
+        """Where the gated session's dry run stopped before sending a step (H4)."""
+        inner = self._inner
+        return inner.dry_run_stop if isinstance(inner, ObservedSession) else None
+
+    @property
+    def untraced_fields(self) -> list[str]:
+        """Fields whose value the gated session refused as untraced (QA1)."""
+        inner = self._inner
+        return inner.untraced_fields if isinstance(inner, ObservedSession) else []
+
     async def _watch[T](self, call: Awaitable[T]) -> T:
         try:
             return await call
@@ -268,11 +288,61 @@ class RecordingSession:
         return await self._watch(self._inner.save_evidence(kind, label))
 
 
-def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutcome:
+def _observed_submit(observed: ObservedSession | None) -> ApplyOutcome | None:
+    """The outcome a gated session's own submit status means, when its callers never
+    saw it (a tool error, a lost ``act`` output): the session is the truth (BF2, R1)."""
+    status = observed.submit_status if observed is not None else None
+    if status is ApplyStatus.SUBMITTED_UNPLANNED:
+        return ApplyOutcome(
+            status=ApplyStatus.SUBMITTED_UNPLANNED,
+            reason="the BF2 backstop saw a confirmation after an action (engine-observed)",
+            confirmation_text="confirmation detected after an action",
+        )
+    if status is ApplyStatus.SUBMITTED:
+        return ApplyOutcome(
+            status=ApplyStatus.SUBMITTED,
+            reason="submitted through the gate (engine-observed)",
+            confirmation_text="confirmation detected",
+        )
+    if status is ApplyStatus.UNKNOWN:
+        return ApplyOutcome(
+            status=ApplyStatus.UNKNOWN,
+            reason="submit pressed but no confirmation detected (BF2)",
+        )
+    return None
+
+
+def _dry_run_ready(observed: ObservedSession | None) -> ApplyOutcome | None:
+    """H4/H6: a dry run that reached a step it would have sent ends there, ready."""
+    stop = observed.dry_run_stop if observed is not None else None
+    if stop is None:
+        return None
+    return ApplyOutcome(
+        status=ApplyStatus.READY,
+        reason=f"dry run (H4): filled up to {stop[:300]}; that step was not sent",
+    )
+
+
+def _untraced_park(observed: ObservedSession | None) -> ApplyOutcome | None:
+    """QA1/BF11: the run tried to enter a value no saved answer gives: ask the member."""
+    fields = observed.untraced_fields if observed is not None else []
+    if not fields:
+        return None
+    return parked_outcome(
+        ParkReason.NEEDS_ANSWER,
+        f"no saved answer for: {fields[0][:200]}",
+        action="answer the question once; it is saved for next time (ON8)",
+    )
+
+
+def outcome_from_run(
+    record: RunRecord, result: StepResult | None, observed: ObservedSession | None = None
+) -> ApplyOutcome:
     """Decide a tier-2 outcome from engine-observed facts, then from the step status.
 
-    Order: a backstop hit, a confirmed submit, an unconfirmed one, a dry-run submit, a
-    park the gated session raised, a ``park_job`` request, then the step status."""
+    Order: a backstop hit (in the record or the session's own status), a confirmed
+    submit, an unconfirmed one, a dry-run submit or stop, a park the gated session
+    raised, a ``park_job`` request, a refused untraced answer, then the step status."""
     if record.unplanned:
         hit = record.unplanned[-1]
         return ApplyOutcome(
@@ -281,6 +351,9 @@ def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutco
             confirmation_url=hit.url or None,
             confirmation_text=hit.detail or "confirmation detected after act",
         )
+    seen = _observed_submit(observed)
+    if seen is not None and seen.status is ApplyStatus.SUBMITTED_UNPLANNED:
+        return seen
     for submit in reversed(record.submits):
         if submit.status is SubmitStatus.SUBMITTED:
             return ApplyOutcome(
@@ -296,8 +369,13 @@ def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutco
             reason="submit pressed but no confirmation detected (BF2)",
             evidence=[e for s in record.submits for e in s.evidence],
         )
+    if seen is not None:
+        return seen
     if any(s.status is SubmitStatus.DRY_RUN for s in record.submits):
         return ApplyOutcome(status=ApplyStatus.READY, reason="dry run: ready to submit (H4)")
+    ready = _dry_run_ready(observed)
+    if ready is not None:
+        return ready
     if record.engine_parks:
         # What the engine saw (CAPTCHA, bot wall, stuck) outranks the model (BF5, H9).
         park = record.engine_parks[0]
@@ -315,6 +393,9 @@ def outcome_from_run(record: RunRecord, result: StepResult | None) -> ApplyOutco
             detail = f"{detail} | question: {park.question.text}"
             action = "answer the question, then resume the job"
         return parked_outcome(park.reason, detail, action=action)
+    untraced = _untraced_park(observed)
+    if untraced is not None:
+        return untraced
     return _status_outcome(result)
 
 
@@ -408,6 +489,7 @@ class AgentApplyExecutor:
         model_tier: ModelTier = ModelTier.STANDARD,
         instructions: str = APPLY_INSTRUCTIONS,
         proposals: Callable[[MemberId], ProposalWriter] | None = None,
+        contact_for: Callable[[MemberId], Awaitable[ContactInfo | None]] | None = None,
     ) -> None:
         self._access = access
         self._sessions = sessions
@@ -415,6 +497,7 @@ class AgentApplyExecutor:
         self._tier = model_tier
         self._instructions = instructions
         self._proposals = proposals
+        self._contact_for = contact_for
 
     @property
     def proposals(self) -> Callable[[MemberId], ProposalWriter] | None:
@@ -466,24 +549,43 @@ class AgentApplyExecutor:
     ) -> _Attempt:
         result: StepResult | None = None
         traced: TracedSession | None = None
+        recorder: RecordingSession | None = None
+        known = await self._known_values(job.member_id)
         try:
             async with self._sessions.open(job) as session:
                 traced = session if isinstance(session, TracedSession) else None
+                if isinstance(session, TracesAnswers):
+                    # QA1/S2: the model may only enter the member's contact details and
+                    # the answers lookup_answer hands out during this run.
+                    session.require_traced_answers(known)
                 recorder = RecordingSession(session)
                 with self._access.staged(
                     job.member_id,
                     job.opportunity_id,
                     job=get_job_output(job, playbook),
                     session=recorder,
+                    answers=known,
                 ) as staged:
                     result = await driver.run(self._spec(job, playbook, tier))
                 record = recorder.record
                 for run in staged.runs:
                     record.parks.extend(run.record.parks)
-            outcome = outcome_from_run(record, result)
+            outcome = outcome_from_run(record, result, recorder)
         except Parked as exc:
             outcome = ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
+            seen = _observed_submit(recorder)
+            if seen is not None:  # a submit the session saw outranks the park (BF2, R1)
+                outcome = seen
         return _Attempt(outcome=outcome, traced=traced, result=result)
+
+    async def _known_values(self, member_id: MemberId) -> KnownValues:
+        """The values a run may enter before any lookup: the member's contact details."""
+        known = KnownValues()
+        if self._contact_for is not None:
+            contact = await self._contact_for(member_id)
+            if contact is not None:
+                known.add_contact(contact)
+        return known
 
     def _learn(self, job: ApplyJob, outcome: ApplyOutcome, traced: TracedSession | None) -> None:
         """X6/B2: propose an adapter after a submit, a playbook after a park. Only ever
@@ -576,6 +678,7 @@ class AdapterApplyExecutor:
         return outcome.model_copy(update={"adapter": adapter.name})
 
     async def _apply_with(self, adapter: ApplyAdapter, job: ApplyJob) -> ApplyOutcome:
+        recorder: RecordingSession | None = None
         try:
             async with self._sessions.open(job) as session:
                 recorder = RecordingSession(session)
@@ -591,10 +694,21 @@ class AdapterApplyExecutor:
                     outcome = None
                 # BF2: an act that submitted the form decides the outcome, whatever the
                 # adapter reports afterwards (engine-observed, like tier 2).
-                if recorder.record.unplanned or outcome is None:
+                if (
+                    recorder.record.unplanned
+                    or outcome is None
+                    or recorder.submit_status is ApplyStatus.SUBMITTED_UNPLANNED
+                ):
                     return _unplanned(recorder.record)
+                ready = _dry_run_ready(recorder) if job.dry_run else None
+                if ready is not None and outcome.status is not ApplyStatus.READY:
+                    # H4/H6: the dry run stopped before sending a step; the adapter saw
+                    # a refused click. Filled up to there is what a dry run can do.
+                    return ready
                 return outcome
         except Parked as exc:
+            if recorder is not None and recorder.submit_status is ApplyStatus.SUBMITTED_UNPLANNED:
+                return _unplanned(recorder.record)
             return ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
         except AccountHealthWarning as exc:
             if "linkedin" in exc.source.lower():

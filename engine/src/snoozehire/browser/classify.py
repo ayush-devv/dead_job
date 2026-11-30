@@ -18,11 +18,18 @@ ordinary "Apply now" link to another page is not. Containers (forms, dialogs, gr
 headings, alerts) are never click targets: a click on one lands on whatever control sits
 at its centre.
 
+A name that says submit or apply is submit-like even when it also mentions a code, an
+email or a phone ("Verify email and submit application", "Confirm phone number and
+apply"): only the code-and-verification phrases themselves ("Resend code", "Verify
+code") are exempt from rule 2.
+
 One documented relaxation (``allow_step_advance_submit``, see ``BrowserSettings``): a
-``type=submit`` control whose name is plainly a step button ("Next", "Continue",
+``type=submit`` control whose *whole* name is a plain forward step ("Next", "Continue",
 "Save and continue") is allowed outside a review step, because classic multi-page
-forms post each step. The BF2 backstop runs after it, so even a lying "Next" can never
-produce a duplicate.
+forms post each step. Nothing else gets it: a ``type=submit`` "Back", "Edit", "Upload"
+or "Resend code" posts the form too, so it stays submit-like. The BF2 backstop runs
+after a step button, so even a lying "Next" can never produce a duplicate, and in a
+dry run no step is ever sent (H4).
 
 The rules work on :class:`ElementFacts`, gathered from the real element right before
 the action, so a page cannot swap a ref to dodge the gate.
@@ -63,6 +70,11 @@ _ADVANCE = re.compile(
     r"^(next|continue|proceed|next step|go to next step|continue to next step|"
     r"save (and|&) continue|save (and|&) next|continue to step \d+|next page)$"
 )
+_VERIFY_STEP = re.compile(
+    r"^(verify|confirm) (the |my |your )?(code|otp|e-?mail|phone|phone number|number)$|^verify$"
+)
+"""The whole name of an OTP step's own button ("Verify code"): a closed list, matched in
+full, so a name that also says submit or apply never qualifies."""
 _BACKWARD = re.compile(
     r"\b(back|previous|prev|edit|cancel|close|dismiss|discard|exit|remove|delete|change|"
     r"upload|attach|replace|save (as )?draft|add( another)?|show more|show less|learn more)\b"
@@ -111,6 +123,12 @@ class ElementFacts:
     """The ``href`` attribute as written (None without one); ``href`` is resolved."""
     scripted: bool = False
     """A non-semantic element wired up as a control (``onclick`` or its own pointer)."""
+    autocomplete: str = ""
+    """The ``autocomplete`` attribute, lower-cased (``one-time-code`` marks an OTP box)."""
+    inputmode: str = ""
+    """The ``inputmode`` attribute, lower-cased (``numeric`` on most OTP boxes)."""
+    max_length: int = -1
+    """An input's ``maxLength`` (-1 when unset)."""
 
     @property
     def is_link(self) -> bool:
@@ -171,18 +189,24 @@ def is_review_step(headings: list[str]) -> bool:
 
 
 def is_step_name(name: str) -> bool:
-    """True for step and navigation button names: "Next", "Continue", "Save and continue",
-    "Back", "Verify code"... (the names the step-advance relaxation accepts)."""
+    """True when the whole name is a plain forward step: "Next", "Continue", "Save and
+    continue", or the verification step's own "Verify code" (the only names the
+    step-advance relaxation accepts). "Back", "Edit", "Upload", "Resend code" or
+    "Verify email and submit application" are not step names."""
     norm = normalise_name(name)
-    return bool(_ADVANCE.fullmatch(norm) or _BACKWARD.search(norm) or _NOT_SUBMIT.search(norm))
+    return bool(_ADVANCE.fullmatch(norm) or _VERIFY_STEP.fullmatch(norm))
 
 
 def _names_submit(name: str, *, in_form: bool) -> bool:
-    if not name or _NOT_SUBMIT.search(name):
+    """Rule 2. A strong submit phrase wins over everything; the code and verification
+    phrases are exempt only as themselves: a submit or apply verb elsewhere in the name
+    still counts ("Confirm phone number and apply")."""
+    if not name:
         return False
     if _STRONG_SUBMIT.search(name):
         return True
-    return in_form and bool(_WEAK_SUBMIT.search(name))
+    rest = _NOT_SUBMIT.sub(" ", name)
+    return in_form and bool(_WEAK_SUBMIT.search(rest))
 
 
 def classify_control(

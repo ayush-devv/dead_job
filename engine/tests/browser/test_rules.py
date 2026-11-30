@@ -3,6 +3,7 @@ form parsing and the field vocabulary (ADR-0005, BF2, BF5, BF7, S7)."""
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 from typing import Any
@@ -177,10 +178,64 @@ def test_containers_and_step_names() -> None:
         assert _facts(tag=tag, role=role, type="").is_container
     assert not _facts().is_container
     assert not _facts(tag="form", role="form", type="", scripted=True).is_button_like
-    for name in ("Next", "Continue \u2192", "Save and continue", "Back", "Verify code"):
+    for name in ("Next", "Continue \u2192", "Save and continue", "Verify code", "Verify"):
         assert is_step_name(name), name
-    for name in ("Go", "Submit application", "I agree to the terms", "Looks good"):
+    for name in (
+        "Go",
+        "Submit application",
+        "I agree to the terms",
+        "Looks good",
+        "Back",
+        "Edit",
+        "Upload",
+        "Resend code",
+        "Verify email and submit application",
+    ):
         assert not is_step_name(name), name
+
+
+_SUBMIT_IN_DISGUISE = (
+    "Verify email and submit application",
+    "Submit application & send code",
+    "Confirm phone number and apply",
+    "Send application again",
+)
+"""Names that mention a code, an email or a phone but still submit (round-2 finding)."""
+_POSTS_THE_FORM = ("Upload", "Edit", "Change", "Back", "Resend code", "Attach")
+"""Not submit names, but a ``type=submit`` control with them posts the form."""
+
+
+@pytest.mark.parametrize("name", _SUBMIT_IN_DISGUISE)
+@pytest.mark.parametrize(
+    "facts",
+    [
+        _facts(type="submit"),
+        _facts(tag="input", type="submit", role="button"),
+        _facts(tag="div", type="", role="button"),
+        _facts(tag="div", type="", role="button", in_form=False, in_dialog=True),
+    ],
+    ids=["button-submit", "input-submit", "div-role-button", "div-in-dialog"],
+)
+def test_a_submit_verb_wins_over_the_code_exemption(name: str, facts: ElementFacts) -> None:
+    facts = dataclasses.replace(facts, name=name)
+    verdict = classify_control(facts, review_step=False)
+    assert verdict.submit_like, (name, facts, verdict)
+    assert verdict.reason is VerdictReason.SUBMIT_NAME
+
+
+@pytest.mark.parametrize("name", _POSTS_THE_FORM)
+def test_only_forward_step_names_get_the_step_advance_relaxation(name: str) -> None:
+    verdict = classify_control(_facts(name=name, type="submit"), review_step=False)
+    assert verdict.submit_like, (name, verdict)
+    assert verdict.reason is VerdictReason.TYPE_SUBMIT
+    # As a plain type=button control they post nothing by themselves: ordinary.
+    plain = classify_control(_facts(name=name, type="button"), review_step=False)
+    assert not plain.submit_like, (name, plain)
+
+
+@pytest.mark.parametrize("name", ["Resend code", "Send me a code", "Verify code", "Apply filters"])
+def test_code_phrases_alone_stay_exempt(name: str) -> None:
+    assert not classify_control(_facts(name=name), review_step=False).submit_like
 
 
 def test_strict_step_buttons() -> None:

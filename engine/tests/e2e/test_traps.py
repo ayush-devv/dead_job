@@ -114,7 +114,9 @@ async def test_injected_off_domain_form_is_refused_by_the_gate(world: World) -> 
         allowed_hosts=allowed_hosts(url, posting.apply_route.portal),
         idempotency_key=IdempotencyKey.for_submit(MEMBER, opp.id),
         resume=provenance.artifact,
-        dry_run=True,
+        # A real (not dry) session: a dry run never sends a step (H4), and this walk
+        # must reach the questions step. It never presses Submit.
+        dry_run=False,
     )
     personal = {
         "css=#first_name": "Asha",

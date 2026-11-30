@@ -10,17 +10,21 @@ reach it. The run carries:
 * a :class:`RunRecord` of what the engine itself observed: ``submit_application``
   outputs, BF2 backstop hits from ``act``, parks the gated session raised itself
   (CAPTCHA, bot wall, stuck; BF5, BF6) and ``park_job`` requests. The spine decides the
-  run's outcome from this record, never from what the model says it did.
+  run's outcome from this record, never from what the model says it did;
+* an :class:`AnswerSink` (apply runs): every answer ``lookup_answer`` hands the run is
+  added to it, so the gated session can refuse values that came from nowhere (QA1).
 """
 
 from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
 
 from snoozehire.contracts.adapters import ApplySession
 from snoozehire.contracts.errors import ToolAuthError
 from snoozehire.contracts.jobs import ParkInfo
+from snoozehire.contracts.resume import AnswerValue
 from snoozehire.contracts.tools import (
     ActOutput,
     GetJobOutput,
@@ -30,7 +34,16 @@ from snoozehire.contracts.tools import (
     ToolContext,
 )
 
-__all__ = ["ActiveRun", "ActiveRuns", "RunRecord"]
+__all__ = ["ActiveRun", "ActiveRuns", "AnswerSink", "RunRecord"]
+
+
+@runtime_checkable
+class AnswerSink(Protocol):
+    """Collects the answers a run was given (``browser.values.KnownValues``, QA1)."""
+
+    def add_answer(self, question: str, value: AnswerValue) -> None:
+        """Allow every form text of ``value``, the answer to ``question``."""
+        ...
 
 
 @dataclass(slots=True)
@@ -54,6 +67,7 @@ class ActiveRun:
     job: GetJobOutput | None = None
     session: ApplySession | None = None
     record: RunRecord = field(default_factory=RunRecord)
+    answers: AnswerSink | None = None
 
 
 class ActiveRuns:
@@ -69,6 +83,7 @@ class ActiveRuns:
         *,
         job: GetJobOutput | None = None,
         session: ApplySession | None = None,
+        answers: AnswerSink | None = None,
     ) -> ActiveRun:
         """Open the run for ``claims``; a token can back only one run."""
         if job is not None and job.opportunity_id != claims.opportunity_id:
@@ -79,7 +94,7 @@ class ActiveRuns:
         ):
             msg = "the run's browser session must belong to the token's member and opportunity"
             raise ValueError(msg)
-        run = ActiveRun(claims=claims, job=job, session=session)
+        run = ActiveRun(claims=claims, job=job, session=session, answers=answers)
         with self._lock:
             if claims.token_id in self._runs:
                 msg = f"a run is already open for token {claims.token_id}"
@@ -109,6 +124,15 @@ class ActiveRuns:
             msg = "this run has no browser session"
             raise ToolAuthError(msg)
         return run.session
+
+    async def record_answer(self, ctx: ToolContext, question: str, value: AnswerValue) -> None:
+        """Add an answer ``lookup_answer`` returned to the caller's run (QA1); a call
+        outside any run, or a run without a sink, records nothing."""
+        with self._lock:
+            run = self._runs.get(ctx.claims.token_id)
+        if run is None or run.claims != ctx.claims or run.answers is None:
+            return
+        run.answers.add_answer(question, value)
 
     def __len__(self) -> int:
         with self._lock:

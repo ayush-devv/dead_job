@@ -166,30 +166,37 @@ async def test_containers_and_wrappers_never_press_a_submit(harness: Harness) ->
 # --------------------------------------------------------------------------- dry run
 
 
-async def test_dry_run_blocks_form_posts_from_non_step_controls(harness: Harness) -> None:
+async def test_dry_run_never_sends_a_step(harness: Harness) -> None:
+    """H4/H6: in a dry run (and a run held for approval) no step of the form is ever
+    sent: not by a field's script, not by "Go", and not by a "Next" that would finish the
+    application. Only a field's own XHR (autosave) goes out. The run stops ready there."""
     harness.site.state.post_routes["/dry-submit"] = "/pages/thanks.html"
     session = await harness.open("pages/dry_run.html", dry_run=True)
     assert harness.site.state.posts("/dry-background") == []  # no write outside an act
+    # Typing may autosave (XHR from the field itself).
+    typed = await session.act(ActInput(target="css=#notes", action=ActAction.TYPE, value="Hi"))
+    assert typed.ok, typed
+    assert len(harness.site.state.posts("/dry-autosave")) >= 1
+    assert session.dry_run_stop is None
     steps = [
         ActInput(target="css=#country", action=ActAction.SELECT, value="India"),
         ActInput(target="css=#agree", action=ActAction.CHECK),
         _click("css=#go"),
+        _click("css=#save"),
+        _click("css=#next"),
     ]
     for step in steps:
         out = await session.act(step)
         assert out.refused is GateRefusalCode.GATE_CLOSED, (step, out)
         assert "dry run" in out.detail
+        assert not out.submitted_unplanned
     assert harness.site.state.posts("/dry-submit") == []
+    assert harness.site.state.posts("/dry-save") == []
     assert session.submit_status is None
-    # Requests a step makes without leaving the page (autosave, upload) still go out.
-    out = await session.act(_click("css=#save"))
-    assert out.ok, out
-    assert len(harness.site.state.posts("/dry-save")) == 1
-    # Residual risk (documented): a control named like a step button may still post in
-    # a dry run, because multi-page forms post their steps; the backstop records it.
-    out = await session.act(_click("css=#next"))
-    assert out.submitted_unplanned
-    assert harness.policy.keys[KEY] is SideEffectOutcome.DONE
+    assert KEY not in harness.policy.keys  # nothing was submitted, so no key is spent
+    stop = session.dry_run_stop
+    assert stop is not None
+    assert stop.endswith("/pages/dry_run.html")
     # The beacon the page sent while loading (outside any act) never went out.
     assert harness.site.state.posts("/dry-background") == []
 

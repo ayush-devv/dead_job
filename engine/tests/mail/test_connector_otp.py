@@ -305,3 +305,30 @@ async def test_wrong_password_is_a_failed_read_without_leaking(
     assert not result.found
     assert result.reads_used == 1
     assert "wrong-password-value" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("subject", "text"),
+    [
+        ("Reset your password", "Use this code to reset your password: 482913."),
+        ("New sign-in to your account", "Was this you? Your verification code is 482913."),
+        ("Login attempt", "Someone is trying to log in. Your security code is 482913."),
+    ],
+)
+async def test_account_reset_and_sign_in_alerts_never_supply_a_code(
+    gmail: FakeGmail, make_connector: ConnectorFactory, subject: str, text: str
+) -> None:
+    """An employer's form that asks for "the code we emailed you" must never get a code
+    that unlocks the member's account (B4, SEC1): such mails are skipped."""
+    gmail.deliver(
+        make_email(sender=GREENHOUSE, subject=subject, text=text),
+        received_at=NOW + timedelta(seconds=5),
+    )
+    result = await make_connector().fetch_otp(_request(max_reads=1))
+    assert not result.found
+    # The application's own verification mail is still found.
+    gmail.deliver(_otp_mail("246810"), received_at=NOW + timedelta(seconds=6))
+    again = await make_connector().fetch_otp(_request(form_id="other-form", max_reads=1))
+    assert again.found
+    assert again.code is not None
+    assert again.code.get_secret_value() == "246810"

@@ -12,6 +12,10 @@ truth (ADR-0001 design rule 1).
     submit for a re-check (BF2), reconcile a submit key a crashed run left behind (R1,
     H3), dry-check the submit against the policy layer (daily cap S1, autonomy H6)
     before any model token is spent.
+``posting_check``
+    BF1: one plain HTTP request to the posting page before any tailoring and before the
+    browser. A closed posting moves to ``screened_closed`` (no model token, no browser);
+    a bot wall or CAPTCHA parks the job (BF5); anything else goes on.
 ``load_inputs`` / ``jd_extract`` / ``ats_round_N`` / ``ats_render`` / ``mark_prepared``
     Only when the opportunity is not yet prepared: fact bank and profile, JD
     extraction, the ATS loop (C5-C7), provenance saved (C10), ``-> prepared``.
@@ -42,6 +46,7 @@ from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from snoozehire.browser.posting import PostingStatus
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.adapters import ApplyJob, ApplyOutcome, ApplyStatus
 from snoozehire.contracts.config import SnoozeHireConfig
@@ -205,6 +210,9 @@ class JobWorkflow:
                 return self._report(member_id, opportunity_id, plan.status, plan.detail)
             if plan.action is _Action.PARK and plan.park is not None:
                 return await self._park(runner, member_id, opportunity_id, plan.park)
+            stopped = await self._check_posting(runner, member_id, opportunity_id)
+            if stopped is not None:
+                return stopped
             config = plan.config or self._s.config.get(member_id)
             metered = self._metered(member_id, opportunity_id, config, plan.known_portal, run_id)
             provenance: Provenance | None = None
@@ -432,6 +440,47 @@ class JobWorkflow:
             action=_RECHECK_ACTION,
             step="apply",
         )
+
+    # ------------------------------------------------------------------ BF1
+
+    async def _check_posting(
+        self, runner: StepRunner, member_id: MemberId, opportunity_id: OpportunityId
+    ) -> JobRunReport | None:
+        """BF1 before tailoring and the browser: a closed posting ends the run as
+        ``closed``, a wall parks it (BF5); None means go on."""
+        if self._s.posting_check is None:
+            return None
+        data = await run_guarded(
+            runner, "posting_check", lambda: self._posting_step(member_id, opportunity_id)
+        )
+        status = PostingStatus(str(data.get("status", PostingStatus.UNKNOWN.value)))
+        detail = str(data.get("detail", ""))
+        if status is PostingStatus.CLOSED:
+            report = self._report(member_id, opportunity_id, JobRunStatus.CLOSED, detail)
+            return report.model_copy(update={"state": LifecycleState.SCREENED_CLOSED})
+        if status is PostingStatus.BLOCKED:
+            info = ParkInfo(
+                reason=ParkReason.BOT_WALL,
+                detail=f"the posting page is behind a wall (BF1, BF5): {detail}"[:2000],
+                action="open the posting yourself, then resume or apply by hand",
+                step="prepare",
+            )
+            return await self._park(runner, member_id, opportunity_id, info)
+        return None
+
+    async def _posting_step(self, member_id: MemberId, opportunity_id: OpportunityId) -> JsonDict:
+        checker = self._s.posting_check
+        if checker is None:
+            return {"status": PostingStatus.UNKNOWN.value, "detail": ""}
+        opp = await self._load(member_id, opportunity_id)
+        result = await checker.check(opp.posting)
+        detail = f"the posting is closed (BF1): {result.reason}"[:500]
+        if result.status is PostingStatus.CLOSED:
+            await self._ensure_state(
+                member_id, opportunity_id, LifecycleState.SCREENED_CLOSED, detail
+            )
+            return {"status": result.status.value, "detail": detail}
+        return {"status": result.status.value, "detail": result.reason[:500]}
 
     # ------------------------------------------------------------------ prepare
 
@@ -743,9 +792,13 @@ class JobWorkflow:
             )
         if status is ApplyStatus.READY:
             if plan.hold_for_approval:
+                # The held run filled the form as a dry run: nothing was sent (H4, H6).
                 info = ParkInfo(
                     reason=ParkReason.OTHER,
-                    detail="ready to submit; automatic submit is switched off (H6)",
+                    detail=(
+                        "ready to submit; automatic submit is switched off (H6)"
+                        + (f": {outcome.reason}" if outcome.reason else "")
+                    )[:2000],
                     action="review and approve the submit",
                     step="apply",
                 )

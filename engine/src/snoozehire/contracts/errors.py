@@ -74,6 +74,9 @@ class GateRefusalCode(StrEnum):
     idempotency key is never spent on a no-op click."""
     STUCK = "stuck"
     """The same action was repeated without any page change (BF6)."""
+    UNTRACED_ANSWER = "untraced_answer"
+    """A model run entered a value no saved answer or contact detail gives (QA1, BF11):
+    look it up with ``lookup_answer`` or park the job as ``needs_answer``."""
 
 
 class SnoozeHireError(Exception):

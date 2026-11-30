@@ -52,7 +52,13 @@ from snoozehire.contracts.tools import OtpKind, SendStatus
 from .authn import from_domain_authenticated
 from .gates import OtpReadGate
 from .imap import FetchedMessage, ImapSession, MailTransportError, any_of, imap_date, quote
-from .otp import DEFAULT_READ_SCHEDULE, OtpReadSchedule, extract_code, extract_link
+from .otp import (
+    DEFAULT_READ_SCHEDULE,
+    OtpReadSchedule,
+    extract_code,
+    extract_link,
+    looks_like_account_alert,
+)
 from .parse import address_domain, domain_matches, parse_raw
 from .sent_log import InMemorySentLog, SentLog, SentRecord, SentState
 from .settings import MailServerSettings
@@ -212,6 +218,10 @@ class ImapSmtpConnector:
                 # The From header is the sender's claim; without the server's DMARC or
                 # aligned-DKIM pass it may be spoofed, so it never supplies an OTP (B4).
                 logger.info("otp candidate skipped: the sender domain is not authenticated")
+                continue
+            if looks_like_account_alert(message):
+                # A reset or sign-in alert code unlocks the account, never an application.
+                logger.info("otp candidate skipped: an account reset or sign-in alert")
                 continue
             candidates.append((received, message))
         for _, message in sorted(candidates, key=lambda c: c[0], reverse=True):

@@ -27,7 +27,7 @@ from snoozehire.contracts.adapters import ApplySession
 from snoozehire.contracts.driver import StepSpec
 from snoozehire.contracts.tools import GetJobOutput, JobTokenClaims, ToolName
 
-from .runs import ActiveRun, ActiveRuns
+from .runs import ActiveRun, ActiveRuns, AnswerSink
 from .tokens import MAX_TOKEN_TTL, JobTokenService
 
 __all__ = ["EngineToolAccess", "StagedRun", "ToolAccess", "ToolGrant"]
@@ -65,6 +65,8 @@ class StagedRun:
     opportunity_id: OpportunityId | None
     job: GetJobOutput | None = None
     session: ApplySession | None = None
+    answers: AnswerSink | None = None
+    """Where ``lookup_answer`` answers go, so the session can trace typed values (QA1)."""
     runs: list[ActiveRun] = field(default_factory=list[ActiveRun])
     """Every run opened while staged, in order (normally one)."""
 
@@ -105,9 +107,10 @@ class EngineToolAccess:
         *,
         job: GetJobOutput | None = None,
         session: ApplySession | None = None,
+        answers: AnswerSink | None = None,
     ) -> Generator[StagedRun]:
-        """Attach ``job`` and ``session`` to runs started in this task (TM9)."""
-        staged = StagedRun(member_id, opportunity_id, job=job, session=session)
+        """Attach ``job``, ``session`` and ``answers`` to runs started in this task (TM9)."""
+        staged = StagedRun(member_id, opportunity_id, job=job, session=session, answers=answers)
         reset = _staged.set(staged)
         try:
             yield staged
@@ -130,6 +133,7 @@ class EngineToolAccess:
                 issued.claims,
                 job=staged.job if staged else None,
                 session=staged.session if staged else None,
+                answers=staged.answers if staged else None,
             )
         except Exception:
             self._tokens.revoke(issued.claims.token_id)

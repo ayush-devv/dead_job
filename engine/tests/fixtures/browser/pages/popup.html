@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Partner</title></head>
+<body>
+<h2>Step 1 of 2: Details</h2>
+<button type="button" id="partner"
+  onclick="window.open(location.href.replace('127.0.0.1', 'localhost').replace(/pages\/.*$/, 'pages/evil.html'))">Open our partner site</button>
+<button type="button" id="partner-noopener"
+  onclick="window.open(location.href.replace('127.0.0.1', 'localhost').replace(/pages\/.*$/, 'pages/evil.html?noopener'), '_blank', 'noopener')">Open it without an opener</button>
+</body>
+</html>
