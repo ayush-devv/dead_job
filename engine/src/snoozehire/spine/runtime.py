@@ -214,13 +214,22 @@ def report_summary(report: object, *, depth: int = 0) -> dict[str, JsonValue]:
     """The run-log summary of a module's report (H5): its counts, never its content."""
     if report is None:
         return {}
+    fields: dict[str, object]
     if isinstance(report, BaseModel):
-        fields: dict[str, object] = {
-            name: getattr(report, name) for name in type(report).model_fields
-        }
+        fields = {name: getattr(report, name) for name in type(report).model_fields}
+    elif isinstance(report, Mapping):
+        fields = {str(k): v for k, v in cast("Mapping[object, object]", report).items()}
     else:
-        names = getattr(type(report), "__slots__", None) or vars(report).keys()
-        fields = {str(n): getattr(report, str(n), None) for n in cast("Sequence[str]", list(names))}
+        slots: object = getattr(type(report), "__slots__", None)
+        names = (
+            [slots]
+            if isinstance(slots, str)
+            else list(cast("Sequence[str]", slots or getattr(report, "__dict__", {})))
+        )
+        fields = {str(n): getattr(report, str(n), None) for n in names}
+        if not fields:
+            single = _summary_value(report, depth)
+            return {"result": single} if single is not None else {}
     out: dict[str, JsonValue] = {}
     for name, value in fields.items():
         if name.startswith("_"):
@@ -314,7 +323,12 @@ class Ticker:
             # Only the error type: a message can carry page or mail text (SEC1).
             await self.log_close(member_id, run_id, "failed", {"error": type(exc).__name__})
             raise
-        await self.log_close(member_id, run_id, "finished", report_summary(result))
+        try:
+            summary = report_summary(result)
+        except Exception as exc:  # a report shape the summary does not know
+            _log.warning("could not summarise the %s report (%s)", module.value, type(exc).__name__)
+            summary = {}
+        await self.log_close(member_id, run_id, "finished", summary)
         return ModuleTickReport(member_id=member_id, module=module, status="ran")
 
     async def _apply_tick(

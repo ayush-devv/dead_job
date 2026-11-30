@@ -262,3 +262,25 @@ def test_report_summary_keeps_counts_only() -> None:
         "notes": 0,
     }
     assert report_summary(None) == {}
+
+
+def test_report_summary_takes_any_report_shape() -> None:
+    assert report_summary({"sent": 2, "skipped": ["a"]}) == {"sent": 2, "skipped": 1}
+    assert report_summary(3) == {"result": 3}
+    assert report_summary(["x", "y"]) == {"result": 2}
+
+
+async def test_recent_runs_keep_the_apply_run_visible_among_frequent_mail_checks(
+    db: Database,
+) -> None:
+    log = SqlRunLog(db)
+    repo = RunLogRepository(db, "asha")
+    await repo.open("asha:apply:20261129T230000", "apply", jobs=0)
+    await repo.open("asha:apply:20261130T230000", "apply", jobs=0)
+    for minute in range(12):
+        run_id = f"asha:mail_monitor:20261201T{minute:02d}0000"
+        await repo.open(run_id, "mail_monitor")
+        await repo.close(run_id, status="finished", summary={"replies": 0})
+    runs = await log.recent_runs("asha", limit=3)
+    assert [r["module"] for r in runs] == ["mail_monitor", "apply", "apply"]
+    assert runs[1]["summary"]["run_id"] == "asha:apply:20261130T230000"

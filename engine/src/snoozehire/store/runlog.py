@@ -19,6 +19,9 @@ from .repositories import RunLogRepository
 
 __all__ = ["SqlRunLog", "describe_run"]
 
+_SCAN = 200
+"""How many recent rows :meth:`SqlRunLog.recent_runs` picks from."""
+
 
 class SqlRunLog:
     """Run reports in the ``run_logs`` table, scoped per member (TM2)."""
@@ -53,10 +56,24 @@ class SqlRunLog:
         await self._repo(member_id).add_job(run_id, opportunity_id, entry, usage)
 
     async def recent_runs(self, member_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
-        """The member's newest runs, each with a one-line ``text`` (see
-        :func:`describe_run`)."""
-        runs = await self._repo(member_id).recent(limit=limit)
-        return [{**run, "text": describe_run(run)} for run in runs]
+        """The member's recent runs, newest first, each with a one-line ``text`` (see
+        :func:`describe_run`): the newest run of every module, then older apply runs,
+        up to ``limit``. A mail check every 45 minutes so never hides what the
+        overnight apply run did."""
+        runs = await self._repo(member_id).recent(limit=_SCAN)
+        chosen: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for run in runs:
+            if run["module"] not in seen:
+                seen.add(run["module"])
+                chosen.append(run)
+        for run in runs:
+            if len(chosen) >= limit:
+                break
+            if run["module"] == "apply" and run not in chosen:
+                chosen.append(run)
+        chosen.sort(key=lambda run: run["started_at"], reverse=True)
+        return [{**run, "text": describe_run(run)} for run in chosen[:limit]]
 
 
 def _tokens(value: object) -> str:
