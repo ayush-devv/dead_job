@@ -1,0 +1,321 @@
+"""Tier-1 adapter base without a browser: the MultiStepAdapter park branches and the X6
+scripted adapter a proposal renders (X2, X6, BF6, BF7, BF11, S4, H4).
+
+The scripted adapter is built the way a reviewer would get it: from the source
+:func:`~snoozehire.browser.learning.render_adapter_module` writes for a proposal.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+
+from snoozehire.adapters.base import MultiStepAdapter, ScriptedAdapter
+from snoozehire.browser.learning import render_adapter_module
+from snoozehire.contracts.adapters import ApplyContext, ApplyJob, ApplyStatus
+from snoozehire.contracts.errors import GateRefusalCode
+from snoozehire.contracts.jobs import ParkReason, PortalKind
+from snoozehire.contracts.resume import Answer, AnswerSource, ScreeningQuestion
+from snoozehire.contracts.tools import ActInput, ActOutput
+from tests.browser.helpers import make_job
+from tests.contracts.fakes import InMemoryPolicy, StaticAnswerProvider
+from tests.spine.browser_fakes import FakeSession
+
+HOST = "careers.acme-testbed.example"
+URL = f"https://{HOST}/apply"
+
+
+# --------------------------------------------------------------------------- fakes
+
+
+class PageFlow(FakeSession):
+    """A fake session that shows ``pages`` in turn: a click on a Next control moves to
+    the next page; scripted ``act`` answers override the default ``ok``."""
+
+    def __init__(self, pages: Iterable[str], *, acts: Iterable[ActOutput] = ()) -> None:
+        super().__init__("asha", "opp-1", acts=acts)
+        self._pages = list(pages)
+        self._at = 0
+
+    async def html(self) -> str:
+        return self._pages[min(self._at, len(self._pages) - 1)]
+
+    async def act(self, request: ActInput) -> ActOutput:
+        output = await super().act(request)
+        if request.action.value == "click" and output.ok and output.page_changed:
+            self._at += 1
+        return output
+
+
+class ConfidenceAnswers:
+    """Answers every question by key with a fixed confidence (BF11)."""
+
+    def __init__(self, answers: Mapping[str, str], confidence: float) -> None:
+        self._answers = dict(answers)
+        self._confidence = confidence
+
+    async def answer(
+        self, question: ScreeningQuestion, *, country: str | None = None
+    ) -> Answer | None:
+        del country
+        value = self._answers.get(question.key or question.text.strip().lower())
+        if value is None:
+            return None
+        return Answer(
+            value=value,
+            source=AnswerSource.STANDING_ANSWER,
+            confidence=self._confidence,
+            question_key=question.key,
+        )
+
+
+@pytest.fixture
+def job(tmp_path: Path) -> ApplyJob:
+    return make_job(URL, tmp_path, allowed_hosts=[HOST], portal=PortalKind.UNKNOWN)
+
+
+def _ctx(job: ApplyJob, session: FakeSession, answers: object | None = None) -> ApplyContext:
+    provider = answers if answers is not None else StaticAnswerProvider({"first_name": "Asha"})
+    return ApplyContext(
+        job=job,
+        session=session,
+        answers=provider,  # type: ignore[arg-type]
+        policy=InMemoryPolicy(),
+    )
+
+
+# --------------------------------------------------------------------------- multi-step
+
+
+class TwoStepAdapter(MultiStepAdapter):
+    adapter_name: ClassVar[str] = "two-step"
+    form_scope: ClassVar[str | None] = "#apply"
+    max_steps: ClassVar[int] = 2
+
+
+STEP_WITH_NEXT = """<form id="apply">
+<label for="fn">First name</label><input id="fn" name="first_name" required>
+<button type="button" id="next">Next</button></form>"""
+STEP_WITH_SUBMIT = """<form id="apply">
+<label for="fn2">First name</label><input id="fn2" name="first_name">
+<button type="submit" id="go">Submit application</button></form>"""
+STEP_WITHOUT_CONTROLS = """<form id="apply">
+<label for="fn">First name</label><input id="fn" name="first_name"></form>"""
+
+
+async def test_multistep_reaches_the_submit_step(job: ApplyJob) -> None:
+    session = PageFlow([STEP_WITH_NEXT, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session))
+    assert report.ready_to_submit, report
+    assert "act:click:css=#next" in session.actions
+
+
+async def test_multistep_parks_without_a_next_or_submit_control(job: ApplyJob) -> None:
+    report = await TwoStepAdapter().fill(_ctx(job, PageFlow([STEP_WITHOUT_CONTROLS])))
+    assert not report.ready_to_submit
+    assert report.park is not None
+    assert report.park.reason is ParkReason.SELECTOR_BROKEN
+    assert report.park.detail == "no Next or Submit control"
+
+
+async def test_multistep_parks_when_the_step_does_not_advance(job: ApplyJob) -> None:
+    stuck = ActOutput(ok=True, page_changed=False, detail="validation error shown")
+    session = PageFlow([STEP_WITH_NEXT], acts=[ActOutput(ok=True), stuck])
+    report = await TwoStepAdapter().fill(_ctx(job, session))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.STUCK
+    assert "did not advance" in report.park.detail
+    assert "validation error shown" in report.park.detail
+
+
+async def test_multistep_parks_after_too_many_steps(job: ApplyJob) -> None:
+    session = PageFlow([STEP_WITH_NEXT, STEP_WITH_NEXT, STEP_WITH_NEXT, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.STUCK
+    assert report.park.detail == "too many steps"
+    assert session.actions.count("act:click:css=#next") == 2
+
+
+async def test_multistep_a_next_refused_as_submit_like_is_the_submit_step(job: ApplyJob) -> None:
+    """A "Next" the gate refuses as submit-like is the real Submit: ready, and the
+    adapter's submit goes through ``submit_application`` (ADR-0005)."""
+    refused = ActOutput(ok=False, refused=GateRefusalCode.SUBMIT_LIKE_CONTROL)
+    session = PageFlow([STEP_WITH_NEXT], acts=[ActOutput(ok=True), refused])
+    report = await TwoStepAdapter().fill(_ctx(job, session))
+    assert report.ready_to_submit, report
+
+
+async def test_multistep_dry_run_stops_at_a_closed_gate(job: ApplyJob) -> None:
+    closed = ActOutput(ok=False, refused=GateRefusalCode.GATE_CLOSED)
+    session = PageFlow([STEP_WITH_NEXT], acts=[ActOutput(ok=True), closed])
+    dry = job.model_copy(update={"dry_run": True})
+    report = await TwoStepAdapter().fill(_ctx(dry, session))
+    assert report.ready_to_submit, report
+    assert report.evidence
+
+
+async def test_multistep_unanswered_required_field_stops(job: ApplyJob) -> None:
+    session = PageFlow([STEP_WITH_NEXT, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({})))
+    assert not report.ready_to_submit
+    assert report.park is not None
+    assert report.park.reason is ParkReason.NEEDS_ANSWER
+    assert not any(a.startswith("act:click") for a in session.actions)
+
+
+# --------------------------------------------------------------------------- X6 scripted
+
+
+def _proposal(steps: list[dict[str, str]]) -> type[ScriptedAdapter]:
+    """The adapter class a proposal module defines (as a reviewer would load it)."""
+    source = render_adapter_module("acme-testbed", HOST, steps)
+    namespace: dict[str, object] = {}
+    exec(compile(source, "<proposal>", "exec"), namespace)  # noqa: S102 - our own render
+    adapter = namespace["AcmeTestbedAdapter"]
+    assert isinstance(adapter, type)
+    assert issubclass(adapter, ScriptedAdapter)
+    return adapter
+
+
+BASE_STEPS = [
+    {"kind": "goto", "url": URL},
+    {"kind": "fill", "selector": "css=#first", "label": "First name"},
+]
+SUBMIT = {"kind": "submit", "selector": "css=#send", "label": "Submit application"}
+
+
+async def test_scripted_proposal_replays_up_to_submit(job: ApplyJob) -> None:
+    steps = [
+        *BASE_STEPS,
+        {"kind": "select", "selector": "css=#sponsor", "label": "Do you need visa sponsorship?"},
+        {"kind": "upload", "selector": "css=#cv", "label": "Resume", "artifact": "resume"},
+        {"kind": "check", "selector": "css=#consent", "label": "I agree to be contacted"},
+        SUBMIT,
+    ]
+    adapter = _proposal(steps)()
+    session = PageFlow(["<form></form>"])
+    answers = StaticAnswerProvider({"first_name": "Asha", "sponsorship": "No"})
+    report = await adapter.fill(_ctx(job, session, answers))
+    assert report.ready_to_submit, report
+    assert report.fields_filled == 4
+    assert session.actions == [
+        f"goto:{URL}",
+        "act:type:css=#first",
+        "act:select:css=#sponsor",
+        "act:upload:css=#cv",
+        "act:check:css=#consent",
+    ]
+    assert await adapter.submit_target(_ctx(job, session)) == "css=#send"
+    assert adapter.detect(URL) == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize(
+    ("step", "reason"),
+    [
+        (
+            {"kind": "fill", "selector": "css=#ssn", "label": "Social Security Number"},
+            ParkReason.SENSITIVE_FIELD,
+        ),
+        (
+            {"kind": "fill", "selector": "css=#card", "label": "Credit card number"},
+            ParkReason.SCAM_SUSPECTED,
+        ),
+        (
+            {
+                "kind": "upload",
+                "selector": "css=#id",
+                "label": "Passport copy",
+                "artifact": "resume",
+            },
+            ParkReason.ID_UPLOAD_APPROVAL,
+        ),
+        (
+            {"kind": "click", "selector": "css=#pay", "label": "Pay the application fee"},
+            ParkReason.SCAM_SUSPECTED,
+        ),
+    ],
+)
+async def test_scripted_proposal_hard_stops_like_a_parsed_form(
+    job: ApplyJob, step: dict[str, str], reason: ParkReason
+) -> None:
+    """BF7/S4: a recorded step on a sensitive, payment or ID-upload field parks before
+    anything is typed, uploaded or clicked there."""
+    adapter = _proposal([*BASE_STEPS, step, SUBMIT])()
+    session = PageFlow(["<form></form>"])
+    answers = StaticAnswerProvider({"first_name": "Asha", "ssn": "000-00-0000"})
+    report = await adapter.fill(_ctx(job, session, answers))
+    assert not report.ready_to_submit
+    assert report.park is not None
+    assert report.park.reason is reason
+    assert not any(a.endswith(step["selector"]) for a in session.actions)
+    assert "act:type:css=#first" in session.actions
+
+
+async def test_scripted_proposal_parks_a_low_confidence_answer(job: ApplyJob) -> None:
+    adapter = _proposal([*BASE_STEPS, SUBMIT])()
+    session = PageFlow(["<form></form>"])
+    answers = ConfidenceAnswers({"first_name": "Asha"}, confidence=0.4)
+    report = await adapter.fill(_ctx(job, session, answers))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.LOW_CONFIDENCE
+    assert "First name" in report.park.detail
+    assert not any(a.startswith("act:type") for a in session.actions)
+    # At the threshold the answer is used.
+    sure = ConfidenceAnswers({"first_name": "Asha"}, confidence=adapter.min_confidence)
+    report = await adapter.fill(_ctx(job, PageFlow(["<form></form>"]), sure))
+    assert report.ready_to_submit
+
+
+async def test_scripted_proposal_parks_an_unknown_answer_as_needs_answer(job: ApplyJob) -> None:
+    adapter = _proposal([*BASE_STEPS, SUBMIT])()
+    report = await adapter.fill(_ctx(job, PageFlow(["<form></form>"]), StaticAnswerProvider({})))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.NEEDS_ANSWER
+    assert [q.key for q in report.unanswered] == ["first_name"]
+
+
+async def test_scripted_proposal_without_a_cover_letter_asks_for_one(job: ApplyJob) -> None:
+    """A recorded cover-letter upload on a job with no cover letter is a question for
+    the member, not a broken selector (and nothing is uploaded)."""
+    upload = {
+        "kind": "upload",
+        "selector": "css=#cl",
+        "label": "Cover letter",
+        "artifact": "cover_letter",
+    }
+    adapter = _proposal([*BASE_STEPS, upload, SUBMIT])()
+    session = PageFlow(["<form></form>"])
+    assert job.cover_letter is None
+    report = await adapter.fill(_ctx(job, session))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.NEEDS_ANSWER
+    assert report.park.reason is not ParkReason.SELECTOR_BROKEN
+    assert "act:upload:css=#cl" not in session.actions
+    # With a cover letter for the job, the recorded upload runs.
+    with_letter = job.model_copy(update={"cover_letter": job.resume})
+    session = PageFlow(["<form></form>"])
+    report = await adapter.fill(_ctx(with_letter, session))
+    assert report.ready_to_submit, report
+    assert "act:upload:css=#cl" in session.actions
+
+
+async def test_scripted_proposal_parks_a_refused_step_as_selector_broken(job: ApplyJob) -> None:
+    adapter = _proposal([*BASE_STEPS, SUBMIT])()
+    refused = ActOutput(ok=False, detail="no such element")
+    report = await adapter.fill(_ctx(job, PageFlow(["<form></form>"], acts=[refused])))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.SELECTOR_BROKEN
+    assert report.park.detail == "no such element"
+
+
+async def test_scripted_adapter_verify_needs_the_gate(job: ApplyJob) -> None:
+    """The scripted adapter inherits the BF2-safe verify: a plain session that does not
+    observe the gate never makes a thanks page count while a Submit is shown."""
+    adapter = _proposal([*BASE_STEPS, SUBMIT])()
+    page = "<form><button>Submit application</button></form><p>Thanks for applying!</p>"
+    verified = await adapter.verify(_ctx(job, PageFlow([page])))
+    assert verified.status is ApplyStatus.UNKNOWN

@@ -624,6 +624,15 @@ class ScriptStep:
     artifact: str = "resume"
 
 
+_STEP_FIELD_KINDS: dict[str, FieldKind] = {
+    "upload": FieldKind.FILE,
+    "select": FieldKind.SELECT,
+    "check": FieldKind.CHECKBOX,
+    "uncheck": FieldKind.CHECKBOX,
+}
+"""The form-field kind of a recorded step (anything else is typed text)."""
+
+
 class ScriptedAdapter(BaseFormAdapter):
     """Replays recorded steps; answers are looked up again by label (X6)."""
 
@@ -635,8 +644,24 @@ class ScriptedAdapter(BaseFormAdapter):
         del html
         return 0.9 if any(host_matches(host_of(url), h) for h in self.hosts) else 0.0
 
+    @staticmethod
+    def step_field(step: ScriptStep) -> FormField:
+        """``step`` as a required form field, so a recorded step gets the same checks
+        as a parsed one in :func:`fill_fields` (BF7, S4, BF11)."""
+        return FormField(
+            kind=_STEP_FIELD_KINDS.get(step.kind, FieldKind.TEXT),
+            label=step.label or step.selector,
+            selector=step.selector,
+            required=True,
+        )
+
     async def fill(self, ctx: ApplyContext) -> FillReport:
-        """Run the recorded steps up to the Submit step."""
+        """Run the recorded steps up to the Submit step, with the checks of
+        :func:`fill_fields`: a sensitive field, a payment field or an identity-document
+        upload is a hard stop (BF7, S4); an unknown answer parks as ``needs_answer`` and
+        one below ``min_confidence`` as ``low_confidence`` (BF11); a recorded cover-letter
+        upload with no cover letter for this job asks for one instead of looking like a
+        broken selector. A step the page refuses parks as ``selector_broken``."""
         progress = FillProgress()
         for step in self.steps:
             if step.kind == "submit":
@@ -644,28 +669,10 @@ class ScriptedAdapter(BaseFormAdapter):
             if step.kind == "goto":
                 await ctx.session.goto(step.url)
                 continue
-            if step.kind == "upload":
-                artifact = (
-                    UploadArtifact(step.artifact)
-                    if step.artifact in {"resume", "cover_letter"}
-                    else UploadArtifact.RESUME
-                )
-                output = await act(
-                    ctx, ActInput(target=step.selector, action=ActAction.UPLOAD, artifact=artifact)
-                )
-            elif step.kind in {"click", "check", "uncheck"}:
-                output = await act(ctx, ActInput(target=step.selector, action=ActAction(step.kind)))
-            else:
-                question = ScreeningQuestion(text=step.label or step.selector, target=step.selector)
-                answer = await ctx.answers.answer(question, country=ctx.job.country)
-                if answer is None:
-                    progress.unanswered.append(question)
-                    return report_from(progress, ready=False)
-                action = ActAction.SELECT if step.kind == "select" else ActAction.TYPE
-                output = await act(
-                    ctx,
-                    ActInput(target=step.selector, action=action, value=answer_text(answer.value)),
-                )
+            request = await self._step_request(ctx, step, progress)
+            if request is None:
+                return report_from(progress, ready=False)
+            output = await act(ctx, request)
             if not output.ok:
                 progress.park = ParkInfo(
                     reason=ParkReason.SELECTOR_BROKEN, detail=output.detail[:300], step="fill"
@@ -673,6 +680,47 @@ class ScriptedAdapter(BaseFormAdapter):
                 return report_from(progress, ready=False)
             progress.filled += 1
         return report_from(progress, ready=False)
+
+    async def _step_request(
+        self, ctx: ApplyContext, step: ScriptStep, progress: FillProgress
+    ) -> ActInput | None:
+        """The gated action for ``step``; None once ``progress`` says why it stops."""
+        form_field = self.step_field(step)
+        stop = _hard_stop(form_field)
+        if stop is not None:
+            progress.park = ParkInfo(
+                reason=stop,
+                detail=f"sensitive field: {form_field.label[:200]}",
+                action="fill this field yourself or approve it",
+                step="fill",
+            )
+            return None
+        if step.kind == "upload":
+            if step.artifact == UploadArtifact.COVER_LETTER.value:
+                if ctx.job.cover_letter is None:
+                    progress.unanswered.append(form_field.question())
+                    return None
+                artifact = UploadArtifact.COVER_LETTER
+            else:
+                artifact = UploadArtifact.RESUME
+            return ActInput(target=step.selector, action=ActAction.UPLOAD, artifact=artifact)
+        if step.kind in {"click", "check", "uncheck"}:
+            return ActInput(target=step.selector, action=ActAction(step.kind))
+        question = form_field.question()
+        answer = await ctx.answers.answer(question, country=ctx.job.country)
+        if answer is None:
+            progress.unanswered.append(question)
+            return None
+        if answer.confidence < self.min_confidence:
+            progress.park = ParkInfo(
+                reason=ParkReason.LOW_CONFIDENCE,
+                detail=f"not sure how to answer: {form_field.label[:200]}",
+                action="answer the question",
+                step="fill",
+            )
+            return None
+        action = ActAction.SELECT if step.kind == "select" else ActAction.TYPE
+        return ActInput(target=step.selector, action=action, value=answer_text(answer.value))
 
     async def submit_target(self, ctx: ApplyContext) -> str | None:
         """The recorded Submit selector."""
