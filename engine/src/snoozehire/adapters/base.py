@@ -22,6 +22,7 @@ from typing import ClassVar
 
 from snoozehire.browser.confirm import detect_confirmation
 from snoozehire.browser.hosts import host_matches, host_of
+from snoozehire.browser.services import ObservedSession
 from snoozehire.contracts.adapters import (
     CONTRACT_VERSION,
     ApplyContext,
@@ -335,6 +336,7 @@ _POLICY_RETRY = {
     PolicyRefusal.OUTSIDE_RUN_WINDOW.value,
 }
 _DUPLICATE = {PolicyRefusal.DUPLICATE.value, GateRefusalCode.ALREADY_SUBMITTED.value}
+_CONFIRMED = frozenset({ApplyStatus.SUBMITTED, ApplyStatus.SUBMITTED_UNPLANNED})
 
 
 def outcome_from_submit(out: SubmitApplicationOutput) -> ApplyOutcome:
@@ -491,15 +493,41 @@ class BaseFormAdapter:
         )
 
     async def verify(self, ctx: ApplyContext) -> ApplyOutcome:
-        """Confirm the submitted state from the page (A6, BF2); never resubmits."""
-        url = await ctx.session.current_url()
-        text = text_of(soup_of(await ctx.session.html()).body)
-        conf = detect_confirmation(url, text, portal=self.portal)
+        """Confirm the submitted state from the page (A6, BF2); never resubmits.
+
+        Confirmation text alone proves nothing: a "Thanks for applying!" footer can sit
+        on the form page itself. So this reports ``submitted`` only when the gated
+        session saw a *new* confirmation after its own press (``submit_status``, when
+        the session observes it) and the page no longer shows a Submit control; anything
+        else is ``unknown`` and goes to a re-check, never counted as sent (BF2, R1)."""
+        session = ctx.session
+        if isinstance(session, ObservedSession) and session.submit_status not in _CONFIRMED:
+            return ApplyOutcome(
+                status=ApplyStatus.UNKNOWN,
+                reason="the gate saw no new confirmation after Submit",
+            )
+        url = await session.current_url()
+        html = await session.html()
+        conf = detect_confirmation(url, text_of(soup_of(html).body), portal=self.portal)
         if conf is None:
             return ApplyOutcome(status=ApplyStatus.UNKNOWN, reason="no confirmation on the page")
+        if self.submit_on_screen(html):
+            return ApplyOutcome(
+                status=ApplyStatus.UNKNOWN,
+                reason="the form's Submit control is still on the page",
+            )
         return ApplyOutcome(
             status=ApplyStatus.SUBMITTED, confirmation_url=conf.url, confirmation_text=conf.text
         )
+
+    def submit_on_screen(self, html: str) -> bool:
+        """True when ``html`` still shows a visible Submit control of this portal's form
+        (read from the page, whatever :meth:`submit_target` is overridden to do)."""
+        soup = soup_of(html)
+        for selector in self.submit_selectors:
+            if any(not is_hidden(t) for t in soup.select(selector.removeprefix("css="))):
+                return True
+        return find_button(html, _SUBMIT_TEXT, scope=self.form_scope) is not None
 
 
 class MultiStepAdapter(BaseFormAdapter):

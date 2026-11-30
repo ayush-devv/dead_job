@@ -573,15 +573,17 @@ async def test_tier1_session_gets_the_claiming_adapters_portal(
     assert [j.portal for j in opened] == [session_portal]
 
 
-async def test_tier1_unconfirmed_submit_is_verified(job: ApplyJob) -> None:
+async def test_tier1_unconfirmed_submit_stays_unknown(job: ApplyJob) -> None:
+    """BF2, R1: the adapter's page check never upgrades an unconfirmed submit; the
+    job goes to a re-check instead of being counted as sent."""
     adapter = FakeAdapter(
         submit=ApplyOutcome(status=ApplyStatus.UNKNOWN),
         verify=ApplyOutcome(status=ApplyStatus.SUBMITTED, confirmation_text="Thanks for applying"),
     )
     executor, _, _ = _tier1(adapter)
     outcome = await executor.apply(job, driver=NO_DRIVER)
-    assert outcome.status is ApplyStatus.SUBMITTED
-    assert adapter.calls == ["fill", "submit", "verify"]
+    assert outcome.status is ApplyStatus.UNKNOWN
+    assert adapter.calls == ["fill", "submit"]
 
 
 async def test_tier1_dry_run_never_submits(job: ApplyJob) -> None:

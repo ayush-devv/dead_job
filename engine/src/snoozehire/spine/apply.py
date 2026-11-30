@@ -645,7 +645,9 @@ class AgentApplyExecutor:
 
 
 class AdapterApplyExecutor:
-    """Tier 1: detect -> fill -> submit -> verify with a deterministic adapter (X2).
+    """Tier 1: detect -> fill -> submit with a deterministic adapter (X2). The submit's
+    outcome is the gate's engine-observed one: an adapter's ``verify`` never turns an
+    ``unknown`` into ``submitted`` (BF2, R1).
 
     Falls back to ``fallback`` (normally :class:`AgentApplyExecutor`) when no adapter
     claims the URL, and parks as ``unknown_portal`` without one (B2).
@@ -787,9 +789,9 @@ class AdapterApplyExecutor:
             return ApplyOutcome(
                 status=ApplyStatus.READY, reason="dry run (H4)", evidence=report.evidence
             )
-        outcome = await adapter.submit(ctx)
-        if outcome.status is ApplyStatus.UNKNOWN:
-            verified = await adapter.verify(ctx)
-            if verified.status in {ApplyStatus.SUBMITTED, ApplyStatus.SUBMITTED_UNPLANNED}:
-                return verified
-        return outcome
+        # BF2, R1: an ``unknown`` submit stays unknown. The gate already waited for a
+        # confirmation that was not on screen before its press; an adapter's own page
+        # check (``verify``) cannot tell a "Thanks for applying!" footer on the form from
+        # a real confirmation, so it never upgrades the outcome. The job is parked for
+        # a re-check and the member confirms it.
+        return await adapter.submit(ctx)
