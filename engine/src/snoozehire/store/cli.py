@@ -30,11 +30,12 @@ from snoozehire.contracts.config import RunMode, SnoozeHireConfig
 from snoozehire.contracts.connectors import SERVER_SECRETS_OWNER
 from snoozehire.contracts.errors import ConfigError, SecretUnavailable
 from snoozehire.mail.sent_log import JsonlSentLog
+from snoozehire.spine.history import purge_member_workflows
 from snoozehire.vault.erase import delete_member_secrets, member_secret_refs
 from snoozehire.vault.keyring_store import KeyringSecretStore, keyring_available
 
 from .audit import SqlAuditSink
-from .db import Database
+from .db import Database, sync_url
 from .export import delete_member_data, export_member_data, member_tables
 from .member_files import (
     MemberFiles,
@@ -233,11 +234,13 @@ def delete(
     yes: Annotated[bool, typer.Option("--yes", help="Confirm the permanent deletion.")] = False,
     keyring_flag: UseKeyring = None,
 ) -> None:
-    """Permanently delete all of one member's data (PV4): every database row, every
-    secret (the encrypted vault rows, or the OS keychain items on a laptop), the
-    member's files and evidence, the browser profile (sign-ins) and run directories,
-    and on a laptop the settings file (``config.yaml``; setup starts fresh). On the team
-    server the member's ``config.yaml`` is kept for the admin's ``server member remove``."""
+    """Permanently delete all of one member's data (PV4): every database row, the
+    durable workflow history (inputs and step outputs of their runs), every secret (the
+    encrypted vault rows, or the OS keychain items on a laptop), the member's files and
+    evidence, the browser profile (sign-ins) and run directories, and on a laptop the
+    settings file (``config.yaml``; setup starts fresh). On the team server the
+    member's ``config.yaml`` is kept for the admin's ``server member remove``. Stop the
+    member's runs first (``policy kill``)."""
     _refuse_server_owner(member)
     if not yes:
         typer.echo("error: this permanently deletes the member's data; pass --yes", err=True)
@@ -249,11 +252,18 @@ def delete(
     except SecretUnavailable as exc:
         typer.echo(f"error: {exc.message}; nothing was deleted, try again", err=True)
         raise typer.Exit(code=1) from exc
+    failed = False
+    try:
+        workflows = purge_member_workflows(sync_url(runtime.database_url()), member)
+    except Exception as exc:  # the rest is still deleted; the user retries this part
+        typer.echo(f"error: could not delete the workflow history ({type(exc).__name__})", err=True)
+        workflows, failed = 0, True
     files = _member_files(runtime, member, result.others, config)
     removed = delete_member_files(files)
     typer.echo(
-        f"deleted {sum(result.rows.values())} rows, {len(result.secrets)} keychain "
-        f"secret(s) and {len(removed)} file location(s) of member {member!r}"
+        f"deleted {sum(result.rows.values())} rows, {workflows} workflow run(s), "
+        f"{len(result.secrets)} keychain secret(s) and {len(removed)} file location(s) "
+        f"of member {member!r}"
     )
     for path in files.kept:
         if not path.exists():
@@ -265,6 +275,8 @@ def delete(
     for path in files.shared:
         if path.exists():
             typer.echo(f"skipped {path}: another member's ID maps to it too")
+    if failed:
+        raise typer.Exit(code=1)
 
 
 async def _prune(url: str, member: str, days: int, now: datetime) -> PruneReport:

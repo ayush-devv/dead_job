@@ -5,16 +5,20 @@ member, a server-wide limit, schedules per member, kill switch, crash recovery
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from dbos import DBOS
+from dbos import DBOS, SetWorkflowID
+from typer.testing import CliRunner
 
 from snoozehire.contracts.config import ScheduleConfig, SnoozeHireConfig
 from snoozehire.contracts.jobs import (
@@ -51,9 +55,13 @@ from snoozehire.spine.dbos_runtime import (
     module_tick_workflow,
     schedule_name,
 )
+from snoozehire.spine.history import purge_member_workflows
 from snoozehire.spine.lanes import Lane, QueueLimits
-from snoozehire.spine.runtime import ScheduledModule, SpineRuntime
+from snoozehire.spine.runtime import ScheduledModule, SpineRuntime, run_id_for
 from snoozehire.spine.workflow import JobRunStatus
+from snoozehire.store.cli import app as store_app
+from snoozehire.store.db import Database
+from snoozehire.store.runlog import SqlRunLog
 from tests.spine.harness import Harness, ScriptedExecutor
 
 ENGINE_DIR = Path(__file__).parents[2]
@@ -400,3 +408,120 @@ def test_kill_9_mid_workflow_resumes_without_redoing_finished_steps(tmp_path: Pa
     assert json.loads(second.stdout.strip().splitlines()[-1]) == {"one": 1, "two": 2}
     # Step one ran exactly once; the recovered run replayed its checkpoint (H3).
     assert (tmp_path / "steps.log").read_text(encoding="utf-8").split() == ["one", "two"]
+
+
+# --------------------------------------------------------------------------- run reports (H5)
+
+
+async def test_overnight_apply_tick_writes_one_finished_run_report(
+    h: Harness, tmp_path: Path, sample_posting: JobPosting
+) -> None:
+    """H5/T4 on the durable path: the scheduled apply tick (a DBOS workflow) opens one
+    report row and each queued job adds its outcome in its last step; the row finishes
+    when every job reported."""
+    db = Database.for_sqlite_file(tmp_path / "app.db")
+    await db.create_all()
+    log = SqlRunLog(db)
+    runtime = DbosSpine(
+        dataclasses.replace(h.services(), run_log=log),
+        database_url=f"sqlite:///{(tmp_path / 'dbos.sqlite').as_posix()}",
+        limits=QueueLimits(server_concurrency=3, per_member_linkedin=1),
+        tokens=JobTokenService(),
+        polling_interval_s=0.05,
+    )
+    await runtime.start()
+    try:
+        for n in range(2):
+            await _prepared(h, sample_posting, "asha", Lane.PORTAL, n)
+        at = datetime(2026, 11, 30, 23, 0, tzinfo=UTC)
+        handle = await DBOS.start_workflow_async(
+            module_tick_workflow, at, {"member_id": "asha", "module": "apply"}
+        )
+        await handle.get_result()
+
+        async def finished() -> bool:
+            runs = await log.recent_runs("asha")
+            return bool(runs) and runs[0]["status"] == "finished"
+
+        await _wait_until(finished)
+        [run] = await log.recent_runs("asha")
+        assert run["id"] == run_id_for("asha", ScheduledModule.APPLY, at)
+        assert run["summary"]["jobs_expected"] == 2
+        assert run["summary"]["jobs_done"] == 2
+        assert run["summary"]["applied"] == 2
+        for row in await DBOS.list_workflows_async(workflow_id_prefix="job:asha:"):
+            steps = await DBOS.list_workflow_steps_async(row.workflow_id)
+            assert steps[-1]["function_name"] == "run_log"  # replay-safe: a recorded step
+    finally:
+        await runtime.stop()
+        await db.dispose()
+
+
+# --------------------------------------------------------------------------- erasure (PV4)
+
+
+def _member_history(path: Path, member: str) -> list[str]:
+    """Every value in the DBOS tables that is one of ``member``'s workflow IDs or
+    schedule names (read straight from SQLite, whatever the schema)."""
+    names = {schedule_name(member, module) for module in ScheduledModule}
+    found: list[str] = []
+    with sqlite3.connect(path) as conn:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        for table in tables:
+            for row in conn.execute(f'SELECT * FROM "{table}"'):  # noqa: S608 - our own tables
+                for value in row:
+                    if isinstance(value, str) and (
+                        value.startswith((f"job:{member}:", f"sched-{member}:")) or value in names
+                    ):
+                        found.append(f"{table}:{value}")
+    return found
+
+
+async def test_store_delete_erases_the_members_workflow_history(
+    h: Harness, tmp_path: Path, sample_posting: JobPosting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DBOS keeps each step's output (config, fact bank, tailored text) so a run can
+    resume; ``store delete`` removes the member's workflows and schedules from it and
+    leaves another member's history alone."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    database = data_dir / "snoozehire.db"  # the engine's default: DBOS in the same file
+    _add_member(h, "ravi")
+    runtime = DbosSpine(
+        h.services(),
+        database_url=f"sqlite:///{database.as_posix()}",
+        limits=QueueLimits(server_concurrency=3, per_member_linkedin=1),
+        tokens=JobTokenService(),
+        polling_interval_s=0.05,
+    )
+    await runtime.start()
+    try:
+        await runtime.apply_schedules([h.configs["asha"], h.configs["ravi"]])
+        for n, member in enumerate(("asha", "ravi")):
+            opp = await _prepared(h, sample_posting, member, Lane.PORTAL, n)
+            await runtime.wait(await runtime.submit_job(member, opp.id))
+        at = datetime(2026, 11, 30, 22, 30, tzinfo=UTC)
+        with SetWorkflowID(f"sched-{schedule_name('asha', ScheduledModule.DISCOVERY)}-{at}"):
+            tick = await DBOS.start_workflow_async(
+                module_tick_workflow, at, {"member_id": "asha", "module": "discovery"}
+            )
+        await tick.get_result()
+    finally:
+        await runtime.stop()
+    assert _member_history(database, "asha")  # job, tick and schedules are there
+    ravi_before = _member_history(database, "ravi")
+    assert ravi_before
+
+    monkeypatch.setenv("SNOOZEHIRE_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("SNOOZEHIRE_DATABASE_URL", raising=False)
+    args = ["delete", "--member", "asha", "--yes", "--no-keyring"]
+    with ThreadPoolExecutor(max_workers=1) as pool:  # the CLI runs its own event loop
+        result = await asyncio.get_running_loop().run_in_executor(
+            pool, CliRunner().invoke, store_app, args
+        )
+    assert result.exit_code == 0, result.output
+    assert "2 workflow run(s)" in result.output
+
+    assert _member_history(database, "asha") == []
+    assert _member_history(database, "ravi") == ravi_before
+    assert purge_member_workflows(f"sqlite:///{database.as_posix()}", "asha") == 0

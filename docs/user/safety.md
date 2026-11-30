@@ -62,7 +62,9 @@ This is the notice shown and confirmed on first run:
   and `snoozehire store delete` answer an access or erasure request for your workspace:
   the export is one zip with every database row and your files (profile, Q&A bank,
   resumes, evidence, settings; passwords by name only), and the delete removes all of
-  that plus the browser profile and every stored secret, in the OS keychain too. On a
+  that plus the browser profile, the run history the engine keeps to resume interrupted
+  runs, and every stored secret, in the OS keychain too. Stop everything first
+  (`/snoozehire:stop`). On a
   team server your `config.yaml` stays until the admin runs
   `snoozehire server member remove --purge`.
 - **Watch what reaches the model.** Job descriptions, your resume, form contents and

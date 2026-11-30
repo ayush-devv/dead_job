@@ -244,7 +244,12 @@ class JobWorkflow:
         runner = steps or InlineStepRunner()
         report = await self._run(member_id, opportunity_id, runner, run_id)
         if run_id is not None and self._s.run_log is not None:
-            await runner.run("run_log", lambda: self._log_job(member_id, run_id, report))
+            logged_run = run_id
+
+            async def log_step() -> JsonDict:  # a coroutine function, as DBOS steps need
+                return await self._log_job(member_id, logged_run, report)
+
+            await runner.run("run_log", log_step)
         return report
 
     async def _log_job(self, member_id: MemberId, run_id: str, report: JobRunReport) -> JsonDict:
