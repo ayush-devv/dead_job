@@ -97,6 +97,8 @@ def build_email(
         email["In-Reply-To"] = message.in_reply_to
         email["References"] = message.in_reply_to
     email.set_content(message.body_text)
+    if message.body_html:
+        email.add_alternative(message.body_html, subtype="html")
     for name in message.attachments:
         if member_dir is None:
             msg = "attachments need the member directory"

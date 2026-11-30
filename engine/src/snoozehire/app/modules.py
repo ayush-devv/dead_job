@@ -421,19 +421,27 @@ class EngineModules:
         )
         report = await monitor.run(member_id, since=since)
         self._mail_since[member_id] = started - timedelta(hours=1)
+        zone = ZoneInfo(config.timezone or "UTC")
         for event in report.events:
-            await self._alert(event)
+            await self._alert(event, zone)
         return report
 
-    async def _alert(self, event: InboxEvent) -> None:
-        """E6: offers, interviews, assessments and "action needed" mail reach the member."""
+    async def _alert(self, event: InboxEvent, zone: ZoneInfo) -> None:
+        """E6: offers, interviews, assessments and "action needed" mail reach the member,
+        with who sent it, when, any deadline and the start of the mail."""
         kind = _ALERT_KINDS.get(event.classification) if event.classification else None
         if kind is None or self._notifier is None:
             return
         deadline = next((a.deadline for a in event.action_items if a.deadline), None)
-        body = event.snippet
+        lines = [
+            f"From: {event.sender}",
+            f"Received: {event.received_at.astimezone(zone):%a %d %b %Y, %H:%M %Z}",
+        ]
         if deadline is not None:
-            body = f"Due {deadline:%Y-%m-%d %H:%M %Z}. {body}"
+            lines.append(f"Due: {deadline.astimezone(zone):%a %d %b %Y, %H:%M %Z}")
+        body = "\n".join(lines)
+        if event.snippet:
+            body += f"\n\n{event.snippet}"
         await self._notifier.notify(
             Notification(
                 member_id=event.member_id,

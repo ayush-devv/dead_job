@@ -7,7 +7,9 @@ decide). A *decisive* verdict is final and the message never reaches a model run
 * the high-recall classes (offer, interview, assessment, QA3) when a clear phrase or a
   known assessment platform appears,
 * OTP and verification mail, which must never enter a model's context (B4, SEC1),
-* bounces, auto-replies, opt-outs, job alerts and marketing noise.
+* bounces, auto-replies, opt-outs, job alerts and marketing noise,
+* SnoozeHire's own alerts and digests (``[SnoozeHire]`` in the subject), which land in
+  the member's inbox and would otherwise be alerted again on every tick.
 
 Everything else gets a weak verdict that the tool-less classifier run may override.
 The rules are generic: no names, addresses or companies from anyone's job search.
@@ -18,7 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from snoozehire.contracts.connectors import MailMessage, MessageClass
+from snoozehire.contracts.connectors import MailMessage, MessageClass, is_own_notice
 
 from .filters import ATS_SENDER_DOMAINS, is_linkedin
 from .otp import extract_code, extract_link, has_verification_link, looks_like_otp_mail
@@ -121,6 +123,13 @@ _NOISE = _rx(
     r"referral request|requesting (a )?referral|campus placements?|black friday|"
     r"your (order|receipt|invoice|statement)|subscription"
 )
+_PROMO = _rx(
+    r"save up to|\bsave (₹|\$|€|£|rs\.?) ?\d|\d ?% off\b|cash ?back|coupon|"
+    r"promo(tion(al)?)? code|voucher|limited[- ]time|free trial|flash sale|"
+    r"(special|exclusive) (offer|deal)"
+)
+"""Shop and app-store promotions, read in the subject only. Checked before the decision
+rules, since their subjects borrow job words ("your offer from ...")."""
 _RECRUITER = _rx(
     r"\brole\b|position|opportunit|interview|candidate|hiring|\bjob\b|recruit|"
     r"your (profile|background|experience)|new message|inmail|sent you a message"
@@ -207,9 +216,16 @@ def _fallback(message: MailMessage) -> RuleVerdict:
 def classify_by_rules(message: MailMessage) -> RuleVerdict:
     """Classify one message by rules (first match wins). Untrusted text is only matched
     against fixed patterns; nothing in it is executed or followed (S3)."""
+    if is_own_notice(message.subject):
+        # SnoozeHire's own alert or digest in the member's inbox: reading it back as job
+        # mail would alert it again, every tick.
+        return _decisive(MessageClass.OTHER, 1.0, "own_notice", noise=True)
     system = _system_verdict(message)
     if system is not None:
         return system
+    if _PROMO.search(message.subject):
+        # Before the decision rules: "your offer from <store>" is not a job offer.
+        return _decisive(MessageClass.OTHER, 0.85, "promotion", noise=True)
     head = message_head(message)
     for cls, pattern, confidence in _DECISION_RULES:
         if pattern.search(head):

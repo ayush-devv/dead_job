@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.connectors import (
+    NOTICE_SUBJECT_PREFIX,
     MailConnector,
     Notification,
     NotificationKind,
@@ -58,6 +59,7 @@ from snoozehire.contracts.tools import SendStatus
 from snoozehire.mail.connector import send_outcome
 
 from .dispatcher import SAFETY_KINDS
+from .email_html import alert_html, console_url, digest_html
 from .text import one_line
 
 __all__ = [
@@ -80,7 +82,7 @@ INSTANT_EMAIL_KINDS: frozenset[NotificationKind] = frozenset(
 MailConnectorFactory = Callable[[MemberId], Awaitable[MailConnector]]
 """Returns the member's own mail connector (ADR-0006)."""
 
-_SUBJECT_PREFIX = "[SnoozeHire]"
+_SUBJECT_PREFIX = NOTICE_SUBJECT_PREFIX  # the mail monitor skips mail carrying it
 
 
 @runtime_checkable
@@ -230,10 +232,11 @@ class EmailNotifier:
         ):
             subject = f"{_SUBJECT_PREFIX} {one_line(notification.title, 150)}"
             body = _instant_body(notification)
+            html = alert_html(notification, console=console_url(config))
             key_part = notification.dedupe_key or _fingerprint(notification)
             notice = SelfNotice.SAFETY if safety else SelfNotice.ROUTINE
             return await self._send(
-                notification.member_id, config, address, subject, body, key_part, notice
+                notification.member_id, config, address, subject, (body, html), key_part, notice
             )
         if not config.notify.email_digest:
             return NotifyResult(channel=self.name, delivered=False, detail="digest_off")
@@ -254,9 +257,10 @@ class EmailNotifier:
         items = await self._queue.drain(member_id)
         day = local_date(config, self._clock())
         subject, body = compose_digest(items, day=day, extra_lines=extra_lines)
+        html = digest_html(items, day=day, extra_lines=extra_lines, console=console_url(config))
         key_part = f"digest:{day.isoformat()}"
         result = await self._send(
-            member_id, config, address, subject, body, key_part, SelfNotice.ROUTINE
+            member_id, config, address, subject, (body, html), key_part, SelfNotice.ROUTINE
         )
         if not result.delivered:
             await self._queue.restore(items)
@@ -268,10 +272,12 @@ class EmailNotifier:
         config: SnoozeHireConfig,
         address: str,
         subject: str,
-        body: str,
+        bodies: tuple[str, str],
         key_part: str,
         notice: SelfNotice,
     ) -> NotifyResult:
+        """Send ``bodies`` (plain text, HTML) to the member's own address."""
+        body, html = bodies
         key = IdempotencyKey(
             kind=SideEffectKind.SEND_EMAIL, member_id=member_id, parts=("notify", key_part)
         )
@@ -292,6 +298,7 @@ class EmailNotifier:
             to=address,
             subject=subject,
             body_text=body,
+            body_html=html,
             message_id=deterministic_message_id(key, self._domain or _sending_domain(config)),
             idempotency_key=key,
         )

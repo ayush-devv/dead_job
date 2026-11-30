@@ -17,6 +17,7 @@ from snoozehire.mail.otp import (
     extract_link,
     looks_like_otp_mail,
     otp_sender_domains,
+    readable_snippet,
     redact_codes,
 )
 from snoozehire.mail.parse import address_domain, domain_matches, html_to_text, parse_raw
@@ -285,3 +286,21 @@ def test_parse_fetch_handles_uid_after_literal() -> None:
     assert [(i.uid, i.raw) for i in items] == [(42, b"hello"), (43, b"bye")]
     assert items[0].internal_date == datetime(2026, 11, 29, 4, 30, tzinfo=UTC)
     assert items[1].internal_date == datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+def test_readable_snippet_drops_link_noise_and_cuts_at_a_word() -> None:
+    # The shape of a real promo's text part: link after link in angle brackets.
+    text = (
+        "<https://a.example/x> <https://b.example/y>\n Get festive  season savings "
+        "<https://c.example/z> on devices. Your code is 482913.\n" + "more words " * 60
+    )
+    snippet = readable_snippet(text, 120)
+    assert "[link]" not in snippet
+    assert "<" not in snippet
+    assert "http" not in snippet
+    assert "482913" not in snippet  # still masked like scrub_text
+    assert snippet.startswith("Get festive season savings on devices.")
+    assert len(snippet) <= 120
+    assert snippet.endswith("…")
+    assert not snippet.removesuffix("…").endswith(" ")
+    assert readable_snippet("Short text.", 120) == "Short text."

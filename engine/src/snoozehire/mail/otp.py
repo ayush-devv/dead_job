@@ -30,6 +30,7 @@ __all__ = [
     "looks_like_account_alert",
     "looks_like_otp_mail",
     "otp_sender_domains",
+    "readable_snippet",
     "redact_codes",
     "scrub_text",
 ]
@@ -225,6 +226,21 @@ def scrub_text(text: str) -> str:
     """Text safe to show a model or store as a snippet: every link becomes ``[link]``
     (verification tokens live in URLs) and code-like tokens are masked (B4, SEC1)."""
     return redact_codes(_ANY_LINK.sub("[link]", text))
+
+
+_LINK_TOKEN = re.compile(r"<?\[link\]>?|<\s*>")
+
+
+def readable_snippet(text: str, limit: int) -> str:
+    """The start of a mail as a person reads it: scrubbed like :func:`scrub_text`, with
+    the link placeholders (``<[link]>``) dropped, whitespace collapsed and the cut made
+    at a word."""
+    words = _LINK_TOKEN.sub(" ", scrub_text(text)).split()
+    out = " ".join(words)
+    if len(out) <= limit:
+        return out
+    cut = out[: limit - 1].rsplit(" ", 1)[0] if " " in out[: limit - 1] else out[: limit - 1]
+    return cut.rstrip(" ,.;:-") + "…"
 
 
 def extract_link(message: MailMessage, allowed_domains: Sequence[str]) -> str | None:

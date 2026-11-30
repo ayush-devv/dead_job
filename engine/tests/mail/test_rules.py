@@ -226,3 +226,48 @@ def test_magic_link_mail_is_otp_noise() -> None:
     verdict = classify_by_rules(message)
     assert verdict.classification is MessageClass.OTP
     assert verdict.noise
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "[SnoozeHire] Assessment: Online Assessment stage for Acme",
+        "[SnoozeHire] Offer: [SnoozeHire] Offer: Your offer from Globex Labs",
+        "Re: [SnoozeHire] Interview: Schedule your interview",
+        "Fwd: [snoozehire] Daily summary for 2026-11-30",
+    ],
+)
+def test_own_alerts_are_noise_so_they_are_never_alerted_again(subject: str) -> None:
+    # Alerts go to the member's own inbox; read back as job mail they were alerted again
+    # on every mail-monitor tick, each time with one more "[SnoozeHire]" in the subject.
+    verdict = classify_by_rules(
+        _m(subject, "We invite you to complete the online assessment.", sender="asha@example.com")
+    )
+    assert verdict.noise
+    assert verdict.decisive
+    assert verdict.rule == "own_notice"
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Save up to ₹8,000 with your offer from Google Play",
+        "Your exclusive offer: 20% off Pixel phones",
+        "Limited-time deal: your offer from Example Store ends soon",
+        "Get cashback with your offer from ExamplePay",
+    ],
+)
+def test_shop_promotions_with_offer_words_are_noise(subject: str) -> None:
+    verdict = classify_by_rules(_m(subject, "Shop now.", sender="store-noreply@example.com"))
+    assert verdict.classification is not MessageClass.OFFER
+    assert verdict.noise
+
+
+def test_real_offer_subjects_are_still_offers() -> None:
+    for subject in (
+        "Your offer from Globex Labs",
+        "Offer letter - Software Engineer II",
+        "Your offer details",
+    ):
+        verdict = classify_by_rules(_m(subject, "We are pleased to extend an offer."))
+        assert verdict.classification is MessageClass.OFFER, subject

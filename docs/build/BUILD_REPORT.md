@@ -410,6 +410,17 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - The laptop console now migrates on startup (backup first when there is data). A server still migrates through `server install`/`update`.
   - Checked by starting the real `console serve` on an empty data directory: `/login` returns 200, a second start works, `doctor` reports schema 0003, and no keychain items are created.
   - Regression test: `engine/tests/e2e/test_console_fresh_start.py`. It fails without the fix.
+- **No console form could be submitted from a real browser.**
+  - Every POST, starting with the resume upload, answered 403 "cross-site request refused".
+  - Cause: under `Referrer-Policy: no-referrer`, Chromium sends `Origin: null` on form posts, and the CSRF origin check rightly refuses `null`. The console tests post through an HTTP client that sends no `Origin`, so they never saw it.
+  - Fix: the header and the `<meta name="referrer">` are now `same-origin`. Other sites still get no referrer, and the console's own posts carry their real origin.
+  - Regression test: `engine/tests/console/test_browser_forms.py` uploads a resume from headless Chromium. It fails without the fix.
+- **The mail monitor re-alerted its own alerts** (seen on the owner's first live night).
+  - Alerts and the digest go to the member's own inbox. Their subjects ("[SnoozeHire] Assessment: …") matched the monitor's job keywords, so every tick alerted the previous tick's alerts again, each time with one more "[SnoozeHire]" in the subject.
+  - Fix: a first rule makes any mail with `[SnoozeHire]` in its subject decisive noise (`contracts.connectors.is_own_notice`). It is never stored, classified by a model or alerted.
+  - Shop promotions ("Save up to ₹8,000 with your offer from Google Play") matched the offer rule ("your offer from"). Promotion phrases in the subject are now noise, checked before the decision rules; real offer subjects still classify as offers.
+  - Alerts and the digest are now HTML emails with the plain text as their alternative. An alert shows the sender, the time received in the member's zone, any deadline and a readable start of the mail. Snippets drop the `<[link]>` placeholders (`mail.otp.readable_snippet`), and every value is HTML-escaped.
+  - Tests: `engine/tests/mail/test_rules.py`, `engine/tests/mail/test_units.py`, `engine/tests/console/test_email_notifier.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
 
 ### 7.1 Fix before the live checklist

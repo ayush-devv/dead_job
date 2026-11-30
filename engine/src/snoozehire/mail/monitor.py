@@ -33,7 +33,7 @@ from .classifier import Classified, MailClassifier
 from .filters import build_job_mail_filter, is_linkedin
 from .lifecycle import DEFAULT_RULES, LifecycleRules, apply_event, suggested_state
 from .matching import MATCHABLE_STATES, extract_companies, match_opportunity
-from .otp import scrub_text
+from .otp import readable_snippet, scrub_text
 from .parse import address_domain
 
 __all__ = [
@@ -44,7 +44,8 @@ __all__ = [
     "MonitorReport",
 ]
 
-SNIPPET_CHARS = 240
+SNIPPET_CHARS = 400
+"""The start of a mail kept with its event and shown in the member's alert."""
 
 
 InboxEventSink = InboxEventStore
@@ -190,7 +191,7 @@ class JobMailMonitor:
             thread_id=message.thread_id,
             sender=message.from_address,
             subject=scrub_text(message.subject)[:300],
-            snippet=scrub_text(" ".join(message.text.split()))[:SNIPPET_CHARS],
+            snippet=readable_snippet(message.text, SNIPPET_CHARS),
             received_at=message.received_at,
             classification=item.classification,
             confidence=item.confidence,

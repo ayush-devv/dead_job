@@ -9,7 +9,13 @@ import pytest
 
 from snoozehire.console.memory import InMemoryConfigStore
 from snoozehire.contracts.config import MailConfig, NotifyConfig, SnoozeHireConfig
-from snoozehire.contracts.connectors import Notification, NotificationKind, Priority
+from snoozehire.contracts.connectors import (
+    MailMessage,
+    Notification,
+    NotificationKind,
+    Priority,
+    is_own_notice,
+)
 from snoozehire.contracts.errors import ConfigError
 from snoozehire.contracts.policy import (
     BudgetKind,
@@ -19,6 +25,7 @@ from snoozehire.contracts.policy import (
     SideEffectOutcome,
 )
 from snoozehire.contracts.tools import SendStatus
+from snoozehire.mail.rules import classify_by_rules
 from snoozehire.notify.email_digest import (
     EmailNotifier,
     InMemoryDigestQueue,
@@ -30,6 +37,59 @@ from tests.console.fakes import FakeMailConnector
 from tests.contracts.fakes import InMemoryPolicy
 
 ADDRESS = "asha.test@example.com"
+
+
+async def test_alerts_and_digests_are_never_read_back_as_job_mail() -> None:
+    """Both land in the member's own inbox: the mail monitor must skip them, or every
+    tick re-alerts the last tick's alerts (seen live on 30 November 2026)."""
+    s = Setup()
+    await s.notifier.notify(
+        _note(NotificationKind.ASSESSMENT, "mail:1", title="Assessment: Online assessment")
+    )
+    await s.notifier.send_digest("asha")
+    assert len(s.mail.sent) == 2
+    for sent in s.mail.sent:
+        assert is_own_notice(sent.subject)
+        verdict = classify_by_rules(
+            MailMessage(
+                message_id=sent.message_id,
+                from_address=ADDRESS,
+                subject=sent.subject,
+                received_at=datetime(2026, 11, 29, 4, 0, tzinfo=UTC),
+                text=sent.body_text,
+            )
+        )
+        assert verdict.noise, sent.subject
+
+
+async def test_alerts_are_readable_html_with_untrusted_text_escaped() -> None:
+    s = Setup()
+    body = (
+        "From: careers@acme.example\nReceived: Mon 30 Nov 2026, 23:46 IST\n"
+        "Due: Fri 04 Dec 2026, 23:59 IST\n\nComplete the <b>online</b> assessment."
+    )
+    await s.notifier.notify(
+        _note(
+            NotificationKind.ASSESSMENT,
+            "mail:2",
+            title="Assessment: Next step <script>alert(1)</script>",
+            body=body,
+            link="javascript:alert(1)",
+        )
+    )
+    sent = s.mail.sent[0]
+    assert "From: careers@acme.example" in sent.body_text  # plain text stays complete
+    page = sent.body_html
+    assert page is not None
+    assert page.startswith("<!doctype html>")
+    assert "<script>" not in page
+    assert "&lt;script&gt;" in page
+    assert "&lt;b&gt;online&lt;/b&gt;" in page
+    assert "javascript:" not in page  # only http(s) links become anchors
+    assert ">Due</td>" in page
+    assert "Fri 04 Dec 2026, 23:59 IST" in page
+    assert ">Assessment</span>" in page  # the kind badge
+    assert "http://127.0.0.1:8765/attention" in page  # laptop: the console link
 
 
 def _config(

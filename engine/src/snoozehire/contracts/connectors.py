@@ -26,6 +26,7 @@ from .tools import OtpKind, SendStatus
 
 __all__ = [
     "GLOBAL_PROBE_MEMBER",
+    "NOTICE_SUBJECT_PREFIX",
     "RESERVED_MEMBER_IDS",
     "SERVER_SECRETS_OWNER",
     "SHEET_COLUMNS",
@@ -55,6 +56,7 @@ __all__ = [
     "SheetSync",
     "SyncResult",
     "deterministic_message_id",
+    "is_own_notice",
     "is_reserved_member_id",
 ]
 
@@ -141,6 +143,17 @@ class ConnectorHealth(ContractModel):
 # --------------------------------------------------------------------------- mail (M1-M4, B4)
 
 
+NOTICE_SUBJECT_PREFIX = "[SnoozeHire]"
+"""Starts the subject of every email SnoozeHire sends the member about itself (alerts and
+the digest). They land in the member's own inbox, so every mail reader must skip mail
+carrying it, or each alert would be read back as job mail and alerted again."""
+
+
+def is_own_notice(subject: str) -> bool:
+    """True for SnoozeHire's own notice, also when replied to or forwarded."""
+    return NOTICE_SUBJECT_PREFIX.lower() in subject.lower()
+
+
 class OtpRequest(ContractModel):
     """A scoped OTP fetch: expected sender, short window, at most 2 reads (B4, BF4)."""
 
@@ -213,6 +226,10 @@ class OutgoingEmail(ContractModel):
     to: EmailStr
     subject: str = Field(min_length=1, max_length=200)
     body_text: str = Field(min_length=1)
+    body_html: str | None = Field(
+        default=None,
+        description="An HTML version of body_text, sent as its alternative (self-notices only).",
+    )
     message_id: str = Field(description="Deterministic, see deterministic_message_id().")
     idempotency_key: IdempotencyKey
     opportunity_id: OpportunityId | None = None
