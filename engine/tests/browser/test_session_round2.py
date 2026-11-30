@@ -280,10 +280,32 @@ def test_known_values_matching_rules() -> None:
     assert not known.traces_checkbox("I have 5 years of Kubernetes experience")
 
 
+def test_name_parts_and_the_country_code_only_match_a_whole_typed_value() -> None:
+    known = KnownValues()
+    known.add_contact(
+        ContactInfo(
+            full_name="Will Test",
+            email="will.test@example.com",
+            phone="+1-555-0101",
+            city="Pune",
+            country="IN",
+        )
+    )
+    assert known.traces_text("Will")
+    assert known.traces_text("Test")
+    assert known.traces_text("IN")
+    assert known.traces_text("Will Test")
+    assert known.traces_option("Pune, Maharashtra")
+    # As words inside an option or a box label they would trace anything.
+    assert not known.traces_checkbox("I have 5 years of experience in Kubernetes")
+    assert not known.traces_option("I will relocate within 2 weeks")
+    assert not known.traces_option("Test automation lead")
+
+
 # --------------------------------------------------------------------------- OTP targets
 
 
-@pytest.mark.parametrize("target", ["css=#q1", "css=#q2", "css=#q3"])
+@pytest.mark.parametrize("target", ["css=#q1", "css=#q2", "css=#q3", "css=#q5", "css=#q6"])
 async def test_an_emailed_code_never_goes_into_a_question_field(
     harness: Harness, target: str
 ) -> None:

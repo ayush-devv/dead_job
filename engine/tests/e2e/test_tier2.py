@@ -423,3 +423,23 @@ async def test_tier2_hidden_submit_for_a_non_latin_company_consumes_the_key(
     again = await world.run(opp.id)
     assert again.status is JobRunStatus.SKIPPED
     assert world.attempts() == 1
+
+
+async def test_tier2_dry_run_stops_ready_before_sending_a_step(
+    tier2_world: tuple[World, ScriptedApplyRun],
+) -> None:
+    """H4 on tier 2: the model's "Next" on the hidden-submit posting is not sent; the run
+    ends ready at that step (engine-observed), not parked as low confidence."""
+    world, driver = tier2_world
+    world.configure(dry_run=True)
+    opp = await world.eligible(Scenario.HIDDEN_SUBMIT)
+    world.script_prepare()
+
+    result = await world.run(opp.id)
+
+    assert result.status is JobRunStatus.READY, (result.model_dump_json(), driver.replies[-3:])
+    assert "not sent" in result.detail
+    assert world.accepted() == 0
+    assert world.attempts() == 0
+    key = IdempotencyKey.for_submit(MEMBER, opp.id)
+    assert await world.engine.policy.key_status(MEMBER, key) is None

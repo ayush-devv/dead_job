@@ -19,7 +19,9 @@ Matching is by value, after normalisation (case, spacing, punctuation):
 * a single checkbox: its label is an option of a known value, or the question of an
   answer that was ``True``/"Yes", or a plain consent box ("I agree to the terms").
 
-A one-word part of a longer known value never counts ("5" is not traced by "15 years").
+A one-word part of a longer known value never counts ("5" is not traced by "15 years"),
+and the parts of the member's name and the country code count only as a whole typed
+value: inside an option or a box label, "in" or "Will" would trace anything.
 """
 
 from __future__ import annotations
@@ -102,12 +104,16 @@ class KnownValues:
 
     def __init__(self, values: Iterable[str] = ()) -> None:
         self._texts: dict[str, str] = {}
+        self._exact: set[str] = set()
+        """Values that only ever match a whole typed text (name parts, the country
+        code): as words inside an option or a box label they would trace anything
+        ("Will", "Mark", "in")."""
         self._true_questions: set[str] = set()
         for value in values:
             self.add(value)
 
     def __len__(self) -> int:
-        return len(self._texts)
+        return len(self._texts) + len(self._exact)
 
     def add(self, value: str) -> None:
         """Allow one value (contact details, a standing answer's text)."""
@@ -115,15 +121,24 @@ class KnownValues:
         if norm:
             self._texts.setdefault(norm, value)
 
+    def add_exact(self, value: str) -> None:
+        """Allow ``value`` only as a whole typed text, never inside an option or label."""
+        norm = _norm(value)
+        if norm:
+            self._exact.add(norm)
+
     def add_contact(self, contact: ContactInfo) -> None:
-        """Allow the member's contact details, including each part of the name (ON3)."""
+        """Allow the member's contact details (ON3). The parts of the name and the country
+        code are allowed only as whole typed values (a first-name or country field)."""
         self.add(contact.full_name)
         for part in contact.full_name.split():
-            self.add(part)
+            self.add_exact(part)
         self.add(str(contact.email))
-        for value in (contact.phone, contact.city, contact.country):
+        for value in (contact.phone, contact.city):
             if value:
                 self.add(value)
+        if contact.country:
+            self.add_exact(contact.country)
         for link in contact.links.values():
             self.add(link)
 
@@ -139,7 +154,7 @@ class KnownValues:
         norm = _norm(value)
         if not norm:
             return True  # clearing a field enters nothing
-        if norm in self._texts:
+        if norm in self._texts or norm in self._exact:
             return True
         digits = _digits(value)
         for known_norm, raw in self._texts.items():

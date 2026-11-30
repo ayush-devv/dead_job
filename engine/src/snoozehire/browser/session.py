@@ -179,7 +179,15 @@ _OTP_PROMPT = re.compile(
 )
 """Page text that asks for an emailed code or link (B4): ``fill_otp`` needs one."""
 _OTP_LABEL = re.compile(
-    r"verification|one[- ]time|\botp\b|pass ?code|security code|confirmation code|\bcode\b",
+    r"verification|one[- ]time|\botp\b|pass ?code|security code|confirmation code|"
+    r"(?:login|log-in|sign[- ]?in|access|authentication|e-?mail|sms|6-digit|\d-digit) code",
+    re.IGNORECASE,
+)
+"""A one-time-code label. A bare "code" is not one: "PIN code", "ZIP code", "Referral
+code" and "Promo code" are ordinary questions."""
+_NOT_OTP_LABEL = re.compile(
+    r"\b(?:pin|zip|postal|post|area|country|dial(?:ling)?|referral|promo|promotion|coupon|"
+    r"discount|voucher|invite|invitation|employee|job|requisition)\s*code\b",
     re.IGNORECASE,
 )
 _OTP_INPUT_TYPES = frozenset({"", "text", "tel", "number", "password"})
@@ -199,7 +207,12 @@ def _otp_box_refusal(facts: ElementFacts) -> str | None:
     if "one-time-code" in facts.autocomplete:
         return None
     short = 0 < facts.max_length <= _OTP_MAX_LENGTH
-    if _OTP_LABEL.search(facts.name) and (facts.inputmode in _OTP_INPUTMODES or short):
+    label = facts.name
+    if (
+        _OTP_LABEL.search(label)
+        and not _NOT_OTP_LABEL.search(label)
+        and (facts.inputmode in _OTP_INPUTMODES or short)
+    ):
         return None
     return (
         "not a one-time-code box: no one-time-code autocomplete, or a code label on a short field"
