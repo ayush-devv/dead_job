@@ -59,10 +59,24 @@ def serve(
             "Default: the environment variable, else test sites only.",
         ),
     ] = None,
+    headless: Annotated[
+        bool | None,
+        typer.Option(
+            "--headless/--headed",
+            help="Run the engine's browser in the background, no window (sets "
+            "SNOOZEHIRE_BROWSER_HEADLESS). The LinkedIn sign-in window stays visible. "
+            "Default: the environment variable, else a visible window.",
+        ),
+    ] = None,
 ) -> None:
     """Serve the console and run the engine. Laptop mode only binds to localhost."""
     # Imported here: the browser package loads Playwright, and every CLI start imports this.
-    from snoozehire.browser.settings import LIVE_ENV, live_from_env
+    from snoozehire.browser.settings import (
+        HEADLESS_ENV,
+        LIVE_ENV,
+        headless_from_env,
+        live_from_env,
+    )
 
     from .wiring import ConsoleNotWired, build_deps, default_data_dir, make_settings
 
@@ -70,11 +84,14 @@ def serve(
     if mode is RunMode.LAPTOP and host not in _LOCAL_HOSTS:
         typer.echo("Laptop mode binds to localhost only (use --server behind Tailscale).", err=True)
         raise typer.Exit(2)
+    # The engine reads both switches from the environment (EngineSettings.from_env).
     if live is not None:
-        # The engine reads the switch from the environment (EngineSettings.from_env).
         os.environ[LIVE_ENV] = "1" if live else "0"
+    if headless is not None:
+        os.environ[HEADLESS_ENV] = "1" if headless else "0"
     try:
         real_sites = live_from_env(os.environ)
+        background = headless_from_env(os.environ)
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from None
@@ -100,6 +117,8 @@ def serve(
         typer.echo("Browser: real sites allowed (live).")
     else:
         typer.echo("Browser: test sites only. Restart with --live to apply on real sites.")
+    if background:
+        typer.echo("Browser: runs in the background (headless); the sign-in window stays visible.")
     if mode is RunMode.LAPTOP:
         typer.echo("Sign in with: snoozehire console open")
     if mode is RunMode.SERVER and webhook is not None:

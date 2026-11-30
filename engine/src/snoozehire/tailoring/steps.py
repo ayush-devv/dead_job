@@ -75,13 +75,18 @@ class StepBudget:
 
 
 DEFAULT_BUDGETS: Final[dict[StepKind, StepBudget]] = {
-    StepKind.JD_EXTRACT: StepBudget(2, 2_000, 60_000, 180.0, ModelTier.CHEAP),
-    StepKind.TAILOR: StepBudget(3, 6_000, 120_000, 300.0, ModelTier.STRONG),
-    StepKind.EVALUATE: StepBudget(2, 2_000, 60_000, 180.0, ModelTier.STANDARD),
-    StepKind.COVER_LETTER: StepBudget(3, 3_000, 100_000, 300.0, ModelTier.STANDARD),
-    StepKind.EXTRACT_RESUME: StepBudget(3, 8_000, 80_000, 300.0, ModelTier.STANDARD),
+    StepKind.JD_EXTRACT: StepBudget(2, 6_000, 60_000, 180.0, ModelTier.CHEAP),
+    StepKind.TAILOR: StepBudget(3, 12_000, 120_000, 300.0, ModelTier.STRONG),
+    StepKind.EVALUATE: StepBudget(2, 6_000, 60_000, 180.0, ModelTier.STANDARD),
+    StepKind.COVER_LETTER: StepBudget(3, 6_000, 100_000, 300.0, ModelTier.STANDARD),
+    StepKind.EXTRACT_RESUME: StepBudget(3, 16_000, 80_000, 300.0, ModelTier.STANDARD),
 }
-"""Defaults per step: cheap model for extraction, strong for tailoring (T5)."""
+"""Defaults per step: cheap model for extraction, strong for tailoring (T5).
+
+Output limits are sized for real postings: on the first live run (1 December 2026) a
+real JD's extraction used 2,084 output tokens against the old 2,000 limit, which was
+sized on the short testbed JDs. The member's per-application budget still caps every
+step (:meth:`StepBudget.capped`), so it stays the cost guard."""
 
 
 class StepFailed(DriverError):

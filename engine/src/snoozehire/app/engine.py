@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.posting import HttpPostingChecker
-from snoozehire.browser.settings import BrowserSettings, live_from_env
+from snoozehire.browser.settings import BrowserSettings, headless_from_env, live_from_env
 from snoozehire.browser.tools import register_browser_tools
 from snoozehire.collector.sql_store import SqlPostStore
 from snoozehire.config.paths import DATABASE_FILE, member_dir, sent_log_path
@@ -77,6 +77,7 @@ from snoozehire.server.skills import skills_root as find_skills_root
 from snoozehire.server.workers import load_workers
 from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
 from snoozehire.spine.ats_loop import AtsLoopParts
+from snoozehire.spine.lessons import FileLessonStore
 from snoozehire.spine.provenance import FileProvenanceStore
 from snoozehire.spine.services import JobServices
 from snoozehire.spine.workflow import JobRunReport, JobWorkflow
@@ -170,7 +171,7 @@ class EngineSettings(BaseModel):
         return cls(
             data_dir=data_dir,
             mode=mode,
-            browser=BrowserSettings(live=live_from_env(env)),
+            browser=BrowserSettings(live=live_from_env(env), headless=headless_from_env(env)),
             tool_host=env.get("SNOOZEHIRE_MCP_HOST", "127.0.0.1"),
             tool_port=int(env.get("SNOOZEHIRE_MCP_PORT", "0") or 0),
             tool_allowed_hosts=[h.strip() for h in hosts] or None,
@@ -459,6 +460,9 @@ def build_engine(
             member_dir(data_dir, member_id) / "proposals", clock=clock
         ),
         contact_for=lambda member_id: _contact(profiles, member_id),
+        # Self-learning: each tier-2 run's review keeps lessons for the next run on the
+        # same site (hints only, versioned; spine/lessons.py).
+        lessons=FileLessonStore(members_root),
     )
     executor = AdapterApplyExecutor(
         list(adapters) if adapters is not None else default_adapters(),

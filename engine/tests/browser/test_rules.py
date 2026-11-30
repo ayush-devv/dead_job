@@ -74,6 +74,42 @@ def test_host_matching_and_pins() -> None:
     assert only == frozenset({"www.linkedin.com", "linkedin.com"})
 
 
+def _pins(url: str, portal: PortalKind = PortalKind.UNKNOWN) -> HostPin:
+    return HostPin(pins_for_job(apply_url=url, allowed_hosts=[], portal=portal), live=True)
+
+
+def test_an_employers_own_domain_covers_its_sign_in_subdomain() -> None:
+    """First live run (1 December 2026): An employer's Apply on www.example.jobs moves to
+    passport.example.jobs to sign in, and the exact-host pin parked the job."""
+    amazon = _pins("https://www.example.jobs/en/jobs/3000001/sde-1")
+    assert amazon.allows_url("https://passport.example.jobs/sign-in")
+    assert amazon.allows_url("https://www.example.jobs/applicant/jobs/3000001/apply")
+    assert not amazon.allows_url("https://example.jobs.evil.example/sign-in")
+    company = _pins("https://careers.acme.co.in/jobs/7")
+    assert company.allows_url("https://login.acme.co.in/")
+    assert not company.allows_url("https://other.co.in/")  # never widened to a suffix
+
+
+@pytest.mark.parametrize(
+    ("apply_url", "sibling"),
+    [
+        # Multi-tenant ATS hosts: another subdomain is another company (tenant_of scopes).
+        (
+            "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1",
+            "https://evil.wd5.myworkdayjobs.com/",
+        ),
+        ("https://acme.icims.com/jobs/1/job", "https://evil.icims.com/"),
+        # Platforms hosting anyone's pages: the exact host stays the pin.
+        ("https://docs.google.com/forms/d/x/viewform", "https://accounts.google.com/"),
+        ("https://acme.github.io/careers/", "https://evil.github.io/"),
+    ],
+)
+def test_shared_domains_are_not_widened(apply_url: str, sibling: str) -> None:
+    pin = _pins(apply_url)
+    assert pin.allows_url(apply_url)
+    assert not pin.allows_url(sibling)
+
+
 def test_host_pin_navigation_and_live_switch() -> None:
     pin = HostPin(frozenset({"127.0.0.1", "acme.test"}), live=False)
     assert pin.allows_url("http://127.0.0.1:8000/a")

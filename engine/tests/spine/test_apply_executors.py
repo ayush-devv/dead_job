@@ -494,6 +494,12 @@ def test_get_job_output_and_hosts(job: ApplyJob) -> None:
         "job-boards.greenhouse.io",
     ]
     assert allowed_hosts("", PortalKind.LEVER) == ["jobs.lever.co"]
+    # The employer's own domain is allowed too, so the run may follow Apply to its
+    # sign-in subdomain (first live run, 1 December 2026: www -> passport.example.jobs).
+    assert allowed_hosts("https://www.example.jobs/en/jobs/1/sde", PortalKind.UNKNOWN) == [
+        "www.example.jobs",
+        "example.jobs",
+    ]
 
 
 # --------------------------------------------------------------------------- tier 1

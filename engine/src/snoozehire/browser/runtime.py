@@ -79,10 +79,21 @@ class BrowserRuntime:
             session = await runtime.open_session(job, deps)
     """
 
-    def __init__(self, settings: BrowserSettings, *, member_id: str, data_dir: Path) -> None:
+    def __init__(
+        self,
+        settings: BrowserSettings,
+        *,
+        member_id: str,
+        data_dir: Path,
+        window_sized: bool = False,
+    ) -> None:
+        """``window_sized``: pages take the real window's size and follow it when the
+        member resizes (Playwright's default is a fixed 1280x720 page, which cut off
+        parts of LinkedIn's sign-in check). For windows a person uses."""
         self._settings = settings
         self._member_id = member_id
         self._data_dir = data_dir
+        self._window_sized = window_sized
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
@@ -140,12 +151,18 @@ class BrowserRuntime:
         elif mode is BrowserMode.PERSISTENT:
             profile = self.profile_dir
             profile.mkdir(parents=True, exist_ok=True)
+            headless = self._settings.headless
             self._context = await chromium.launch_persistent_context(
                 str(profile),
-                headless=self._settings.headless,
+                headless=headless,
+                # Headless with the member's profile: the full Chromium in its new headless
+                # mode, which behaves like the visible browser (the default headless shell
+                # is a reduced build).
+                channel="chromium" if headless else None,
                 args=args,
                 accept_downloads=False,
                 service_workers="block",
+                no_viewport=self._window_sized,
             )
         else:
             self._browser = await chromium.launch(headless=self._settings.headless, args=args)

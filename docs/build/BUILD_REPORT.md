@@ -425,6 +425,30 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - The checklist ran the full health probe on every page: a live IMAP/SMTP login and a Claude token call. It used only one result from it, `linkedin`, and the real probe never produced that one.
   - Fix: `HealthProbe.check(member_id, live=False)` runs only the local checks. Setup uses it, and pages now load in about 10 ms. The probe now reports `linkedin` from the member's persistent browser profile: an unexpired `li_at` cookie in Chromium's cookie database, read-only, names and expiry only (`browser/cookies.py`). The admin page and `doctor` still run the live checks; `doctor` shows LinkedIn as a warning until the member signs in.
   - Tests: `engine/tests/browser/test_cookies.py`, `engine/tests/e2e/test_console_health.py`, `engine/tests/console/test_setup.py`.
+- **First live runs (1 December 2026).** The owner's first real runs found these. Each one is fixed and has a test:
+  - **The laptop had no LinkedIn sign-in window.** The console's "Open the sign-in browser" was never wired. `app/sign_in.py` opens a visible window of the member's own SnoozeHire profile at LinkedIn's sign-in page; it is window-sized, with no fixed 1280x720 page, so the sign-in check's buttons are not cut off.
+  - **The resume step showed as not done after a restart.** The import summary was only held in memory. `EngineResumeImporter.latest` now rebuilds it from the stored fact bank.
+  - **LinkedIn's late-2026 layout read 0 jobs.** `/jobs/search-results` has obfuscated classes and `componentkey="job-card-component-ref-<id>"` cards; job pages have no `h1`, a "Company, X." link and an "About the job" section that loads after a scroll.
+    - `discovery/sources/linkedin_search.py` reads both layouts.
+    - The browser fetcher waits for the cards and scrolls job pages until "About the job" shows.
+    - The new search ignores the city in the URL, so one page per city read the same 25 jobs four times. A page that repeats only known jobs now sends the rest of the page budget to the next pages.
+  - **Real JDs ran past the AI step limits.** One JD extraction used 2,084 output tokens against a 2,000 limit. The step limits are now sized for real postings; the member's per-application budget still caps them.
+  - **A real resume's "∼" broke the PDF.** The renderer spells out ∼, ₹, ★, ● and similar characters, and still refuses unknown ones instead of dropping them.
+  - **Background browser.** `console serve --headless` (`SNOOZEHIRE_BROWSER_HEADLESS=1`) runs the engine's browser with no window, in Chromium's new headless mode with the full browser. It was checked live: LinkedIn reads work with the saved session. The sign-in window stays visible.
+  - **Employer sign-in subdomains.** An employer's Apply moves from `www.example.jobs` to `passport.example.jobs`.
+    - The pin and the run's `allowed_hosts` now include the employer's own registrable domain, using the same rule as OTP scoping.
+    - They never include a multi-tenant ATS domain or a platform that hosts anyone's pages.
+    - The apply instructions say that each allowed host covers its subdomains, and that credentials and codes go only through `fill_credential` and `fill_otp`.
+  - **Still open from these runs:**
+    - An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.
+    - Accounts are saved before the site confirms them.
+    - On a Phenom portal, Next stays inert after step 1.
+    - A LinkedIn job without Easy Apply parks instead of following "Apply on company website".
+- **Self-learning site lessons (`spine/lessons.py`).** After every tier-2 run, a tool-less review step keeps at most 8 one-line lessons per site. A site is the employer's domain, the ATS family, or `linkedin`. The next run on that site gets them.
+  - **Lessons are hints, never rules.** They reach the run as untrusted data. Code removes links, email addresses and code-like tokens and drops override-like text. Every change is a new version, and `FileLessonStore.rollback` restores the previous one. Instructions, tools, pinned hosts, honesty and the submit gate stay in code, out of the loop's reach.
+  - **Reviews after a stuck run.** A stuck run has usually spent its turn budget. `MeteredDriver.run_review` still allows one review step: tool-less, at most 2 turns and 2,000 output tokens. Its usage is recorded. A review failure never changes the outcome.
+  - **Proposals unchanged.** The X6 adapter and playbook proposals stay review-only.
+  - Tests: `engine/tests/spine/test_lessons.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
 
 ### 7.1 Fix before the live checklist

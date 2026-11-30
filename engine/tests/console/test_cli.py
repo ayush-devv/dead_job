@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from typer.testing import CliRunner
 
-from snoozehire.browser.settings import LIVE_ENV
+from snoozehire.browser.settings import HEADLESS_ENV, LIVE_ENV
 from snoozehire.cli import get_app
 from snoozehire.console import cli as console_cli
 from snoozehire.console import wiring
@@ -208,6 +208,22 @@ def test_serve_without_the_flag_stays_on_test_sites(
     assert code == 0, output
     assert LIVE_ENV not in os.environ
     assert "test sites only" in output
+
+
+def test_serve_headless_flag_runs_the_browser_in_the_background(
+    tmp_path: Path, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.setenv(HEADLESS_ENV, "0")  # restored after the test
+    code, output = _serve(tmp_path, env, monkeypatch, "--headless")
+    assert code == 0, output
+    assert os.environ[HEADLESS_ENV] == "1"
+    assert "runs in the background" in output
+    code, output = _serve(tmp_path, env, monkeypatch, "--headed")
+    assert code == 0, output
+    assert os.environ[HEADLESS_ENV] == "0"
+    assert "background" not in output
 
 
 def test_serve_refuses_an_unclear_live_value(

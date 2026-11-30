@@ -111,6 +111,7 @@ from .notifications import (
 from .resume_import import read_resume
 from .resume_import import read_with_ai as read_resume_with_ai
 from .runtime import EngineRuntime
+from .sign_in import LocalSignInLauncher
 from .workers import WorkerDriver
 
 __all__ = [
@@ -645,8 +646,16 @@ class EngineResumeImporter:
         return summary
 
     async def latest(self, member_id: MemberId) -> ResumeImportSummary | None:
-        """The member's latest import in this process, or None."""
-        return self._latest.get(member_id)
+        """The member's latest import: this process's, else rebuilt from the stored fact
+        bank, so a console restart does not undo the resume step. None before any upload."""
+        summary = self._latest.get(member_id)
+        if summary is not None:
+            return summary
+        bank = await self._engine.fact_banks.latest(member_id)
+        if bank is None or not bank.items:
+            return None
+        source = bank.items[0].source
+        return _bank_summary(bank, source.file_name, source.format)
 
 
 def _bank_summary(
@@ -791,6 +800,9 @@ def build_console(
     # H10: on a laptop the run window keeps the machine awake; a server never sleeps.
     keep_awake = KeepAwakeController() if mode is RunMode.LAPTOP else None
     runtime = EngineRuntime(engine, members=active_members, keep_awake=keep_awake)
+    # TM4: on a laptop the member signs in to LinkedIn in a window of their own
+    # SnoozeHire profile; a server member uses the noVNC view of their worker instead.
+    sign_in = LocalSignInLauncher(engine) if mode is RunMode.LAPTOP else None
 
     @asynccontextmanager
     async def lifespan() -> AsyncGenerator[None]:
@@ -801,6 +813,8 @@ def build_console(
         try:
             yield
         finally:
+            if sign_in is not None:
+                await sign_in.close_all()
             await runtime.stop()
 
     # E6, H7: the console log first, then email to the member's own address, then
@@ -841,6 +855,7 @@ def build_console(
         runner=EngineRunController(engine, runtime, notifier=relay),
         resumes=EngineResumeImporter(engine),
         health=EngineHealthProbe(engine),
+        sign_in=sign_in,
         profiles=engine.profiles,
         fact_banks=engine.fact_banks,
         # BF4/B5: the settings page edits the account table the sessions sign in from.

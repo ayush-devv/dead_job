@@ -224,6 +224,16 @@ def test_to_winansi_maps_or_refuses() -> None:
         to_winansi("\u0905\u0936\u093e")
 
 
+def test_to_winansi_spells_out_symbols_seen_on_real_resumes() -> None:
+    # A real resume's "(\u223c15 hours/week saved)" parked the first live application.
+    assert to_winansi("(\u223c15 hours/week saved)") == "(~15 hours/week saved)"
+    assert to_winansi("\u20b915 LPA") == "Rs.15 LPA"
+    assert to_winansi("\u2605 4.8 \u25cf Java \u25aa Kafka") == "* 4.8 \u2022 Java \u2022 Kafka"
+    assert to_winansi("1\u20442 \u2219 3\u22154") == "1/2 \u00b7 3/4"
+    for mapped in ("~", "Rs.", "*", "\u2022", "\u00b7", "/"):
+        mapped.encode("cp1252")  # every replacement is itself in the standard fonts
+
+
 def test_unicode_name_without_font_fails_loudly(
     renderer: ResumeRenderer, good_resume: TailoredResume, tmp_path: Path
 ) -> None:

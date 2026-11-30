@@ -43,7 +43,12 @@ from snoozehire.contracts.policy import (
     PolicyService,
 )
 
-__all__ = ["MeteredDriver"]
+__all__ = ["REVIEW_MAX_OUTPUT", "REVIEW_MAX_TURNS", "MeteredDriver"]
+
+REVIEW_MAX_TURNS = 2
+"""Turns a learning-loop review step may take past the T7 budget (:meth:`MeteredDriver.run_review`)."""
+REVIEW_MAX_OUTPUT = 2_000
+"""Output tokens such a review step may produce."""
 
 
 class MeteredDriver:
@@ -151,6 +156,36 @@ class MeteredDriver:
         self._left = dict(decision.remaining)
         if not decision.allowed:
             self.refusal = decision
+        await self._charge_run(result.usage)
+        return result
+
+    async def run_review(self, spec: StepSpec) -> StepResult:
+        """Run one small **tool-less** review step after the application's own steps,
+        even when its turn budget is used up (the learning loop reviews stuck runs, which
+        is exactly when the turns are gone). Only a step with no tools, at most
+        :data:`REVIEW_MAX_TURNS` turns and :data:`REVIEW_MAX_OUTPUT` output tokens is
+        accepted; the kill switch, a pause and a stopped run still refuse it, and its
+        usage is recorded like any other step's."""
+        if spec.tools or spec.max_turns > REVIEW_MAX_TURNS:
+            msg = "only a tool-less review step of at most 2 turns may run past the T7 budget"
+            raise DriverError(msg)
+        if spec.member_id != self.member_id:
+            msg = "a metered driver only runs steps of its own member (TM9)"
+            raise DriverError(msg)
+        if self.guard is not None:
+            await self.guard()
+        if self.run_stop is not None:
+            raise ModulePaused(ModuleName.APPLY.value, PauseReason.BUDGET_STOP.value)
+        limit = min(spec.max_output_tokens or REVIEW_MAX_OUTPUT, REVIEW_MAX_OUTPUT)
+        spec = spec.model_copy(
+            update={"opportunity_id": self.opportunity_id, "max_output_tokens": limit}
+        )
+        result = await self._inner.run(spec)
+        self.used = self.used + result.usage
+        self.steps.append(result)
+        await self._policy.record_usage(
+            self.member_id, self.opportunity_id, result.usage, known_portal=self.known_portal
+        )
         await self._charge_run(result.usage)
         return result
 

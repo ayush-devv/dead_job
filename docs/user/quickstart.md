@@ -65,7 +65,10 @@ snoozehire console open           # in another terminal: opens it, already signe
 ```
 
 The browser can reach real sites only with `--live` (or `SNOOZEHIRE_BROWSER_LIVE=1`);
-`console serve` says which one is on when it starts.
+`console serve` says which one is on when it starts. Add `--headless` (or
+`SNOOZEHIRE_BROWSER_HEADLESS=1`) to keep the engine's browser in the background with no
+windows; the LinkedIn sign-in window still opens when you ask for it, since you type
+there.
 
 **First runs, in this order:**
 

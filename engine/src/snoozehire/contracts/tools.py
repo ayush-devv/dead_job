@@ -143,7 +143,12 @@ class GetJobOutput(ContractModel):
     company: str
     apply_url: str
     portal: PortalKind
-    allowed_hosts: list[str] = Field(description="Navigation and typing are pinned here.")
+    allowed_hosts: list[str] = Field(
+        description=(
+            "Navigation and typing are pinned here. Each host also covers its subdomains "
+            "(example.jobs covers passport.example.jobs)."
+        )
+    )
     playbook: str | None = Field(default=None, description="Skill name of the portal playbook.")
     resume_available: bool = True
     cover_letter_available: bool = False

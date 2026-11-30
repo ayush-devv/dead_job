@@ -15,7 +15,19 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["LIVE_ENV", "BrowserMode", "BrowserSettings", "live_from_env"]
+__all__ = [
+    "HEADLESS_ENV",
+    "LIVE_ENV",
+    "BrowserMode",
+    "BrowserSettings",
+    "headless_from_env",
+    "live_from_env",
+]
+
+HEADLESS_ENV = "SNOOZEHIRE_BROWSER_HEADLESS"
+"""``1`` runs the engine's own browser in the background (no window; Chromium's new
+headless mode, the full browser). ``console serve --headless`` sets it on a laptop. The
+sign-in window the member types in is always visible."""
 
 LIVE_ENV = "SNOOZEHIRE_BROWSER_LIVE"
 """The production switch for :attr:`BrowserSettings.live`: ``1`` lets the running engine
@@ -35,6 +47,18 @@ def live_from_env(env: Mapping[str, str]) -> bool:
     if raw in _LIVE_OFF:
         return False
     msg = f"{LIVE_ENV} must be 1 (real sites) or 0 (test sites only), not {raw!r}"
+    raise ValueError(msg)
+
+
+def headless_from_env(env: Mapping[str, str]) -> bool:
+    """Read :data:`HEADLESS_ENV`: off (a visible window, ADR-0005) unless it is
+    ``1``/``true``/``yes``/``on``; any other value is an error."""
+    raw = env.get(HEADLESS_ENV, "").strip().lower()
+    if raw in _LIVE_ON:
+        return True
+    if raw in _LIVE_OFF:
+        return False
+    msg = f"{HEADLESS_ENV} must be 1 (background) or 0 (visible window), not {raw!r}"
     raise ValueError(msg)
 
 
@@ -61,7 +85,14 @@ class BrowserSettings(BaseModel):
     profile_dir: Path | None = Field(
         default=None, description="Persistent profile directory; None uses <data>/browser/profile."
     )
-    headless: bool = Field(default=False, description="Laptop mode runs headed (ADR-0005).")
+    headless: bool = Field(
+        default=False,
+        description=(
+            "Laptop mode runs headed by default (ADR-0005); headless runs it in the "
+            "background (HEADLESS_ENV). A persistent profile then uses Chromium's new "
+            "headless mode (the full browser), not the reduced headless shell."
+        ),
+    )
     live: bool = Field(
         default=False,
         description="Allow real (non-loopback) hosts. Off by default; live runs set it on.",

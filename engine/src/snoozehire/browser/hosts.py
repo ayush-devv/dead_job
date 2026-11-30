@@ -24,6 +24,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from snoozehire.contracts.errors import DomainNotAllowed
 from snoozehire.contracts.jobs import PortalKind
+from snoozehire.mail.domains import registrable_domain
+from snoozehire.mail.otp import SHARED_HOST_DOMAINS
 
 __all__ = [
     "KNOWN_ATS_HOSTS",
@@ -31,6 +33,7 @@ __all__ = [
     "HostPin",
     "LiveSitesDisabled",
     "Tenant",
+    "employer_domain",
     "host_matches",
     "host_of",
     "is_loopback_host",
@@ -193,6 +196,23 @@ def _normalise_pin(entry: str) -> str:
     return host_of(entry if "://" in entry else f"http://{entry}")
 
 
+def employer_domain(apply_host: str) -> str | None:
+    """The apply host's registrable domain when that whole domain is the employer's own
+    (``www.example.jobs`` -> ``example.jobs``, so its sign-in at ``passport.example.jobs``
+    is reachable). None for a multi-tenant ATS domain (each company is one tenant there;
+    :func:`tenant_of` scopes those) and for a platform that hosts anyone's pages
+    (``docs.google.com``, ``someone.github.io``): there the exact host stays the pin.
+    The same rule scopes OTP senders (:func:`snoozehire.mail.otp.otp_sender_domains`)."""
+    domain = registrable_domain(apply_host)
+    if domain is None or domain in SHARED_HOST_DOMAINS:
+        return None
+    ats_domains = [h for hosts in KNOWN_ATS_HOSTS.values() for h in hosts]
+    ats_domains += [*PATH_TENANT_HOSTS, *_SUBDOMAIN_TENANTS]
+    if any(host_matches(domain, d) or host_matches(d, domain) for d in ats_domains):
+        return None
+    return domain
+
+
 def pins_for_job(
     *,
     apply_url: str,
@@ -202,13 +222,17 @@ def pins_for_job(
     extra_known: Mapping[str, Iterable[str]] | None = None,
 ) -> frozenset[str]:
     """Return the pinned host set for one job (ADR-0005): the allowed hosts, the apply
-    host and the known hosts of the job's own portal. ``pin_all_known`` also pins every
-    other portal's hosts (off by default: they are multi-tenant, so any company's, or an
+    host (widened to the employer's own domain, see :func:`employer_domain`) and the
+    known hosts of the job's own portal. ``pin_all_known`` also pins every other
+    portal's hosts (off by default: they are multi-tenant, so any company's, or an
     attacker's, tenant would be reachable)."""
     pins = {_normalise_pin(h) for h in allowed_hosts}
     apply_host = host_of(apply_url)
     if apply_host:
         pins.add(apply_host)
+        employer = employer_domain(apply_host)
+        if employer is not None:
+            pins.add(employer)
     kinds: set[PortalKind] = {portal}
     if pin_all_known:
         kinds |= {k for k in KNOWN_ATS_HOSTS if k is not PortalKind.LINKEDIN}
