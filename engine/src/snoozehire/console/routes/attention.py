@@ -130,6 +130,8 @@ async def _apply(
             raise _Refused(msg)
         await deps.store.unpark(member, opportunity.id, resolution=note or "resolved in console")
         inputs = {k: v for k, v in (("answer", answer), ("note", note)) if v}
+        # The controller saves an answer under the parked question (ON8, BF11).
+        inputs |= {"reason": parked.reason.value, "detail": parked.detail}
         try:
             await deps.runner.resume_parked(member, opportunity.id, step=parked.step, inputs=inputs)
         except Exception:

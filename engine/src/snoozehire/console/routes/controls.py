@@ -17,6 +17,7 @@ from snoozehire.contracts.policy import ModuleName, PauseReason
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import get_console
+from ..ports import RunRefused
 from ..web import flash, form_str, render, see_other
 
 __all__ = ["notify_member", "router"]
@@ -108,7 +109,18 @@ async def _run(
                 reason=f"paused:{paused.value}",
             )
             return f"{module.value} is paused ({paused.value}); resume it first.", False
-        run_id = await deps.runner.run_now(member, module)
+        try:
+            run_id = await deps.runner.run_now(member, module)
+        except RunRefused as exc:
+            await audit(
+                request,
+                principal,
+                "console.run_now",
+                target=scope,
+                outcome="refused",
+                reason=exc.message[:300],
+            )
+            return f"Nothing started: {exc.message}", False
         await audit(request, principal, "console.run_now", target=scope, details={"run_id": run_id})
         return f"Started a run of {scope} ({run_id}).", True
     if action == "pause":

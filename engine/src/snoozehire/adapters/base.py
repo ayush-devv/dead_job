@@ -57,6 +57,7 @@ from .forms import (
 )
 
 __all__ = [
+    "NEEDS_ANSWER_PREFIX",
     "BaseFormAdapter",
     "FillProgress",
     "ScriptStep",
@@ -66,6 +67,7 @@ __all__ = [
     "answer_text",
     "fill_fields",
     "match_choice",
+    "needs_answer_question",
     "outcome_from_submit",
     "report_from",
 ]
@@ -77,6 +79,9 @@ _NEXT_TEXT = re.compile(
     r"^(next|continue|save (and|&) continue|continue to next step|review|review your application|proceed)$",
     re.I,
 )
+NEEDS_ANSWER_PREFIX = "no saved answer for: "
+"""How a ``needs_answer`` park names its question (``ParkInfo.detail``, BF11, ON8)."""
+
 _YES = frozenset({"yes", "y", "true"})
 _NO = frozenset({"no", "n", "false"})
 
@@ -106,7 +111,7 @@ def report_from(progress: FillProgress, *, ready: bool) -> FillReport:
         first = progress.unanswered[0]
         park = ParkInfo(
             reason=ParkReason.NEEDS_ANSWER,
-            detail=f"no saved answer for: {first.text[:200]}",
+            detail=f"{NEEDS_ANSWER_PREFIX}{first.text[:200]}",
             action="answer the question once; it is saved for next time (ON8)",
             step="fill",
         )
@@ -117,6 +122,17 @@ def report_from(progress: FillProgress, *, ready: bool) -> FillReport:
         ready_to_submit=clean,
         park=park,
     )
+
+
+def needs_answer_question(detail: str) -> str | None:
+    """The question a ``needs_answer`` park asks, from its ``ParkInfo.detail``: the
+    tier-1 form (:data:`NEEDS_ANSWER_PREFIX` plus the question) or a tier-2 run's own
+    one-line detail. None when the detail names no question."""
+    text = detail.strip()
+    if text.lower().startswith(NEEDS_ANSWER_PREFIX):
+        text = text[len(NEEDS_ANSWER_PREFIX) :].strip()
+    text = " ".join(text.split())
+    return text[:500] or None
 
 
 async def act(ctx: ApplyContext, request: ActInput) -> ActOutput:

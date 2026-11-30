@@ -6,9 +6,11 @@ console's ports on the real engine: the SQL store, policy, audit log and vault, 
 
 * :class:`FileMemberDirectory`: members in ``<data_dir>/members.json`` (TM6);
 * :class:`FileConfigStore`: each member's validated YAML config (G1, G2);
-* :class:`EngineRunController`: "run now" and "resume parked" run the job workflow in
-  the console's process (laptop mode), with the kill switch, pauses, caps and run
-  windows checked again by the workflow and the policy layer;
+* :class:`EngineRunController`: "run now" runs any module through the spine's ticker
+  (kill switch, pause and run window checked again) and queues apply jobs on the
+  durable spine (inline when the runtime is not running); "resume parked" saves a
+  ``needs_answer`` answer to the Q&A bank, then hands the job back; a failed
+  background run is logged, audited and alerted;
 * :class:`EngineResumeImporter`: resume upload -> fact bank (ON1, ON2);
 * :class:`EngineHealthProbe`: store, mailbox and Claude token checks (ON7);
 * the notification dispatcher (E6, H7): the console log plus the ``email`` channel to
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 from collections.abc import AsyncGenerator, Coroutine, Mapping, Sequence
@@ -35,10 +38,11 @@ import yaml
 from filelock import FileLock
 from sqlalchemy import text
 
+from snoozehire.adapters.base import needs_answer_question
 from snoozehire.config import FileConfigProvider
 from snoozehire.config.paths import DATABASE_FILE, kek_path, member_dir
 from snoozehire.console.context import ConsoleDeps
-from snoozehire.console.ports import ResumeImportSummary
+from snoozehire.console.ports import ResumeImportSummary, RunRefused
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.console.wiring import default_data_dir
 from snoozehire.contracts._base import MemberId, OpportunityId
@@ -53,13 +57,16 @@ from snoozehire.contracts.connectors import (
     ConnectorHealth,
     MailConnector,
     Notification,
+    NotificationKind,
+    Notifier,
     NotifyResult,
+    Priority,
     SecretStore,
     is_reserved_member_id,
 )
 from snoozehire.contracts.errors import ConfigError
-from snoozehire.contracts.jobs import LifecycleState
-from snoozehire.contracts.policy import ModuleName
+from snoozehire.contracts.jobs import LifecycleState, ParkReason
+from snoozehire.contracts.policy import AuditEvent, ModuleName
 from snoozehire.contracts.resume import ImportFormat, Profile
 from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
@@ -67,6 +74,7 @@ from snoozehire.notify.email_digest import EmailNotifier, InMemoryDigestQueue
 from snoozehire.notify.log import InMemoryNotificationLog
 from snoozehire.profile import import_resume
 from snoozehire.server.keepawake import KeepAwakeController
+from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.vault import open_secret_store
@@ -90,6 +98,8 @@ __all__ = [
     "open_database",
     "server_members",
 ]
+
+_log = logging.getLogger(__name__)
 
 _APPLY_STATES = (LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED)
 _SUFFIX = {
@@ -225,48 +235,202 @@ class FileConfigStore:
         self._provider.save(config)
 
 
-class EngineRunController:
-    """ "Run now" and "resume parked" (H8, H9): queued on the durable spine while the
-    runtime runs (``console serve``), else run inline in this process."""
+_RUN_ORDER: tuple[ScheduledModule, ...] = (
+    ScheduledModule.DISCOVERY,
+    ScheduledModule.COLLECTOR,
+    ScheduledModule.MAIL_MONITOR,
+    ScheduledModule.LINKEDIN_INBOX,
+    ScheduledModule.FOLLOW_UPS,
+    ScheduledModule.APPLY,
+)
+"""What "run everything now" runs, in order: find jobs first, apply last (H8)."""
 
-    def __init__(self, engine: Engine, runtime: EngineRuntime | None = None) -> None:
+_SCHEDULE_FOR: dict[ModuleName, ScheduledModule] = {
+    module: scheduled for scheduled, module in MODULE_FOR.items()
+}
+
+
+async def _no_submit(
+    member_id: MemberId, opportunity_id: OpportunityId, *, run_id: str | None = None
+) -> JobTicket:
+    del member_id, opportunity_id, run_id
+    msg = "apply jobs are run by the controller, not the ticker"
+    raise RuntimeError(msg)
+
+
+class EngineRunController:
+    """ "Run now" and "resume parked" (H8, H9).
+
+    * Every module runs through the spine's ticker, so the kill switch, the module's
+      pause and the run window are checked again (H7, H10); a module that cannot run
+      now is refused with :class:`~snoozehire.console.ports.RunRefused`.
+    * Apply jobs are queued on the durable spine while the runtime runs (``console
+      serve``), else run inline in this process.
+    * Resuming a ``needs_answer`` park first saves the member's answer to their Q&A
+      bank under the parked question (ON8, BF11), so the next run fills it in. On the
+      durable spine the job is queued before this returns, so a failed hand-off raises
+      and the console parks the job again.
+    * A background run that fails is logged, audited and raised as a console alert;
+      :meth:`drain` returns those failures."""
+
+    def __init__(
+        self,
+        engine: Engine,
+        runtime: EngineRuntime | None = None,
+        *,
+        notifier: Notifier | None = None,
+    ) -> None:
         self._engine = engine
         self._runtime = runtime
+        self._notifier = notifier
         self._tasks: set[asyncio.Task[object]] = set()
+        self._failures: list[BaseException] = []
+        self._ticker = (
+            runtime.spine.ticker
+            if runtime is not None
+            else Ticker(engine.services, _no_submit, engine.modules.runners())
+        )
 
-    def _spawn(self, coro: Coroutine[object, object, object]) -> None:
+    # ------------------------------------------------------------------ background runs
+
+    def _spawn(
+        self, coro: Coroutine[object, object, object], *, member_id: MemberId, what: str
+    ) -> None:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda done: self._finished(done, member_id, what))
+
+    def _finished(self, task: asyncio.Task[object], member_id: MemberId, what: str) -> None:
+        self._tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        self._failures.append(exc)
+        _log.error("%s for %s failed", what, member_id, exc_info=exc)
+        report = asyncio.ensure_future(self._report_failure(member_id, what, exc))
+        self._tasks.add(report)
+        report.add_done_callback(self._tasks.discard)
+
+    async def _report_failure(self, member_id: MemberId, what: str, exc: BaseException) -> None:
+        """Audit the failure and tell the member (console first, E6). Only the error
+        type is recorded: an exception message can carry page text (SEC1)."""
+        error = type(exc).__name__
+        try:
+            await self._engine.audit.record(
+                AuditEvent(
+                    member_id=member_id,
+                    actor="engine",
+                    action="console.run.failed",
+                    target=what,
+                    outcome="failed",
+                    reason=error,
+                )
+            )
+            if self._notifier is not None:
+                await self._notifier.notify(
+                    Notification(
+                        member_id=member_id,
+                        kind=NotificationKind.OTHER,
+                        priority=Priority.HIGH,
+                        title=f"{what.capitalize()} failed"[:200],
+                        body=f"The run stopped with an error ({error}). Nothing was "
+                        "retried; the engine log has the details.",
+                    )
+                )
+        except Exception:
+            _log.exception("could not report the failed %s for %s", what, member_id)
+
+    async def drain(self) -> list[BaseException]:
+        """Wait for every background run (tests, shutdown); returns the failures since
+        the last drain (each one was already logged, audited and alerted)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        failures, self._failures = self._failures, []
+        return failures
+
+    # ------------------------------------------------------------------ runs
 
     @property
     def durable(self) -> bool:
         """True when jobs go to the DBOS spine (H3)."""
         return self._runtime is not None and self._runtime.running
 
+    async def _ensure_tools(self) -> None:
+        if not self._engine.tool_server.running:
+            await self._engine.start()  # tier-2 runs need the tool server
+
     async def _run_one(self, member_id: MemberId, opportunity_id: OpportunityId) -> bool:
         """Queue or run one job; False when the run stopped (kill switch, pause)."""
         if self._runtime is not None and self._runtime.running:
             await self._runtime.submit(member_id, opportunity_id)
             return True
-        if not self._engine.tool_server.running:
-            await self._engine.start()  # tier-2 runs need the tool server
+        await self._ensure_tools()
         report = await self._engine.run_job(member_id, opportunity_id)
         return report.status is not JobRunStatus.STOPPED
 
-    async def _apply_all(self, member_id: MemberId, run_id: str) -> None:
-        del run_id
+    async def _apply_all(self, member_id: MemberId) -> bool:
         store = self._engine.store
         for opp in await store.list_for_member(member_id, states=_APPLY_STATES, parked=False):
             if not await self._run_one(member_id, opp.id):
+                return False
+        return True
+
+    async def _run_modules(
+        self, member_id: MemberId, modules: Sequence[ScheduledModule], run_id: str
+    ) -> None:
+        for module in modules:
+            if module is ScheduledModule.APPLY:
+                if not await self._apply_all(member_id):
+                    return
+                continue
+            report = await self._ticker.tick(member_id, module, self._engine.services.clock())
+            _log.info("%s: %s %s %s", run_id, module.value, report.status, report.detail)
+            if report.status == "stopped":
                 return
 
     async def run_now(self, member_id: MemberId, module: ModuleName | None) -> str:
-        """Queue the apply run now; other modules run on their schedules (spine)."""
+        """Run ``module`` now (None: every module, discovery first and apply last).
+
+        Raises :class:`~snoozehire.console.ports.RunRefused` when nothing can run now:
+        the kill switch, a pause or the run window blocks it, or no runner exists."""
+        wanted = _RUN_ORDER if module is None else (_SCHEDULE_FOR[module],)
+        runnable = self._ticker.modules()
+        allowed: list[ScheduledModule] = []
+        refused: list[str] = []
+        for scheduled in wanted:
+            if scheduled not in runnable:
+                refused.append(f"{scheduled.value}: not available on this engine")
+                continue
+            blocked = await self._ticker.check(member_id, scheduled)
+            if blocked is not None:
+                refused.append(f"{scheduled.value}: {blocked.detail}")
+                continue
+            allowed.append(scheduled)
+        if not allowed:
+            raise RunRefused("; ".join(refused))
         run_id = f"run-{uuid.uuid4().hex[:12]}"
-        if module in (None, ModuleName.APPLY):
-            self._spawn(self._apply_all(member_id, run_id))
+        names = ", ".join(m.value for m in allowed)
+        self._spawn(
+            self._run_modules(member_id, allowed, run_id),
+            member_id=member_id,
+            what=f"run now ({names})",
+        )
         return run_id
+
+    # ------------------------------------------------------------------ resume (H9)
+
+    async def _save_answer(self, member_id: MemberId, question: str, answer: str) -> None:
+        """Save the member's answer for ``question`` (ON8). It replaces a saved answer
+        for the same question: the member just answered this very question (BF10)."""
+
+        def save() -> None:
+            bank = self._engine.qa_banks.load(member_id)
+            bank.add(question, answer, overwrite=True)
+            self._engine.qa_banks.save(bank)
+
+        await asyncio.to_thread(save)
 
     async def resume_parked(
         self,
@@ -276,14 +440,27 @@ class EngineRunController:
         step: str | None,
         inputs: Mapping[str, str],
     ) -> None:
-        """Continue the resolved job; the workflow skips finished steps (H9)."""
-        del step, inputs  # the workflow re-plans from the stored state
-        self._spawn(self._run_one(member_id, opportunity_id))
+        """Continue the resolved job; the workflow skips finished steps (H9).
 
-    async def drain(self) -> None:
-        """Wait for every queued run (tests, shutdown)."""
-        while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        ``inputs`` may carry ``answer`` with the park's ``reason`` and ``detail``: for a
+        ``needs_answer`` park the answer is saved first. Raises when the job could not
+        be handed over (the console then parks it again)."""
+        del step  # the workflow re-plans from the stored state
+        answer = inputs.get("answer", "").strip()
+        if answer and inputs.get("reason") == ParkReason.NEEDS_ANSWER.value:
+            question = needs_answer_question(inputs.get("detail", ""))
+            if question is None:
+                msg = "the parked job does not say which question to answer"
+                raise ValueError(msg)
+            await self._save_answer(member_id, question, answer)
+        if self.durable:
+            assert self._runtime is not None  # noqa: S101 - durable implies a runtime
+            await self._runtime.submit(member_id, opportunity_id)
+            return
+        await self._ensure_tools()
+        self._spawn(
+            self._run_one(member_id, opportunity_id), member_id=member_id, what="resumed job"
+        )
 
 
 class EngineResumeImporter:
@@ -309,6 +486,7 @@ class EngineResumeImporter:
                 import_resume, path, member_id=member_id, version=version
             )
         except Exception as exc:
+            path.unlink(missing_ok=True)  # an unreadable upload is not kept (PV3)
             msg = f"could not read {file_name}: {exc}"
             raise ValueError(msg) from exc
         saved = await self._engine.fact_banks.save(result.fact_bank)
@@ -454,7 +632,7 @@ def build_console(
         secrets=vault,
         members=members,
         configs=configs,
-        runner=EngineRunController(engine, runtime),
+        runner=EngineRunController(engine, runtime, notifier=relay),
         resumes=EngineResumeImporter(engine),
         health=EngineHealthProbe(engine),
         notifications=log,

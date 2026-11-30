@@ -34,6 +34,7 @@ __all__ = [
     "ResumeImportSummary",
     "ResumeImporter",
     "RunController",
+    "RunRefused",
     "SignInLauncher",
 ]
 
@@ -72,13 +73,23 @@ class ConfigStore(Protocol):
         ...
 
 
+class RunRefused(Exception):
+    """A run the controller will not start now; ``message`` says why (H7, H8, H10)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 @runtime_checkable
 class RunController(Protocol):
     """Starts runs and resumes parked jobs (H8, H9). Implemented by the spine, which
     enforces the kill switch, pauses and run windows again (the console checks first)."""
 
     async def run_now(self, member_id: MemberId, module: ModuleName | None) -> str:
-        """Queue a run of ``module`` (None: every module) now; returns a run ID."""
+        """Queue a run of ``module`` (None: every module) now; returns a run ID.
+        Raises :class:`RunRefused` when nothing can run now (kill switch, pause, run
+        window, no runner)."""
         ...
 
     async def resume_parked(
@@ -90,7 +101,8 @@ class RunController(Protocol):
         inputs: Mapping[str, str],
     ) -> None:
         """Continue a resolved job from ``step`` without redoing finished steps (H9).
-        ``inputs`` carries what the member supplied, e.g. ``{"answer": "..."}``."""
+        ``inputs`` carries what the member supplied, e.g. ``{"answer": "..."}``, with
+        the park's ``reason`` and ``detail``. Raises when the job was not handed over."""
         ...
 
 

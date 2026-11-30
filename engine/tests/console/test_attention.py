@@ -74,7 +74,10 @@ def test_resume_unparks_and_hands_step_to_spine(laptop: TestClient, env: Env) ->
     stored = asyncio.run(env.store.get("asha", opp.id))
     assert stored is not None
     assert stored.parked is None
-    assert env.runner.resumed == [("asha", opp.id, "fill_form", {"note": "signed in again"})]
+    park = {"reason": "sign_in_required", "detail": "the portal asked to sign in"}
+    assert env.runner.resumed == [
+        ("asha", opp.id, "fill_form", {"note": "signed in again", **park})
+    ]
     assert "console.attention.resume" in env.actions()
 
 
@@ -90,7 +93,12 @@ def test_resume_needs_answer_requires_answer(laptop: TestClient, env: Env) -> No
         f"/attention/{opp.id}/resolve",
         data={"action": "resume", "answer": "30 days", "csrf_token": token},
     )
-    assert env.runner.resumed[0][3] == {"answer": "30 days"}
+    # The answer goes with the park's reason and question, so it is saved (ON8).
+    assert env.runner.resumed[0][3] == {
+        "answer": "30 days",
+        "reason": "needs_answer",
+        "detail": "the portal asked to sign in",
+    }
 
 
 def test_resume_is_refused_while_kill_switch_is_on(laptop: TestClient, env: Env) -> None:
