@@ -15,15 +15,17 @@ TM9, BF2, BF4).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from snoozehire.browser.evidence import EvidenceStore
-from snoozehire.browser.linkedin import LinkedInMeter
+from snoozehire.browser.linkedin import LinkedInMeter, is_linkedin_host
 from snoozehire.browser.runtime import BrowserRuntime
 from snoozehire.browser.services import (
     AccountLookup,
@@ -31,7 +33,7 @@ from snoozehire.browser.services import (
     ProvenanceAtsGate,
     StoreApplyEvents,
 )
-from snoozehire.browser.session import SessionDeps
+from snoozehire.browser.session import GatedSession, SessionDeps
 from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
@@ -49,6 +51,8 @@ from snoozehire.mail.otp import otp_sender_domains
 from snoozehire.mcp.runs import ActiveRuns
 
 __all__ = ["BrowserSessionFactory", "RunSessionProvider", "SessionServices"]
+
+_log = logging.getLogger(__name__)
 
 
 def _no_mail(member_id: MemberId) -> MailConnector | None:
@@ -94,6 +98,8 @@ class BrowserSessionFactory:
         """Apply sessions open per member (the browser mode only changes at zero)."""
         self._visible_hosts: dict[MemberId, set[str]] = {}
         """Sites that dropped the member's background browser (opened visible since)."""
+        self._no_display: set[MemberId] = set()
+        """Members whose visible browser could not start (no display): never switched."""
 
     def browser_settings(self, member_id: MemberId) -> BrowserSettings:
         """The browser settings of one member's runtime (raises when the member has no
@@ -118,17 +124,22 @@ class BrowserSessionFactory:
         (headless when configured) once nothing else is using a visible one."""
         return await self._runtime_for(member_id, visible=False)
 
-    async def _runtime_for(self, member_id: MemberId, *, visible: bool) -> BrowserRuntime:
+    async def _runtime_for(
+        self, member_id: MemberId, *, visible: bool, reserve: bool = False
+    ) -> BrowserRuntime:
         """The member's runtime, visible when ``visible`` and the member runs headless
         with ``headed_fallback`` (a site that drops headless browsers). The one profile
         allows one browser, so the mode only changes while no session or tab is open;
-        otherwise the running browser is used as it is."""
+        otherwise the running browser is used as it is. ``reserve`` counts an apply
+        session as open before the lock is released, so no other caller can switch the
+        mode under the session being opened (release it with :meth:`_release`)."""
         async with self._lock:
             settings = self.browser_settings(member_id)
             switchable = (
                 settings.mode is not BrowserMode.CDP
                 and settings.headless
                 and settings.headed_fallback
+                and member_id not in self._no_display
             )
             want_headless = settings.headless and not (visible and switchable)
             runtime = self._runtimes.get(member_id)
@@ -144,14 +155,39 @@ class BrowserSessionFactory:
                 runtime = None
             if runtime is None:
                 self.claim_cdp(member_id, settings)
-                runtime = BrowserRuntime(
-                    settings.model_copy(update={"headless": want_headless}),
-                    member_id=member_id,
-                    data_dir=self._data_dir,
-                )
-                await runtime.start()
+                runtime = await self._start(member_id, settings, headless=want_headless)
                 self._runtimes[member_id] = runtime
+            if reserve:
+                self._open[member_id] = self._open.get(member_id, 0) + 1
             return runtime
+
+    async def _start(
+        self, member_id: MemberId, settings: BrowserSettings, *, headless: bool
+    ) -> BrowserRuntime:
+        """Start a runtime in the given mode. A visible fallback that cannot start (no
+        display on this machine) falls back to the member's background browser, and the
+        member is not switched again: the job then parks as before (BF5)."""
+        runtime = BrowserRuntime(
+            settings.model_copy(update={"headless": headless}),
+            member_id=member_id,
+            data_dir=self._data_dir,
+        )
+        try:
+            await runtime.start()
+        except Exception:
+            if headless or not settings.headless:
+                raise
+            _log.warning("the visible browser could not start; staying in the background")
+            with contextlib.suppress(Exception):
+                await runtime.stop()
+            self._no_display.add(member_id)
+            runtime = BrowserRuntime(settings, member_id=member_id, data_dir=self._data_dir)
+            await runtime.start()
+        return runtime
+
+    def _release(self, member_id: MemberId) -> None:
+        """One apply session of ``member_id`` closed (see ``reserve``)."""
+        self._open[member_id] = max(self._open.get(member_id, 1) - 1, 0)
 
     def needs_visible(self, member_id: MemberId, host: str) -> bool:
         """True for a site that dropped this member's background browser before."""
@@ -161,11 +197,14 @@ class BrowserSessionFactory:
         """:class:`~snoozehire.browser.services.VisibleRetry`: open ``job``'s site in the
         visible browser from now on (a bot wall or CAPTCHA met in the background one).
         False when the member does not run headless, turned the fallback off, runs a
-        worker browser (CDP), or the site already opens visibly."""
+        worker browser (CDP), the site already opens visibly, or the site is LinkedIn
+        (S7: a wall there is never retried around, like the handoff)."""
         settings = self.browser_settings(job.member_id)
         host = (urlsplit(job.apply_url).hostname or "").lower()
         if (
             not host
+            or is_linkedin_host(host)
+            or job.member_id in self._no_display
             or settings.mode is BrowserMode.CDP
             or not settings.headless
             or not settings.headed_fallback
@@ -215,31 +254,54 @@ class BrowserSessionFactory:
         CAPTCHA or sign-in page raises ``Parked`` / ``Blocked`` before any step (BF5)."""
         return self._session(job)
 
+    def _deps_for(self, job: ApplyJob, runtime: BrowserRuntime) -> SessionDeps:
+        """:meth:`deps` with the mode the runtime actually runs in: a visible fallback
+        window of a headless member hands checks to the member (BF5 handoff) and is
+        never taken for the background browser."""
+        deps = self.deps(job)
+        if deps.settings.headless == runtime.headless:
+            return deps
+        return replace(
+            deps, settings=deps.settings.model_copy(update={"headless": runtime.headless})
+        )
+
+    async def _open_reserved(
+        self, job: ApplyJob, *, visible: bool
+    ) -> tuple[BrowserRuntime, GatedSession]:
+        """A runtime in the wanted mode and a session on it, counted as open."""
+        member = job.member_id
+        runtime = await self._runtime_for(member, visible=visible, reserve=True)
+        try:
+            session = await runtime.open_session(job, self._deps_for(job, runtime))
+        except BaseException:
+            self._release(member)
+            raise
+        return runtime, session
+
     @asynccontextmanager
     async def _session(self, job: ApplyJob) -> AsyncGenerator[ApplySession]:
         member = job.member_id
         host = (urlsplit(job.apply_url).hostname or "").lower()
-        visible = self.needs_visible(member, host)
-        runtime = await self._runtime_for(member, visible=visible)
-        session = await runtime.open_session(job, self.deps(job))
-        self._open[member] = self._open.get(member, 0) + 1
+        runtime, opened = await self._open_reserved(job, visible=self.needs_visible(member, host))
+        session: GatedSession | None = opened
         try:
             try:
-                await session.goto(job.apply_url)
-            except HeadlessRefused:
-                # The site drops the background browser: open the job again in the
-                # standard, visible window (never a disguised one, BF5) and remember the
-                # site. When the browser is busy, or the member turned this off, the job
-                # parks as before.
-                await session.close()
-                self._open[member] -= 1
-                self._visible_hosts.setdefault(member, set()).add(host)
-                runtime = await self._runtime_for(member, visible=True)
-                session = await runtime.open_session(job, self.deps(job))
-                self._open[member] += 1
-                if runtime.headless:
-                    raise
-                await session.goto(job.apply_url)
+                try:
+                    await opened.goto(job.apply_url)
+                except HeadlessRefused:
+                    # The site drops the background browser: open the job again in the
+                    # standard, visible window (never a disguised one, BF5) and remember
+                    # the site. When the browser is busy, or the member turned this off,
+                    # the job parks as before.
+                    session = None
+                    self._release(member)
+                    await opened.close()
+                    self._visible_hosts.setdefault(member, set()).add(host)
+                    runtime, opened = await self._open_reserved(job, visible=True)
+                    session = opened
+                    if runtime.headless:
+                        raise
+                    await opened.goto(job.apply_url)
             except DomainNotAllowed as exc:
                 # The apply link redirects off the job's pinned hosts (a shortlink, a
                 # redirector): the gate left that page; the member checks the link (S3).
@@ -249,10 +311,11 @@ class BrowserSessionFactory:
                     action="check the apply link and apply by hand",
                     step="apply",
                 ) from exc
-            yield session
+            yield opened
         finally:
-            self._open[member] = max(self._open.get(member, 1) - 1, 0)
-            await session.close()
+            if session is not None:
+                self._release(member)
+                await session.close()
 
     async def close(self) -> None:
         """Stop every member browser this factory started."""

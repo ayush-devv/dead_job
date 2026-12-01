@@ -100,12 +100,29 @@ def _text_of(html: str) -> str:
     return " ".join(text.split())
 
 
+_RENDERED_CLOSED = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"no longer accepting applications",
+        r"(?:this|the) (?:job|position|posting|role|requisition|vacancy|opening) "
+        r"(?:has been |is )?(?:closed|filled|expired|removed|no longer (?:available|open))",
+        r"applications? (?:for this (?:job|position|role) )?(?:are |is )?(?:now )?closed",
+        r"we(?:'re| are) no longer accepting applications",
+    )
+)
+"""Closed-job phrases for a rendered page: job-specific only. The generic ones the
+posting check uses ("no longer active") also match an expired link or a similar-jobs
+widget on a live posting's page."""
+
+
 def closed_notice(html: str, portal: PortalKind) -> str | None:
     """The "no longer accepting applications" phrase a rendered page shows (BF1), or
     None. For a page the browser rendered: some careers sites draw the notice with
-    JavaScript, so a plain fetch of the page never sees it."""
+    JavaScript, so a plain fetch of the page never sees it. Only job-specific phrases
+    count (:data:`_RENDERED_CLOSED`, plus the portal's own)."""
     text = _text_of(html)[:50_000]
-    for sign in closed_signs_for(portal):
+    portal_signs = tuple(re.compile(p, re.IGNORECASE) for p in _PORTAL_CLOSED.get(portal, ()))
+    for sign in (*portal_signs, *_RENDERED_CLOSED):
         match = sign.search(text)
         if match is not None:
             return match.group(0)

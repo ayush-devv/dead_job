@@ -3,6 +3,7 @@ signs in on, and only for that employer."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -252,3 +253,58 @@ async def test_the_employers_own_domain_is_allowed_and_the_run_continues(
         assert len(h.executor.jobs) == 1  # the member decides
         assert approvals == []
         assert report.status is JobRunStatus.PARKED
+
+
+def test_a_refused_side_link_never_hides_a_park_that_waits_on_the_member() -> None:
+    record = RunRecord()
+    record.parks.append(
+        ParkJobInput(reason=ParkReason.SENSITIVE_FIELD, detail="asks for a passport number")
+    )
+    outcome = _outcome([IDP_HOST], record)
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.SENSITIVE_FIELD
+
+
+@pytest.mark.parametrize(
+    "host", ["accounts.google.com", "appleid.apple.com", "www.facebook.com", "github.com"]
+)
+def test_social_sign_ins_are_never_offered(host: str) -> None:
+    assert approvable_domain(host) is None
+
+
+class _BrokenNotifier:
+    name = "broken"
+
+    async def notify(self, notification: object) -> object:
+        msg = "webhook down"
+        raise RuntimeError(msg)
+
+
+async def test_a_failed_alert_never_breaks_an_automatic_allow(
+    tmp_path: Path,
+    asha_config: SnoozeHireConfig,
+    asha_fact_bank: FactBank,
+    asha_profile: Profile,
+    sample_posting: JobPosting,
+) -> None:
+    autonomy = asha_config.autonomy.model_copy(update={"allow_employer_domains": True})
+    h = Harness(
+        tmp_path,
+        asha_config.model_copy(update={"autonomy": autonomy}),
+        asha_fact_bank,
+        asha_profile,
+    )
+    route = ApplyRoute(
+        kind=ApplyRouteKind.EXTERNAL_PORTAL,
+        url="https://www.example.jobs/en/jobs/1/sde",
+        portal=PortalKind.UNKNOWN,
+    )
+    opp = await h.eligible(sample_posting.model_copy(update={"apply_route": route}))
+    h.script_good_run()
+    h.executor.queue(_refused_outcome(), submitted())
+    services = replace(h.services(), notifier=_BrokenNotifier())  # type: ignore[arg-type]
+
+    report = await JobWorkflow(services).run("asha", opp.id)
+
+    assert report.status is JobRunStatus.SUBMITTED  # the apply step went on
+    assert await services.site_approvals().for_site("asha", "example.jobs") == ["example.dev"]

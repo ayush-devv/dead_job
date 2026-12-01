@@ -36,7 +36,17 @@ __all__ = [
 ]
 
 MAX_APPROVALS_PER_SITE = 8
-_NEVER = ("linkedin.com", "licdn.com")
+_NEVER = (
+    "linkedin.com",
+    "licdn.com",
+    # Social sign-ins: the engine never signs in with the member's own accounts there.
+    "accounts.google.com",
+    "appleid.apple.com",
+    "facebook.com",
+    "x.com",
+    "twitter.com",
+    "github.com",
+)
 
 
 class SiteApprovals(ContractModel):

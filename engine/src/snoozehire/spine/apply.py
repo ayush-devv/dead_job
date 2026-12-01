@@ -473,11 +473,15 @@ def _untraced_park(observed: ObservedSession | None) -> ApplyOutcome | None:
 def _refused_site(observed: object, record: RunRecord) -> ApplyOutcome | None:
     """ADR-0005, approve once: the apply flow went to a site outside the job's pins (the
     browser refused it). The newest refused host that may be allowed at all is named in
-    the park, taken from the browser's record and never from the model's words (S3). A
-    question the run asked the member still comes first."""
+    the park, taken from the browser's record and never from the model's words (S3). It
+    replaces only a park that says the run could not go on (sign-in, unsure, stuck);
+    one that waits on the member (a question, a sensitive field, a check) comes first,
+    so a refused side link never hides the real reason."""
     if not isinstance(observed, RefusedNavigations):
         return None
-    if any(park.question is not None for park in record.parks):
+    if any(
+        park.question is not None or park.reason not in _SITE_PARK_REPLACES for park in record.parks
+    ):
         return None
     for host in reversed(observed.refused_hosts):
         if approvable_domain(host) is None:
@@ -843,7 +847,7 @@ class AgentApplyExecutor:
                     kept = await recorder.keep_evidence(f"end-of-run-{tier.value}")
                     closed = await recorder.closed_notice(job.portal)
             outcome = outcome_from_run(record, result, recorder)
-            if closed is not None and outcome.status in {ApplyStatus.PARKED, ApplyStatus.FAILED}:
+            if closed is not None and _closable(outcome):
                 # BF1: the page itself says the posting is closed (seen live: a careers
                 # site drew "no longer accepting applications" with JavaScript, which the
                 # posting check's plain fetch never saw). Closed, not a park.
@@ -1116,6 +1120,17 @@ def _closed(outcome: ApplyOutcome) -> bool:
 
 _WALLS = frozenset({ParkReason.BOT_WALL, ParkReason.CAPTCHA})
 
+_SITE_PARK_REPLACES = frozenset(
+    {
+        ParkReason.SIGN_IN_REQUIRED,
+        ParkReason.LOW_CONFIDENCE,
+        ParkReason.OTHER,
+        ParkReason.STUCK,
+        ParkReason.UNKNOWN_PORTAL,
+    }
+)
+"""A model's park a refused site may replace: the run could not go on there."""
+
 
 def _engine_wall(outcome: ApplyOutcome) -> bool:
     """A bot wall or CAPTCHA the engine itself met (never only a model's word, S3)."""
@@ -1125,4 +1140,30 @@ def _engine_wall(outcome: ApplyOutcome) -> bool:
         and park is not None
         and park.reason in _WALLS
         and not park.detail.startswith(MODEL_REPORT_LABEL)
+    )
+
+
+_STOPPED_UNSURE = frozenset(
+    {
+        ParkReason.LOW_CONFIDENCE,
+        ParkReason.STUCK,
+        ParkReason.OTHER,
+        ParkReason.UNKNOWN_PORTAL,
+        ParkReason.SELECTOR_BROKEN,
+        ParkReason.ADAPTER_FAILED,
+    }
+)
+"""Parks a closed-job notice on the page may replace: the run just could not go on.
+Never a park that waits on the member (a question, a check, a site to allow)."""
+
+
+def _closable(outcome: ApplyOutcome) -> bool:
+    """True when a closed-job notice on the final page decides the outcome (BF1)."""
+    if outcome.status is ApplyStatus.FAILED:
+        return True
+    park = outcome.park
+    return (
+        outcome.status is ApplyStatus.PARKED
+        and park is not None
+        and (park.reason in _STOPPED_UNSURE)
     )

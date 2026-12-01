@@ -905,3 +905,35 @@ async def test_a_wall_in_the_visible_browser_too_parks(job: ApplyJob) -> None:
     assert outcome.park is not None
     assert outcome.park.reason is ParkReason.BOT_WALL
     assert len(fallback.jobs) == 2  # once, never twice
+
+
+@pytest.mark.parametrize(
+    ("page", "closed"),
+    [
+        ("<p>This job is no longer accepting applications.</p>", True),
+        ("<p>This position has been filled.</p>", True),
+        ("<p>This link is no longer active. Request a new one.</p>", False),  # not the job
+        ("<aside>Similar jobs: this offer is no longer available</aside>", False),
+    ],
+)
+def test_only_job_specific_phrases_close_a_job(page: str, closed: bool) -> None:
+    from snoozehire.browser.posting import closed_notice
+
+    assert (closed_notice(page, PortalKind.UNKNOWN) is not None) is closed
+
+
+async def test_a_closed_notice_never_replaces_a_question_for_the_member(job: ApplyJob) -> None:
+    sessions = FakeSessions(lambda j: _ClosedPage(j.member_id, j.opportunity_id))
+    t2 = Tier2(sessions)
+    park = ToolCall(
+        ToolName.PARK_JOB,
+        {
+            "reason": "needs_answer",
+            "detail": "a question",
+            "question": {"text": "Notice period?"},
+        },
+    )
+    outcome = await t2.executor.apply(job, driver=t2.driver(GET_JOB, OBSERVE, park))
+    assert outcome.status is ApplyStatus.PARKED
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.NEEDS_ANSWER

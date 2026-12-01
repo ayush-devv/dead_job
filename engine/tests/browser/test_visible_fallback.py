@@ -11,6 +11,7 @@ import pytest
 
 from snoozehire.app import sessions as sessions_module
 from snoozehire.app.sessions import BrowserSessionFactory, SessionServices
+from snoozehire.browser.session import SessionDeps
 from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts.adapters import ApplyJob
 from snoozehire.contracts.errors import HeadlessRefused
@@ -22,9 +23,10 @@ REFUSING = "careers.globex.example"
 
 
 class FakeSession:
-    def __init__(self, runtime: FakeRuntime, job: ApplyJob) -> None:
+    def __init__(self, runtime: FakeRuntime, job: ApplyJob, deps: object) -> None:
         self.runtime = runtime
         self.job = job
+        self.deps = deps
         self.closed = False
 
     async def goto(self, url: str) -> None:
@@ -38,6 +40,7 @@ class FakeSession:
 
 class FakeRuntime:
     started: ClassVar[list[FakeRuntime]] = []
+    no_display: ClassVar[bool] = False
 
     def __init__(self, settings: BrowserSettings, **kwargs: Any) -> None:
         self.settings = settings
@@ -53,18 +56,22 @@ class FakeRuntime:
         return not self.busy
 
     async def start(self) -> None:
+        if FakeRuntime.no_display and not self.headless:
+            msg = "Missing X server or $DISPLAY"
+            raise RuntimeError(msg)
         FakeRuntime.started.append(self)
 
     async def stop(self) -> None:
         self.stopped = True
 
     async def open_session(self, job: ApplyJob, deps: object) -> FakeSession:
-        return FakeSession(self, job)
+        return FakeSession(self, job, deps)
 
 
 @pytest.fixture
 def factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BrowserSessionFactory:
     FakeRuntime.started = []
+    FakeRuntime.no_display = False
     monkeypatch.setattr(sessions_module, "BrowserRuntime", FakeRuntime)
     settings = BrowserSettings(mode=BrowserMode.EPHEMERAL, headless=True, live=True)
     services = SessionServices(
@@ -138,3 +145,36 @@ async def test_the_member_can_turn_the_visible_fallback_off(
         async with factory.open(_job(tmp_path, REFUSING, "opp-1")):
             pass
     assert all(r.headless for r in FakeRuntime.started)
+
+
+async def test_the_visible_window_hands_checks_to_the_member(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    """The session in the visible fallback runs with the visible window's settings, so
+    a CAPTCHA there is handed to the member (BF5 handoff), not parked at once."""
+    async with factory.open(_job(tmp_path, REFUSING, "opp-1")) as session:
+        assert isinstance(session, FakeSession)
+        deps = session.deps
+        assert isinstance(deps, SessionDeps)
+        assert not deps.settings.headless
+
+
+async def test_no_display_keeps_the_background_browser(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    """A machine with no display: the visible launch fails, the background browser
+    comes back and the job parks as before; the member is not switched again."""
+    FakeRuntime.no_display = True
+    with pytest.raises(HeadlessRefused):
+        async with factory.open(_job(tmp_path, REFUSING, "opp-1")):
+            pass
+    assert all(r.headless for r in FakeRuntime.started)
+    assert not factory.prefer_visible(_job(tmp_path, "jobs.initech.example", "opp-2"))
+
+
+def test_linkedin_is_never_retried_in_a_window(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    linkedin = make_job("https://www.linkedin.com/jobs/view/1/", tmp_path)
+    assert not factory.prefer_visible(linkedin)  # S7
+    assert factory.prefer_visible(_job(tmp_path, "jobs.initech.example", "opp-9"))

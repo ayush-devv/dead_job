@@ -66,6 +66,19 @@ class EngineAccounts:
             return found
         return await self._create(member_id, host)
 
+    async def find(self, member_id: str, host: str) -> PortalAccount | None:
+        """The stored account for ``host`` (or a parent domain); never creates one."""
+        return await self._book.find(member_id, host)
+
+    async def sign_up_email(self, member_id: str) -> str | None:
+        """The address a new account would sign up with (an e-mail field filled without
+        making an account, B3)."""
+        try:
+            config = self._configs.get(member_id)
+        except ConfigError:
+            return None
+        return await self._email(member_id, config)
+
     async def confirm(self, member_id: str, host: str) -> bool:
         """The site confirmed the engine-made account kept under ``host`` (B3)."""
         return await self._book.confirm(member_id, host)

@@ -52,6 +52,8 @@ __all__ = [
     "ApplyEvents",
     "AtsGate",
     "ConfirmsAccounts",
+    "FindsAccounts",
+    "KnowsSignUpEmail",
     "ObservedSession",
     "ProvenanceAtsGate",
     "RefusedNavigations",
@@ -142,6 +144,25 @@ class AccountLookup(Protocol):
 
     async def account_for(self, member_id: str, host: str) -> PortalAccount | None:
         """Return the member's account for ``host`` (or a parent domain), or None."""
+        ...
+
+
+@runtime_checkable
+class FindsAccounts(Protocol):
+    """An account lookup that can also look without ever creating one."""
+
+    async def find(self, member_id: str, host: str) -> PortalAccount | None:
+        """The member's stored account for ``host`` (or a parent domain), or None."""
+        ...
+
+
+@runtime_checkable
+class KnowsSignUpEmail(Protocol):
+    """An account lookup that knows the address a new account would sign up with, so an
+    e-mail field can be filled without making an account (B3)."""
+
+    async def sign_up_email(self, member_id: str) -> str | None:
+        """The member's sign-up address, or None."""
         ...
 
 
@@ -253,13 +274,25 @@ class VaultAccountService:
 
     async def account_for(self, member_id: str, host: str) -> PortalAccount | None:
         """See :class:`AccountLookup`; creates one when ``auto_create`` is on."""
+        found = await self.find(member_id, host)
+        if found is not None:
+            return found
+        if self._auto_create and self._email:
+            return await self.create(member_id, host.lower())
+        return None
+
+    async def find(self, member_id: str, host: str) -> PortalAccount | None:
+        """See :class:`FindsAccounts` (in memory)."""
         host = host.lower()
         for (owner, acc_host), account in self._accounts.items():
             if owner == member_id and host_matches(host, acc_host):
                 return account
-        if self._auto_create and self._email:
-            return await self.create(member_id, host)
         return None
+
+    async def sign_up_email(self, member_id: str) -> str | None:
+        """See :class:`KnowsSignUpEmail`."""
+        del member_id
+        return self._email
 
     async def create(
         self, member_id: str, host: str, *, recreate: bool = False

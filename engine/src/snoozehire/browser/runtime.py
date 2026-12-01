@@ -105,10 +105,12 @@ class BrowserRuntime:
         return self._settings.headless
 
     def idle(self) -> bool:
-        """True when no tab shows a page (a stop now interrupts nobody's work)."""
+        """True when no tab shows a page (a stop now interrupts nobody's work). A second
+        tab counts as in use even while blank: it was just opened and is about to load."""
         if self._context is None:
             return True
-        return all(page.url in {"", "about:blank"} for page in self._context.pages)
+        pages = self._context.pages
+        return len(pages) <= 1 and all(page.url in {"", "about:blank"} for page in pages)
 
     @property
     def profile_dir(self) -> Path:

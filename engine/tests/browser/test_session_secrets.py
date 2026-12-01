@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
+from snoozehire.browser.services import VaultAccountService
 from snoozehire.contracts.connectors import PortalAccount, SecretRef
 from snoozehire.contracts.policy import BudgetKind, PolicyRefusal
 from snoozehire.contracts.tools import (
@@ -262,3 +263,28 @@ async def test_every_step_of_an_allowed_sign_in_uses_one_account(harness: Harnes
     )
     tenant_host = tenant._account_host  # pyright: ignore[reportPrivateUsage]
     assert tenant_host("acme.wd5.myworkdayjobs.com") == "acme.wd5.myworkdayjobs.com"
+
+
+async def test_an_email_field_alone_never_makes_an_account(harness: Harness) -> None:
+    """B3, seen live on a guest form: typing the e-mail made an unconfirmed "account".
+    Only a password field makes one; the e-mail is typed from the sign-up address."""
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(
+        update={"portal_sign_in": True, "account_creation": True}
+    )
+    accounts = VaultAccountService(
+        harness.secrets, harness.policy, email="asha.test@example.com", auto_create=True
+    )
+    session = await harness.open("pages/otp.html", deps=harness.deps(accounts=accounts))
+    email = await session.fill_credential(
+        FillCredentialInput(target="css=#username", field=CredentialField.EMAIL)
+    )
+    assert email.ok, email.detail
+    assert await session.page.input_value("#username") == "asha.test@example.com"
+    assert await accounts.find(MEMBER, "127.0.0.1") is None  # no account made
+    password = await session.fill_credential(
+        FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+    )
+    assert password.ok, password.detail
+    made = await accounts.find(MEMBER, "127.0.0.1")
+    assert made is not None  # the password field made it
+    assert str(made.email) == "asha.test@example.com"

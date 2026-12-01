@@ -513,6 +513,21 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **"Try again with a fresh AI budget."** A job parked because its AI budget ran out (`budget_exceeded`, or `stuck` with no budget left) gets that button in Needs attention. It calls `PolicyService.reset_application_budget`: the job's T7 counters start from zero, the usage history stays, and the reset is audited.
   - **Ask once (ON8).** Needs attention lists each question that parked jobs wait on, once, with the jobs that need it. One answer is saved to the Q&A bank and continues all of them (`POST /attention/answer`).
   - Tests: `test_an_engine_wall_is_tried_once_more_in_the_visible_browser`, `engine/tests/browser/test_handoff.py`, `test_a_fresh_budget_starts_a_jobs_t7_counters_again`, `engine/tests/console/test_fresh_budget.py`, `engine/tests/console/test_answer_once.py`.
+- **Review of the day's work (`/code-review high 08f1c9a..HEAD`, 10 findings, all handled).**
+  - **Visible fallback:**
+    - its session runs with the visible window's settings, so a check there is handed to the member instead of parked at once;
+    - a retry that is redirected off the pins still parks with the "apply link leads to" message;
+    - a session is released and closed only when it is open;
+    - a session is counted as open inside the lock, and a second tab counts as busy, so the mode never switches under a LinkedIn read;
+    - with no display, the background browser comes back and that member is not switched again;
+    - LinkedIn is never retried in a window (S7).
+  - **Accounts:**
+    - an account kept for the page's own host is found before the employer-wide key, so no second account is made;
+    - an e-mail or user-name field alone never makes an account (seen live on a guest form). Only a password field does; the e-mail is typed from the sign-up address.
+  - **Automatic allow:** an approval the store refuses means "ask the member"; an alert or audit that fails is logged and the apply step goes on.
+  - **Closed notices:** only job-specific phrases count (not "this link is no longer active"), and they never replace a park waiting on the member.
+  - **Refused sites:** a refused site replaces only a "could not go on" park (sign-in, unsure, stuck), never a question or a sensitive field. Social sign-ins (Google, Apple, Facebook, X, GitHub) are never offered.
+  - **Not changed:** a job moved off LinkedIn ignores approvals for its first run on the new site; the next run, or the automatic allow, uses them.
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
   - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.

@@ -67,6 +67,7 @@ from snoozehire.contracts.connectors import (
     OtpRequest,
     PortalAccount,
     Priority,
+    SecretRef,
     SecretStore,
 )
 from snoozehire.contracts.errors import (
@@ -136,7 +137,14 @@ from .extract import extract_fields
 from .hosts import HostPin, employer_domain, host_matches, host_of, pins_for_job, tenant_of
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
-from .services import AccountLookup, ApplyEvents, AtsGate, ConfirmsAccounts
+from .services import (
+    AccountLookup,
+    ApplyEvents,
+    AtsGate,
+    ConfirmsAccounts,
+    FindsAccounts,
+    KnowsSignUpEmail,
+)
 from .settings import BrowserMode, BrowserSettings
 from .snapshot import (
     CLICK_POINT_JS,
@@ -1965,7 +1973,27 @@ class GatedSession:
             host = host_of(facts.frame_url or self._page.url)
             lookup = self._account_host(host)
             accounts = self._deps.accounts
-            account = await accounts.account_for(self.member_id, lookup) if accounts else None
+            account: PortalAccount | None = None
+            if lookup != host and isinstance(accounts, FindsAccounts):
+                # An account already kept for the page's own host (stored before sign-ins
+                # were kept per employer, or added by the member) is used as it is,
+                # never replaced by a second one under the employer's domain.
+                account = await accounts.find(self.member_id, host)
+                if account is not None:
+                    lookup = account.host
+            stand_in = False
+            if account is None and accounts is not None:
+                if request.field is CredentialField.PASSWORD or not isinstance(
+                    accounts, FindsAccounts
+                ):
+                    account = await accounts.account_for(self.member_id, lookup)
+                else:
+                    # B3: an e-mail or user-name field alone never makes an account (a
+                    # guest form asks for the e-mail too); only a password field does.
+                    account = await accounts.find(self.member_id, lookup)
+                    if account is None and request.field is CredentialField.EMAIL:
+                        account = await self._sign_up_stand_in(accounts, lookup)
+                        stand_in = account is not None
             if account is None or not host_matches(lookup, account.host):
                 return ToolOk(ok=False, detail="no portal account for this host; sign in by hand")
             try:
@@ -1998,10 +2026,18 @@ class GatedSession:
             finally:
                 self._write_window = None
             await self._deps.policy.complete(auth, SideEffectOutcome.DONE)
-            self._account_in_use = account
             self._trace(
                 "fill_credential", target=request.target, facts=facts, value_hint="[secret]"
             )
+            if stand_in:
+                return ToolOk(
+                    ok=True,
+                    detail=(
+                        "email typed (no account is kept for this site: if it asks for a "
+                        "password, fill_credential makes one)"
+                    ),
+                )
+            self._account_in_use = account
             if account.confirmed:
                 return ToolOk(ok=True, detail=f"{request.field.value} typed (an existing account)")
             return ToolOk(
@@ -2012,6 +2048,24 @@ class GatedSession:
                     "the site says the account already exists)"
                 ),
             )
+
+    async def _sign_up_stand_in(self, accounts: object, host: str) -> PortalAccount | None:
+        """An unsaved stand-in that carries only the address a new account would sign up
+        with, so an e-mail field is filled without making an account (B3); None when
+        the lookup cannot say which address that is."""
+        if not isinstance(accounts, KnowsSignUpEmail):
+            return None
+        email = await accounts.sign_up_email(self.member_id)
+        if not email:
+            return None
+        return PortalAccount(
+            member_id=self.member_id,
+            host=host,
+            email=email,
+            password_ref=SecretRef(member_id=self.member_id, name=f"portal/{host}/password"),
+            created_by_engine=True,
+            confirmed=False,
+        )
 
     async def _confirm_account(self) -> None:
         """B3: the site confirmed the engine-made account this run typed (a code it sent

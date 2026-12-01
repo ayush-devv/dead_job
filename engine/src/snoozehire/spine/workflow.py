@@ -886,8 +886,20 @@ class JobWorkflow:
         site = approval_site(apply_url)
         if domain is None or site is None:
             return None
-        await self._s.site_approvals().approve(opp.member_id, site, park.host)
+        try:
+            await self._s.site_approvals().approve(opp.member_id, site, park.host)
+        except ValueError as exc:  # e.g. the site's approval cap: the member decides
+            _log.info("not auto-allowing %s for %s: %s", domain, site, exc)
+            return None
         _log.info("auto-allowed %s for %s (ADR-0005)", domain, site)
+        try:
+            await self._tell_auto_allowed(opp, park.host, site, domain)
+        except Exception:  # the approval stands; a failed alert never ends the apply step
+            _log.warning("could not report the auto-allowed %s for %s", domain, site)
+        return domain
+
+    async def _tell_auto_allowed(self, opp: Opportunity, host: str, site: str, domain: str) -> None:
+        """Audit and notify an automatic approval (ADR-0005)."""
         if self._s.audit is not None:
             await self._s.audit.record(
                 AuditEvent(
@@ -907,7 +919,7 @@ class JobWorkflow:
                     priority=Priority.NORMAL,
                     title=f"Allowed {domain} for {site}",
                     body=(
-                        f"The apply flow of {opp.posting.company} went to {park.host}, a "
+                        f"The apply flow of {opp.posting.company} went to {host}, a "
                         f"domain with the same name as {site}, so it is now allowed for "
                         "that employer's jobs. Remove it on the Settings page if it is not "
                         "theirs."
@@ -916,7 +928,6 @@ class JobWorkflow:
                     dedupe_key=f"auto-allow:{opp.member_id}:{site}:{domain}",
                 )
             )
-        return domain
 
     # ------------------------------------------------------------------ record
 
