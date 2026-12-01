@@ -571,6 +571,11 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Checked.**
     - Headless Chromium on a preview console with fictional data: idle, during the demo, and at phone width.
     - No console errors and no CSP violations.
+  - **Game pace.** A director plays queued steps one at a time.
+    - **Speed:** about 2.8 s per step at Normal, with Slow and Fast too. The hero walks to the shop first.
+    - **Never skipped:** repeats of the same action merge into one step ("×N"). Only a live backlog over 25 steps is played faster; a demo or a replay never is.
+    - **Effects:** each step has its own animation (reading, crafting, typing, a jump on submit), a casting bar over the hero (n/6), sparkles, "+XP" pops, levels and a camera that eases in while the hero works.
+    - **Replay last run** plays the newest run back, up to a 15-minute gap and at most 80 steps. Steps older than 3 minutes on page load go to the log and are not animated.
   - **Not yet seen:** a real run animating live. Today's jobs had finished before this page existed.
   - Tests: `engine/tests/spine/test_live_view.py`, `engine/tests/console/test_live_view.py`, plus a session test in `engine/tests/browser/test_session_secrets.py`.
 - **Mail monitor: marketing and account mail raised alerts.** Seen live: a course provider's "Confirm your application to learn …" mail became an "Action needed" alert (the model's label), as did a social network's "verify your new device" mail. A shop's "Cyber Monday offer" mail could have become an "Offer". A job portal's "6-digit Code for your application" mail was not recognised as a code mail.

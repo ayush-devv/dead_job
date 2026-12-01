@@ -16,7 +16,7 @@
   <div class="hero-card">
     <div class="avatar" aria-hidden="true">C</div>
     <div class="hero-meta">
-      <div class="hero-name">Claude <span id="level" class="level">Lv 1</span></div>
+      <div class="hero-name">Claude <span id="level" class="level">Lv 1</span> <span id="xp-total" class="xp-total">0 XP</span></div>
       <div class="bar" role="progressbar" aria-label="Progress to the next level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="xp" class="bar-fill"></div></div>
     </div>
   </div>
@@ -43,6 +43,12 @@
 
 <footer class="hud-bottom">
   <button id="demo" type="button">Play demo</button>
+  <button id="replay" type="button" class="secondary" disabled>Replay last run</button>
+  <div class="speed" role="group" aria-label="Playback speed">
+    <button type="button" data-speed="slow" aria-pressed="false">Slow</button>
+    <button type="button" data-speed="normal" aria-pressed="true">Normal</button>
+    <button type="button" data-speed="fast" aria-pressed="false">Fast</button>
+  </div>
   <span id="status" class="status">Connecting&hellip;</span>
   <span class="credit">City: KayKit &middot; Character: Kenney (CC0)</span>
 </footer>

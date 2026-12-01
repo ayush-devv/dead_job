@@ -107,6 +107,10 @@ The console's **Live** page shows the engine at work as a small 3D city:
 - **The steps:** a speech bubble, a quest log and a running log show each one as it happens, from checking the job is open and reading it, through tailoring the resume (with its ATS score), opening the site, filling the form and entering a code, to submitting.
 - **The HUD:** counters for applications sent, jobs waiting for you and jobs queued.
 - **Demo:** **Play demo** shows a run with made-up companies; nothing is sent.
+- **Pace:**
+  - Steps play one at a time at a game's pace, about 45 seconds per job at **Normal**, never skipped. A burst of steps from a real run waits its turn, and repeated actions show as one step ("Typing an answer ×6").
+  - Claude walks to the shop first. While working, Claude gets a progress bar over their head, sparkles and "+XP", and a jump when an application goes out.
+  - **Slow / Normal / Fast** sets the pace, and **Replay last run** plays the newest run again.
 
 The page only reads what the engine already does; it never changes a job. It shows step names, the site's address and ATS scores, never a value typed or page text. It runs entirely on your computer: the 3D library and models ship with SnoozeHire (three.js, and KayKit and Kenney models under CC0; see NOTICE). Without WebGL it shows the jobs as a plain list. With "reduce motion" set in your system, it moves less.
 
