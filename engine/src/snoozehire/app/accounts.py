@@ -87,7 +87,9 @@ class EngineAccounts:
         creator = VaultAccountService(
             self._secrets, self._policy, email=email, persist=self._book.save
         )
-        return await creator.create(member_id, clean)
+        # No account is stored for this host (account_for looked first): one the member
+        # removed may be made again under a fresh key.
+        return await creator.create(member_id, clean, recreate=True)
 
     async def _email(self, member_id: str, config: SnoozeHireConfig) -> str | None:
         """The address a new account signs up with: the member's mailbox (so the

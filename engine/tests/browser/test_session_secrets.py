@@ -248,4 +248,17 @@ async def test_every_step_of_an_allowed_sign_in_uses_one_account(harness: Harnes
         opportunity_id="opp-2",
         allowed_hosts=["www.example.jobs", "example.jobs"],
     )
-    assert plain._account_host("passport.example.jobs") == "passport.example.jobs"  # pyright: ignore[reportPrivateUsage]
+    plain_host = plain._account_host  # pyright: ignore[reportPrivateUsage]
+    # The employer's own sign-in subdomain uses the employer account even before any
+    # approval, so the first run and the later ones share one account.
+    assert plain_host("passport.example.jobs") == "example.jobs"
+    assert plain_host("www.example.jobs") == "www.example.jobs"  # the apply host itself
+    tenant = await harness.open(
+        "pages/otp.html",
+        host="acme.wd5.myworkdayjobs.com",
+        goto=False,
+        opportunity_id="opp-3",
+        allowed_hosts=["acme.wd5.myworkdayjobs.com"],
+    )
+    tenant_host = tenant._account_host  # pyright: ignore[reportPrivateUsage]
+    assert tenant_host("acme.wd5.myworkdayjobs.com") == "acme.wd5.myworkdayjobs.com"

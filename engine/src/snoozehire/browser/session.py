@@ -521,19 +521,21 @@ class GatedSession:
         return hosts
 
     def _account_host(self, host: str) -> str:
-        """Where the account for a sign-in on ``host`` is kept. For an employer whose
-        sign-in spans a site the member allowed (approve once), every step of it uses
-        one account kept under the employer's own site: the e-mail typed on
-        ``passport.example.jobs`` and the password on ``example.dev`` are one account
-        (``example.jobs``), created and confirmed once. Otherwise the page's host."""
-        if not self._job.approved_hosts:
-            return host
+        """Where the account for a sign-in on ``host`` is kept. An employer with a whole
+        domain of its own keeps one account under that domain for every step of its
+        sign-in: the e-mail typed on ``passport.example.jobs`` (for a job on
+        ``www.example.jobs``) and the password on an allowed ``example.dev`` are one
+        account (``example.jobs``), created and confirmed once. A sign-in on the apply
+        host itself, or on a job platform's tenant, keeps the page's host."""
         apply_host = host_of(self._job.apply_url)
-        site = employer_domain(apply_host) or apply_host
-        if not site:
-            return host
-        allowed = [site, *self._job.approved_hosts]
-        return site if any(host_matches(host, a) for a in allowed) else host
+        employer = employer_domain(apply_host) if apply_host else None
+        if self._job.approved_hosts:
+            site = employer or apply_host
+            if site and any(host_matches(host, a) for a in [site, *self._job.approved_hosts]):
+                return site
+        if employer and host != apply_host and host_matches(host, employer):
+            return employer  # the employer's own sign-in subdomain
+        return host
 
     def require_traced_answers(self, known: KnownValues) -> None:
         """Refuse every ``act`` value ``known`` cannot trace (tier-2 runs, QA1, S2)."""

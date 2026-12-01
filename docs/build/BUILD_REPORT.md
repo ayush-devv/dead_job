@@ -473,6 +473,8 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - or an application through it was confirmed.
   - **Until then,** `fill_credential` tells the run that the account is new and that it should use the create-account form, signing in only if the site says it exists. A confirmed account is reported as existing. This also tells the run sign-up from sign-in.
   - The Settings page marks unconfirmed accounts. Accounts stored before the migration count as confirmed.
+  - **Made again after a removal (seen live).** An account the member removed left its creation key used up, so the engine could never create it again. A lookup that finds nothing stored now takes the host's next key (`host#2`, ...). A creation in flight keeps its key reserved, so two live accounts never come of it.
+  - **One account per employer from the first run.** A sign-in on the employer's own sign-in subdomain (`passport.example.jobs` for a job on `www.example.jobs`) uses the account kept under the employer's domain, even before any approve-once. A sign-in on the apply host itself, or on a job platform's tenant, keeps its own host.
   - Tests: `test_an_engine_made_account_waits_for_the_site_to_confirm_it`, `test_a_new_account_is_created_first_and_confirmed_by_the_sites_code`, and the e2e `test_account_creation_is_stored_and_reused`.
 - **Forms that stall on routine questions (Phenom, 1 December 2026).** A capture of the live page explains the stall. With "Next" pressed on an empty step 1, the page lists nine required fields. Four of them are routine questions with no saved answer:
   - "How did you hear about us?"

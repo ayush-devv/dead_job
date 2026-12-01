@@ -541,3 +541,21 @@ def test_cli_prune_and_check(tmp_path: Path) -> None:
     )
     assert result.exit_code == 1
     assert "unknown" in result.output
+
+
+async def test_a_removed_engine_account_can_be_made_again(tmp_path: Path) -> None:
+    """Seen live: an account record the member removed (its site never confirmed it)
+    left its creation key used up, so the engine could never make it again."""
+    secrets = FakeSecrets()
+    policy = InMemoryPolicy()
+    host = "careers.globex.example"
+    first = await VaultAccountService(secrets, policy, email="asha.test@example.com").create(
+        MEMBER, host
+    )
+    assert first is not None
+    # The member removed it; a lookup that finds nothing stored may create again ...
+    fresh = VaultAccountService(secrets, policy, email="asha.test@example.com")
+    assert await fresh.create(MEMBER, host) is None  # a plain create is still a duplicate
+    again = await fresh.create(MEMBER, host, recreate=True)
+    assert again is not None
+    assert IdempotencyKey.for_account(MEMBER, f"{host}#2").value in policy.keys

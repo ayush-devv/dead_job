@@ -44,6 +44,9 @@ from snoozehire.contracts.policy import (
 
 from .hosts import host_matches
 
+_MAX_RECREATIONS = 5
+"""How often one host's engine-made account may be made again after removals."""
+
 __all__ = [
     "AccountLookup",
     "ApplyEvents",
@@ -246,14 +249,27 @@ class VaultAccountService:
             return await self.create(member_id, host)
         return None
 
-    async def create(self, member_id: str, host: str) -> PortalAccount | None:
+    async def create(
+        self, member_id: str, host: str, *, recreate: bool = False
+    ) -> PortalAccount | None:
         """Create a portal account record with a generated password (B3).
 
-        Returns None when the policy refuses (autonomy off, cap reached, duplicate).
+        The idempotency key makes a second creation for the same host a duplicate
+        (refused, None). ``recreate``: the caller checked that no account is stored for
+        ``host`` (the member removed an engine-made one, whose key is used up), so the
+        next key of that host (``host#2``, ...) is taken instead; a creation still in
+        flight keeps its key reserved, so two live accounts never come of it. Returns
+        None when the policy refuses (autonomy off, cap reached, duplicate).
         """
         if self._email is None:
             return None
-        key = IdempotencyKey.for_account(member_id, host)
+        key = (
+            await self._free_key(member_id, host)
+            if recreate
+            else IdempotencyKey.for_account(member_id, host)
+        )
+        if key is None:
+            return None
         request = SideEffectRequest(
             kind=SideEffectKind.CREATE_ACCOUNT,
             member_id=member_id,
@@ -292,6 +308,16 @@ class VaultAccountService:
         await self._policy.complete(auth, SideEffectOutcome.DONE)
         self.add(account)
         return account
+
+    async def _free_key(self, member_id: str, host: str) -> IdempotencyKey | None:
+        """The first account-creation key of ``host`` not used up yet (see
+        :meth:`create`); None after :data:`_MAX_RECREATIONS` (something keeps removing)."""
+        for generation in range(1, _MAX_RECREATIONS + 1):
+            name = host if generation == 1 else f"{host}#{generation}"
+            key = IdempotencyKey.for_account(member_id, name)
+            if await self._policy.key_status(member_id, key) != "done":
+                return key
+        return None
 
     async def confirm(self, member_id: str, host: str) -> bool:
         """See :class:`ConfirmsAccounts` (in memory)."""
