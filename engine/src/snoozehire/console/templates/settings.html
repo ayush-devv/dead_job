@@ -153,7 +153,7 @@
     </fieldset>
     <fieldset>
       <legend>Android</legend>
-      <p class="hint">Install an SMS-forwarding app that e-mails incoming texts to the mailbox SnoozeHire reads, and give every forwarded mail a fixed word in its subject, such as [SMS].</p>
+      <p class="hint">Install an SMS-forwarding app that e-mails incoming texts to the mailbox SnoozeHire reads, from a separate address (for example a second Gmail account the app signs in to; Gmail does not mark mail you send to yourself as authenticated), and give every forwarded mail a fixed word in its subject, such as [SMS].</p>
       <label>Forwarded texts come from <input type="email" name="phone.forwarded_from" value="{{ phone_codes.forwarded_from or '' }}" autocomplete="off"></label>
       <label>Word in their subject <input type="text" name="phone.forwarded_subject" value="{{ phone_codes.forwarded_subject or '' }}" placeholder="[SMS]"></label>
     </fieldset>

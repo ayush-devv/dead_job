@@ -704,6 +704,15 @@ class SnoozeHireConfig(ContractModel):
                 f"supports ({CONFIG_SCHEMA_VERSION}); upgrade SnoozeHire"
             )
             raise ValueError(msg)
+        forwarded = str(self.phone_codes.forwarded_from or "").lower()
+        if forwarded and forwarded == str(self.mail.address or "").lower():
+            msg = (
+                "phone_codes.forwarded_from must be another address than mail.address: "
+                "Gmail does not mark mail you send to yourself as authenticated, so "
+                "forwarded texts from it would be skipped; let the forwarder app send "
+                "from a separate address"
+            )
+            raise ValueError(msg)
         return self
 
 

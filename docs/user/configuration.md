@@ -302,7 +302,10 @@ Both are off until you turn one on; the **Settings** page has a "Phone codes" se
   in `mail`, from a fixed address and with a fixed word in the subject. A forwarded text
   counts only when it comes from exactly that address, the mail server authenticated
   that address's domain, and the subject has the word. Nothing on your computer is
-  opened to the network.
+  opened to the network. The sending address must be a different one from your
+  mailbox, such as a second Gmail account the app signs in to. Gmail does not mark mail
+  you send to yourself as authenticated, so those texts would be skipped, and the
+  setting is refused.
 
 A text is used only when:
 

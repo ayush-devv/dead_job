@@ -180,3 +180,21 @@ def test_the_key_can_come_with_a_new_account(client: TestClient, env: Env) -> No
     _add_account(client, **{"account.authenticator": SETUP_KEY})
     assert env.secrets.peek(f"vault://asha/portal/{HOST}/totp") is not None
     assert SETUP_KEY not in client.get("/settings").text
+
+
+def test_forwarded_texts_cannot_come_from_the_mailbox_itself(client: TestClient, env: Env) -> None:
+    """Gmail does not mark mail sent to yourself as authenticated, so a forwarder that
+    sends from the member's own mailbox would be skipped: the setting is refused."""
+    config = _config(env)
+    mail = config.mail.model_copy(update={"address": "asha.test@example.com"})
+    asyncio.run(env.configs.save(config.model_copy(update={"mail": mail})))
+    refused = client.post(
+        "/settings/phone-codes",
+        data={
+            "csrf_token": csrf_of(client, "/settings"),
+            "phone.forwarded_from": "Asha.Test@example.com",
+            "phone.forwarded_subject": "[SMS]",
+        },
+    )
+    assert refused.status_code == 422
+    assert "another address than mail.address" in refused.text
