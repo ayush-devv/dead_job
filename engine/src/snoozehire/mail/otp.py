@@ -108,12 +108,51 @@ SHARED_HOST_DOMAINS: frozenset[str] = frozenset(
         "jotform.com",
         "notion.so",
         "airtable.com",
+        # Sign-in services every customer shares, one tenant per subdomain: widening
+        # acme.okta.com to okta.com would reach every company's tenant (ADR-0005).
+        "okta.com",
+        "oktapreview.com",
+        "okta-emea.com",
+        "okta-gov.com",
+        "auth0.com",
+        "b2clogin.com",
+        "microsoftonline.com",
+        "onelogin.com",
+        "jumpcloud.com",
+        "pingone.com",
+        "pingone.eu",
+        "pingidentity.com",
+        "duosecurity.com",
+        "amazoncognito.com",
+        "fusionauth.io",
+        "frontegg.com",
+        "stytch.com",
+        "descope.com",
+        "forgerock.io",
+        "miniorange.com",
+        "cyberark.cloud",
+        # Platforms whose customers' sites and portals are subdomains.
+        "force.com",
+        "site.com",
+        "salesforce.com",
+        "salesforce-sites.com",
+        "service-now.com",
+        "servicenowservices.com",
+        "sharepoint.com",
+        "zendesk.com",
+        "freshdesk.com",
+        "hs-sites.com",
+        "wixsite.com",
+        "squarespace.com",
+        "wordpress.com",
     }
 )
-"""Registrable domains that host anyone's pages (forms, sites, documents) and also send
-their own sign-in codes. An apply page on ``docs.google.com`` says nothing about the
-employer, so the scope stays the exact apply host instead of widening to every
-``*.google.com`` sender (whose codes are real Google codes, B4)."""
+"""Registrable domains that host anyone's pages (forms, sites, documents) or anyone's
+sign-in (identity services), and send their own codes. An apply page on
+``docs.google.com`` says nothing about the employer, so the scope stays the exact apply
+host instead of widening to every ``*.google.com`` sender (whose codes are real Google
+codes, B4). The same rule keeps the browser's pin and approve-once at the exact host
+(``acme.okta.com``, never ``okta.com``)."""
 
 
 def _apply_host_scope(host: str) -> str | None:

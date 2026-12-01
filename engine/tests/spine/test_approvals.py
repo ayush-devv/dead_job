@@ -41,6 +41,16 @@ IDP_HOST = "atozpublic.api.cupid-na.idprism-auth.example.dev"
         ("login.globex.example", "globex.example"),
         ("acme.wd5.myworkdayjobs.com", "acme.wd5.myworkdayjobs.com"),  # one tenant only
         ("someone.github.io", "someone.github.io"),  # a platform: the exact host
+        # Shared sign-in services and customer-site platforms: never every tenant.
+        ("acme.okta.com", "acme.okta.com"),
+        ("acme.us.auth0.com", "acme.us.auth0.com"),
+        ("acme.b2clogin.com", "acme.b2clogin.com"),
+        ("login.microsoftonline.com", "login.microsoftonline.com"),
+        ("acme.onelogin.com", "acme.onelogin.com"),
+        ("acme.auth.us-east-1.amazoncognito.com", "acme.auth.us-east-1.amazoncognito.com"),
+        ("acme.my.site.com", "acme.my.site.com"),
+        ("acme.service-now.com", "acme.service-now.com"),
+        ("acme.azurewebsites.net", "acme.azurewebsites.net"),
         ("www.linkedin.com", None),
         ("127.0.0.1", None),
         ("localhost", None),
