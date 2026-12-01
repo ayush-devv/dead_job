@@ -163,6 +163,7 @@ const factsOf = (raw) => {
     scripted: isScripted(el),
     autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase().slice(0, 60),
     inputmode: (el.getAttribute('inputmode') || '').toLowerCase().slice(0, 20),
+    haspopup: (el.getAttribute('aria-haspopup') || '').toLowerCase().slice(0, 20),
     max_length: (t2 === 'input' && typeof el.maxLength === 'number') ? el.maxLength : -1,
   };
 };
@@ -420,6 +421,7 @@ def facts_from_js(raw: object) -> ElementFacts:
         scripted=_bool(data, "scripted"),
         autocomplete=_str(data, "autocomplete"),
         inputmode=_str(data, "inputmode"),
+        haspopup=_str(data, "haspopup"),
         max_length=max_length if isinstance(max_length, int) else -1,
     )
 

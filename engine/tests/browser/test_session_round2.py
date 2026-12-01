@@ -422,3 +422,15 @@ async def test_select_never_picks_among_several_matches(harness: Harness) -> Non
     missing = await session.act(_select("css=#code", "Atlantis (+00)"))
     assert not missing.ok
     assert "no option" in missing.detail
+
+
+async def test_select_never_presses_a_step_button(harness: Harness) -> None:
+    """``select`` drives only an element marked as a dropdown: on Next it is refused, so a
+    dry run (or a run held for approval) can never send a step through it (H4, H6)."""
+    session = await harness.open("pages/phenom_step.html", dry_run=True)
+    out = await session.act(_select("css=#next", "LinkedIn"))
+    assert not out.ok
+    assert out.refused is GateRefusalCode.UNKNOWN_TARGET
+    # Still on step 1: Next was never pressed.
+    assert await session.page.locator("#step1").count() == 1
+    assert await session.page.locator("#step2").count() == 0

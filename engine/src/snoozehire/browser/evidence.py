@@ -157,8 +157,15 @@ class EvidenceStore:
         )
 
 
+DIAGNOSTIC_LABELS = ("end-of-run", "parked-")
+"""Labels of the evidence kept when a run ends without a submit (BF3): screenshots and
+pages of a partly filled form, kept to diagnose it, never as proof of an application."""
+
+
 def prune_evidence(root: Path, *, trace_retention_days: int, now: datetime) -> list[Path]:
-    """Delete step traces older than the retention period (PV6); keep everything else.
+    """Delete step traces, and the screenshots and pages of runs that ended without a
+    submit (:data:`DIAGNOSTIC_LABELS`), older than the retention period (PV6). Proof of
+    an application (confirmations, the pre-submit page and screenshot) stays.
 
     Returns the deleted paths. Ages come from file modification times.
     """
@@ -166,8 +173,13 @@ def prune_evidence(root: Path, *, trace_retention_days: int, now: datetime) -> l
         return []
     cutoff = (now - timedelta(days=trace_retention_days)).timestamp()
     removed: list[Path] = []
-    for path in root.rglob(f"*{_TRACE_SUFFIX}"):
-        if path.is_file() and path.stat().st_mtime < cutoff:
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        diagnostic = any(f"-{label}" in path.name for label in DIAGNOSTIC_LABELS)
+        if not (path.name.endswith(_TRACE_SUFFIX) or diagnostic):
+            continue
+        if path.stat().st_mtime < cutoff:
             path.unlink()
             removed.append(path)
     return removed

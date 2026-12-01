@@ -204,9 +204,10 @@ _SHOWN_VALUE_JS = """(e) => {
 
 
 def _is_dropdown(facts: ElementFacts) -> bool:
-    """A custom dropdown ``select`` may drive: an ARIA combobox or listbox, or a button
-    (Workday, PrimeVue and React-select open their option lists from one)."""
-    return facts.role in _DROPDOWN_ROLES or (facts.is_button_like and not facts.is_link)
+    """A custom dropdown ``select`` may drive: only an element that says it is one (an
+    ARIA combobox or listbox, or ``aria-haspopup=listbox``), never a plain button, so a
+    ``select`` can never press Next or Continue."""
+    return facts.role in _DROPDOWN_ROLES or facts.haspopup in {"listbox", "true"}
 
 
 def _option_key(text: str) -> str:
@@ -1460,7 +1461,12 @@ class GatedSession:
         key is ever pressed. Returns a problem for the run, or None."""
         if not value.strip():
             return "select failed: no value"
-        await self._safe_click(handle, review)
+        window = self._write_window
+        self._write_window = None  # opening the list may send nothing (H4, H6)
+        try:
+            await self._safe_click(handle, review)
+        finally:
+            self._write_window = window
         if facts.editable:
             await handle.fill(value, timeout=self._settings.action_timeout_ms)
         option, name = await self._find_option(value)

@@ -483,6 +483,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - "How did you hear about us?", from where the engine first found the job (`lookup_answer`, `GetJobOutput.found_on`, `AnswerSource.JOB`).
   - **Blockers.** A click on Next or Continue that leaves the form on the same step returns `ActOutput.blockers`: the labels the page marks missing or invalid, with its messages. These are read without side effects and never include values. On the captured page it lists all nine fields.
   - **Custom dropdowns.** `select` now drives ARIA comboboxes and buttons that open a listbox in one step. It opens the list, types the filter when the field takes text, clicks the one option naming the value, and checks the dropdown shows it. Every click goes through the gate's own click, and the option must be traced. With several matches it refuses (no closest guess).
+    - Only an element marked as a dropdown (`role` combobox or listbox, or `aria-haspopup=listbox`) qualifies. Opening it may send nothing, so a `select` can never press Next or Continue, even in a dry run.
   - **Fewer turns.** The apply instructions now:
     - batch independent fields into one message;
     - look up routine questions too;
@@ -490,7 +491,10 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - park at once when a needed navigation is refused.
   - **Runs stop at engine parks.** Once the engine parked a run (a wall, a CAPTCHA, a stuck page), every further tool call is refused at once, so the run stops instead of spending its turn budget.
   - **Evidence of every unfinished run (BF3).** Each tier-1 and tier-2 run that ends without a confirmed submit keeps the masked step trace, a screenshot and the page. Before, these were kept only around a submit, so the Phenom stall could not be read back.
+    - These diagnostics (a partly filled form) expire with the step traces (`evidence.trace_retention_days`, 30 days). Proof of an application stays.
   - **Shared sign-in services are never widened.** Okta, Auth0, Azure B2C, Microsoft Entra, OneLogin, Cognito and Salesforce, ServiceNow and SharePoint sites stay at the exact host for the pin, approve-once and OTP senders (`SHARED_HOST_DOMAINS`).
+  - **Known limit:** the blocker report and the option search read the main page only. A form inside an iframe (some iCIMS and Workday tenants) gets neither.
+  - **Not measured yet:** the turns saved by batching fields.
   - Tests: `engine/tests/resume/test_derived_answers.py`, `test_lookup_answer_says_where_the_engine_found_the_job`, `test_a_step_that_does_not_move_on_says_what_blocks_it`, `test_select_drives_custom_dropdowns_in_one_step`, `test_select_never_picks_among_several_matches`, `test_after_an_engine_park_every_further_step_is_refused_at_once`.
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.

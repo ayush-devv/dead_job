@@ -127,6 +127,8 @@ class ElementFacts:
     """The ``autocomplete`` attribute, lower-cased (``one-time-code`` marks an OTP box)."""
     inputmode: str = ""
     """The ``inputmode`` attribute, lower-cased (``numeric`` on most OTP boxes)."""
+    haspopup: str = ""
+    """The ``aria-haspopup`` attribute, lower-cased (``listbox`` on a custom dropdown)."""
     max_length: int = -1
     """An input's ``maxLength`` (-1 when unset)."""
 

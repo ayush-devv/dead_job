@@ -12,10 +12,11 @@
   (:func:`~snoozehire.store.retention.prune_third_party_data`), along with old entries
   of the member's mail sent log and of the in-process outreach store behind the
   ``send_email`` tool.
-* **evidence retention (PV6):** in the same daily pass, the member's step traces older
-  than ``evidence.trace_retention_days`` are deleted from the evidence folder
-  (:func:`~snoozehire.browser.evidence.prune_evidence`); screenshots, saved pages and
-  confirmations stay.
+* **evidence retention (PV6):** in the same daily pass, the member's step traces, and
+  the screenshots and pages of runs that ended without a submit, older than
+  ``evidence.trace_retention_days`` are deleted from the evidence folder
+  (:func:`~snoozehire.browser.evidence.prune_evidence`); proof of an application
+  (confirmations, the pre-submit page and screenshot) stays.
 * **digest (E6):** each member's daily email digest once their ``notify.digest_hour``
   has passed, when the console wired one (:attr:`RuntimeMaintenance.digests`).
 * **sheet sync (E7):** each member's Google Sheet, for members who enabled it, when the

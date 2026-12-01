@@ -164,6 +164,23 @@ def test_evidence_store_and_retention(tmp_path: Path) -> None:
     assert len({page.sha256, shot.sha256}) == 2
 
 
+def test_evidence_of_unfinished_runs_expires_with_the_traces(tmp_path: Path) -> None:
+    """The screenshot and page of a run that ended without a submit (a partly filled
+    form) are diagnostics: they go with the traces. Proof of an application stays."""
+    store = EvidenceStore(tmp_path, "asha", "opp-1", clock=fixed_clock)
+    stopped_shot = store.write_screenshot(b"\x89PNG fake", "end-of-run-standard")
+    stopped_page = store.write_page("<p>form</p>", "parked-workday", [])
+    proof = store.write_screenshot(b"\x89PNG other", "confirmation")
+    old = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
+    for ref in (stopped_shot, stopped_page, proof):
+        os.utime(ref.path, (old, old))
+    removed = prune_evidence(
+        tmp_path, trace_retention_days=30, now=datetime(2026, 11, 29, tzinfo=UTC)
+    )
+    assert sorted(str(p) for p in removed) == sorted([stopped_shot.path, stopped_page.path])
+    assert Path(proof.path).exists()
+
+
 # --------------------------------------------------------------------------- LinkedIn (S1, S7)
 
 
