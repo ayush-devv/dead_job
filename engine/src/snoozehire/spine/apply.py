@@ -709,7 +709,12 @@ class AgentApplyExecutor:
         if self._lessons is None or site is None or traced is None:
             return
         steps = trace_lines(list(traced.trace))
-        if not steps or (outcome.status is ApplyStatus.SUBMITTED and current):
+        if outcome.status is ApplyStatus.SUBMITTED and current:
+            return
+        if not any(entry.action != "goto" for entry in traced.trace):
+            # Only the opening page load: the run never acted (no turns left, a refused
+            # step), so it shows nothing about the site. Seen live: such a "lesson" was
+            # about the budget and told the next run to look at the page less.
             return
         park = outcome.park
         stop = f"{park.reason.value}: {park.detail}" if park is not None else outcome.reason

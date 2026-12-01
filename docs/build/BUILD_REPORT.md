@@ -460,7 +460,8 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Approving:** Needs attention offers "Allow `<domain>` for `<employer site>` and continue". The domain is the refused host's registrable domain when one owner holds it, else the exact host.
     - The approval holds for that employer only, is versioned per member, and is listed on the Settings page with Remove.
   - **Pins:** the workflow adds the approved domains to `allowed_hosts`. The browser pin and the hosts the run is told stay the same list.
-  - **Accounts:** a sign-in on an approved domain uses the employer site's portal account (`ApplyJob.approved_hosts`), so one account serves both domains.
+  - **Accounts:** once an employer has an approved domain, every sign-in step uses one portal account kept under the employer's site (`ApplyJob.approved_hosts`). The email on `passport.example.jobs` and the password on `example.dev` are one account, created and confirmed once.
+  - **Not yet exercised live.** That job's per-application turn budget ran out before the flow reached `example.dev`.
   - Tests: `engine/tests/spine/test_approvals.py`, `engine/tests/console/test_site_approvals.py`, `test_a_sign_in_on_an_allowed_site_uses_the_employers_account`.
 - **Engine-made accounts wait for the site (B3).** An account the engine makes up is still stored at once, with its password in the vault, so a site that did create it is never locked out by a new password. It is stored as **not confirmed** (`PortalAccount.confirmed`, migration `0004`).
   - **Confirmation** happens only on an engine-observed sign:
@@ -472,9 +473,11 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
   - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.
+  - Checked: the same page loads (HTTP 200) in a headed Chromium.
 - **Self-learning site lessons (`spine/lessons.py`).** After every tier-2 run, a tool-less review step keeps at most 8 one-line lessons per site. A site is the employer's domain, the ATS family, or `linkedin`. The next run on that site gets them.
   - **Lessons are hints, never rules.** They reach the run as untrusted data. Code removes links, email addresses and code-like tokens and drops override-like text. Every change is a new version, and `FileLessonStore.rollback` restores the previous one. Instructions, tools, pinned hosts, honesty and the submit gate stay in code, out of the loop's reach.
   - **Reviews after a stuck run.** A stuck run has usually spent its turn budget. `MeteredDriver.run_review` still allows one review step: tool-less, at most 2 turns and 2,000 output tokens. Its usage is recorded. A review failure never changes the outcome.
+  - **No review of a run that never acted.** When the trace holds only the opening page load, no review runs. Seen live: such a run wrote a "lesson" about its budget, which would have told the next run to look at the page less.
   - **Proposals unchanged.** The X6 adapter and playbook proposals stay review-only.
   - Tests: `engine/tests/spine/test_lessons.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.

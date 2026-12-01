@@ -224,3 +224,28 @@ async def test_a_new_account_is_created_first_and_confirmed_by_the_sites_code(
     otp = await session.fill_otp(FillOtpInput(target="css=#code"))
     assert otp.status is FillOtpStatus.FILLED
     assert accounts.confirmed == ["127.0.0.1"]
+
+
+async def test_every_step_of_an_allowed_sign_in_uses_one_account(harness: Harness) -> None:
+    """The e-mail typed on the employer's own sign-in subdomain and the password on the
+    site the member allowed are one account, kept under the employer's site; without an
+    approval each host keeps its own (as before)."""
+    approved = await harness.open(
+        "pages/otp.html",
+        host="www.example.jobs",
+        goto=False,
+        allowed_hosts=["www.example.jobs", "example.jobs", "example.dev"],
+        approved_hosts=["example.dev"],
+    )
+    account_host = approved._account_host  # pyright: ignore[reportPrivateUsage]
+    assert account_host("passport.example.jobs") == "example.jobs"
+    assert account_host("atozpublic.api.cupid-na.idprism-auth.example.dev") == "example.jobs"
+    assert account_host("login.globex.example") == "login.globex.example"
+    plain = await harness.open(
+        "pages/otp.html",
+        host="www.example.jobs",
+        goto=False,
+        opportunity_id="opp-2",
+        allowed_hosts=["www.example.jobs", "example.jobs"],
+    )
+    assert plain._account_host("passport.example.jobs") == "passport.example.jobs"  # pyright: ignore[reportPrivateUsage]

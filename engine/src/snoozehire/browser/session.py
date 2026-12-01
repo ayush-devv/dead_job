@@ -447,13 +447,19 @@ class GatedSession:
         return hosts
 
     def _account_host(self, host: str) -> str:
-        """Where the account for a sign-in on ``host`` is kept: on a site the member
-        allowed for this employer (approve once), the employer's own site, so one
-        account serves both (``example.jobs`` signing in on ``example.dev``)."""
-        if not any(host_matches(host, allowed) for allowed in self._job.approved_hosts):
+        """Where the account for a sign-in on ``host`` is kept. For an employer whose
+        sign-in spans a site the member allowed (approve once), every step of it uses
+        one account kept under the employer's own site: the e-mail typed on
+        ``passport.example.jobs`` and the password on ``example.dev`` are one account
+        (``example.jobs``), created and confirmed once. Otherwise the page's host."""
+        if not self._job.approved_hosts:
             return host
         apply_host = host_of(self._job.apply_url)
-        return employer_domain(apply_host) or apply_host or host
+        site = employer_domain(apply_host) or apply_host
+        if not site:
+            return host
+        allowed = [site, *self._job.approved_hosts]
+        return site if any(host_matches(host, a) for a in allowed) else host
 
     def require_traced_answers(self, known: KnownValues) -> None:
         """Refuse every ``act`` value ``known`` cannot trace (tier-2 runs, QA1, S2)."""

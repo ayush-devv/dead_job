@@ -181,14 +181,17 @@ def job(sample_posting: JobPosting) -> ApplyJob:
     )
 
 
-def _executor(tmp_path: Path) -> tuple[AgentApplyExecutor, ToolCallingDriver, FileLessonStore]:
+def _executor(
+    tmp_path: Path, session: type[FakeSession] | None = None
+) -> tuple[AgentApplyExecutor, ToolCallingDriver, FileLessonStore]:
     tokens = JobTokenService()
     runs = ActiveRuns()
     registry = HandlerRegistry()
     register_spine_tools(registry, runs)
     register_browser_tools(registry, runs)
     access = EngineToolAccess(tokens, runs, "http://127.0.0.1:1/mcp")
-    sessions = FakeSessions(lambda j: TracedFakeSession(j.member_id, j.opportunity_id))
+    kind = session or TracedFakeSession
+    sessions = FakeSessions(lambda j: kind(j.member_id, j.opportunity_id))
     store = FileLessonStore(tmp_path)
     executor = AgentApplyExecutor(access, sessions, lessons=store)
     park = ToolCall(ToolName.PARK_JOB, {"reason": "other", "detail": "Next does nothing"})
@@ -278,3 +281,24 @@ async def test_a_review_may_run_after_the_turn_budget_is_used(job: ApplyJob) -> 
         await metered.run_review(spec.model_copy(update={"tools": ["act"]}))
     with pytest.raises(DriverError):
         await metered.run_review(spec.model_copy(update={"max_turns": 5}))
+
+
+class OpenedOnlySession(FakeSession):
+    """The run only loaded the first page, then could not act (no turns left)."""
+
+    @property
+    def trace(self) -> Sequence[TraceEntry]:
+        return [TraceEntry(at="t1", action="goto", label="", outcome="ok", detail="HTTP 200")]
+
+
+async def test_a_run_that_never_acted_teaches_nothing(job: ApplyJob, tmp_path: Path) -> None:
+    """Seen live: a run out of turns before its first step made a "lesson" about the
+    budget. With only the opening page load in the trace there is no review."""
+    executor, inner, store = _executor(tmp_path, OpenedOnlySession)
+    driver = ReviewingDriver(inner, [PHENOM_LESSON])
+    await executor.apply(job, driver=driver)
+    assert [spec.name for spec in driver.specs] == [driver.specs[0].name]
+    assert all(spec.name != LESSON_STEP for spec in driver.specs)
+    site = lesson_site(job.apply_url, job.portal)
+    assert site is not None
+    assert await store.latest("asha", site) is None
