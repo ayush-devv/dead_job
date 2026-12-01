@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -306,3 +307,18 @@ def _block_network(
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     yield
+
+
+_SELECTS_LIVE = re.compile(r"(?<!not )\blive\b")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
+    """Run ``-m live`` selections one test at a time, whatever ``-n auto`` says.
+
+    Live tests share real accounts, sites and model budgets; parallel workers would hit
+    them at the same time. Every other run keeps xdist's own worker count.
+    """
+    if _SELECTS_LIVE.search(str(config.getoption("markexpr", "") or "")):
+        return 0
+    return None

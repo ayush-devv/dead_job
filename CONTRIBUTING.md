@@ -52,6 +52,12 @@ real model: use `FakeDriver` from `snoozehire.contracts.driver` and the in-memor
 `engine/tests/contracts/fakes.py`. Live tests are marked `@pytest.mark.live`, gated behind
 configuration and skipped by default.
 
+`pytest` runs the tests in parallel, one worker per CPU core (pytest-xdist). Use `-n0` to
+run in a single process, for example for `print` debugging or a quick single-file run.
+`--pdb` and `-m live` run in a single process on their own, so live tests never hit real
+accounts at the same time. A test must not depend on another test or share files outside
+`tmp_path`, because tests can run in any order on any worker.
+
 ## Code layout and contracts
 
 - `engine/src/snoozehire/contracts/` holds the shared pydantic models and `typing.Protocol`

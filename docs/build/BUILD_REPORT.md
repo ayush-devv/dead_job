@@ -626,6 +626,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Versioned skills.** "How many years of experience with Java 21?" now uses the years recorded for Java: a trailing version ("21", "v3", "2.7+") is dropped before matching.
   - **Notice period 0.** A notice of 0 picks an option such as "Immediately", "0 days" or "No notice" when the question offers one.
   - Tests: `engine/tests/resume/test_answers.py`.
+- **Tests run in parallel.** `pytest` now runs on one worker per CPU core (pytest-xdist, `--dist worksteal`). The full offline suite (about 3,100 tests) went from about 6.5 minutes to about 1 minute on the maintainer's Mac. Every test already used `tmp_path` and port 0, so no test needed changing. `-m live` and `--pdb` still run in one process. `-n0` turns parallel runs off.
 
 ### 7.1 Fix before the live checklist
 1. ~~No production switch for `browser.live`.~~ Fixed (§7.0).

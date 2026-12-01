@@ -39,6 +39,7 @@ dev = [
     "types-reportlab>=4.2",
     "types-jsonschema>=4.23",
     "lxml-stubs>=0.5",
+    "pytest-xdist>=3.6",
 ]
 
 # ---------------------------------------------------------------- ruff (OS3)
@@ -101,7 +102,20 @@ testpaths = ["engine/tests", "testbed/tests"]
 # fake mail servers in engine/tests/mail/fakes). "." makes a top-level `testbed`
 # package importable for end-to-end tests.
 pythonpath = ["engine", "."]
-addopts = ["--import-mode=importlib", "--strict-markers", "-m", "not live", "-ra"]
+# Tests run in parallel, one worker per CPU core (pytest-xdist); idle workers take
+# queued tests from busy ones. Use -n0 to run in one process (print debugging);
+# --pdb and -m live already turn the workers off (engine/tests/conftest.py).
+addopts = [
+    "--import-mode=importlib",
+    "--strict-markers",
+    "-m",
+    "not live",
+    "-ra",
+    "-n",
+    "auto",
+    "--dist",
+    "worksteal",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 timeout = 120
