@@ -15,6 +15,8 @@ console also needs a few things no contract defines yet; they are small protocol
   laptop (ON6, TM4). Browser.
 * :class:`PortalAccounts`: the member's per-portal accounts, password in the vault
   (BF4, B5). Core (``snoozehire.vault.accounts.PortalAccountBook``).
+* :class:`PortalAuthenticators`: an account's authenticator setup key, in the vault
+  (opt-in, B5). The same book.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ __all__ = [
     "HealthProbe",
     "MemberDirectory",
     "PortalAccounts",
+    "PortalAuthenticators",
     "ProposedFact",
     "ResumeImportSummary",
     "ResumeImporter",
@@ -235,6 +238,25 @@ class PortalAccounts(Protocol):
 
     async def remove(self, member_id: str, host: str) -> bool:
         """Forget the account on ``host`` and delete its password; False when none."""
+        ...
+
+
+@runtime_checkable
+class PortalAuthenticators(Protocol):
+    """Authenticator setup keys of the member's portal accounts (opt-in, B5): kept in
+    the vault, never returned."""
+
+    async def set_authenticator(self, member_id: str, host: str, setup_key: str) -> None:
+        """Keep the key for the account on ``host``. Raises ValueError, never quoting
+        the key, for an unknown account or a key that does not parse."""
+        ...
+
+    async def has_authenticator(self, member_id: str, host: str) -> bool:
+        """True when a key is kept for the account on ``host``."""
+        ...
+
+    async def remove_authenticator(self, member_id: str, host: str) -> bool:
+        """Delete the key of the account on ``host``; False when none."""
         ...
 
 

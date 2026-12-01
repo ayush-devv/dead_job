@@ -49,6 +49,7 @@ from snoozehire.contracts.adapters import ApplyAdapter
 from snoozehire.contracts.config import ConfigProvider, MailConfig, RunMode
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.driver import BrainDriver, ProcessRunner
+from snoozehire.contracts.errors import ConfigError
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.policy import KillSwitchState
 from snoozehire.contracts.resume import ContactInfo
@@ -67,6 +68,9 @@ from snoozehire.mcp.runs import ActiveRuns
 from snoozehire.mcp.server import EngineToolServer
 from snoozehire.mcp.tokens import JobTokenService
 from snoozehire.outreach.sql_store import SqlOutreachStore
+from snoozehire.phone.forwarded import ForwardedTextReader, ReadsMailFrom
+from snoozehire.phone.messages import DEFAULT_MESSAGES_DB, MacMessagesReader
+from snoozehire.phone.source import TextCodes, TextReader
 from snoozehire.policy import AutoPause, SqlPolicyService
 from snoozehire.profile import FileFactBankProvider, FileProfileStore, FileQaBankStore
 from snoozehire.profile import register_tools as register_profile_tools
@@ -334,6 +338,38 @@ def _default_mail(
     return factory
 
 
+def _default_texts(
+    configs: ConfigProvider,
+    mail_for: MailFactory,
+    *,
+    clock: Callable[[], datetime],
+    sleeper: Callable[[float], Awaitable[None]],
+) -> Callable[[MemberId], TextCodes | None]:
+    """Each member's text-message readers from their ``phone_codes`` config (opt-in,
+    B4), read again for every session so a change applies to the next job."""
+
+    def factory(member_id: MemberId) -> TextCodes | None:
+        try:
+            config = configs.get(member_id).phone_codes
+        except ConfigError:
+            return None
+        readers: list[TextReader] = []
+        if config.mac_messages:
+            path = Path(config.messages_db).expanduser() if config.messages_db else None
+            readers.append(MacMessagesReader(path or DEFAULT_MESSAGES_DB))
+        if config.forwarded_from is not None and config.forwarded_subject:
+            mailbox = mail_for(member_id)
+            if isinstance(mailbox, ReadsMailFrom):
+                readers.append(
+                    ForwardedTextReader(
+                        mailbox, sender=str(config.forwarded_from), marker=config.forwarded_subject
+                    )
+                )
+        return TextCodes(readers, clock=clock, sleep=sleeper) if readers else None
+
+    return factory
+
+
 async def _contact(profiles: FileProfileStore, member_id: MemberId) -> ContactInfo | None:
     """The member's contact details: values a tier-2 run may always enter (QA1, ON3)."""
     profile = await profiles.latest(member_id)
@@ -417,6 +453,7 @@ def build_engine(
             clock=clock,
             browser_for=WorkerBrowsers(settings.browser, workers) if workers is not None else None,
             notifier=notifier,
+            texts=_default_texts(configs, mail_for, clock=clock, sleeper=sleeper),
         ),
         data_dir=data_dir,
     )

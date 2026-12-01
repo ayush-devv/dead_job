@@ -90,13 +90,27 @@
   {% endif %}
   {% if accounts %}
   <table>
-    <thead><tr><th>Portal</th><th>Login</th><th>Added by</th><th></th></tr></thead>
+    <thead><tr><th>Portal</th><th>Login</th><th>Added by</th>{% if authenticators is not none %}<th>Authenticator</th>{% endif %}<th></th></tr></thead>
     <tbody>
     {% for account in accounts %}
       <tr>
         <td>{{ account.host }}</td>
         <td>{{ account.username or account.email or "" }}</td>
         <td>{{ "the engine" if account.created_by_engine else "you" }}{% if not account.confirmed %} (not confirmed by the site yet){% endif %}</td>
+        {% if authenticators is not none %}
+        <td><form method="post" action="/settings/accounts/authenticator">
+          {% include "_csrf.html" %}
+          <input type="hidden" name="host" value="{{ account.host }}">
+          {% if account.host in authenticators %}
+          <span>Codes typed by the engine</span>
+          <input type="hidden" name="authenticator.remove" value="on">
+          <button type="submit" class="secondary">Remove key</button>
+          {% else %}
+          <label>Setup key <input type="password" name="authenticator.key" required autocomplete="off" placeholder="JBSW Y3DP EHPK 3PXP"></label>
+          <button type="submit">Add key</button>
+          {% endif %}
+        </form></td>
+        {% endif %}
         <td><form method="post" action="/settings/accounts/remove">
           {% include "_csrf.html" %}
           <input type="hidden" name="host" value="{{ account.host }}">
@@ -106,6 +120,9 @@
     {% endfor %}
     </tbody>
   </table>
+  {% if authenticators is not none %}
+  <p class="hint">Authenticator (optional): for an account where you turned on two-step sign-in with an authenticator app, paste the setup key the site showed (the text under the QR code, or its <code>otpauth://</code> link). The engine then works out the current code itself and types it; the key stays in the vault. Keeping it here means this computer can make the code, so add it only for job-site accounts. The engine never turns two-step sign-in on for you.</p>
+  {% endif %}
   {% else %}
   <p>No portal accounts yet.</p>
   {% endif %}
@@ -117,11 +134,32 @@
       <label>E-mail <input type="email" name="account.email" autocomplete="off"></label>
       <label>User name (if not the e-mail) <input type="text" name="account.username" autocomplete="off"></label>
       <label>Password <input type="password" name="account.password" required autocomplete="new-password"></label>
+      {% if authenticators is not none %}<label>Authenticator setup key (optional) <input type="password" name="account.authenticator" autocomplete="off"></label>{% endif %}
     </fieldset>
     <button type="submit">Save account</button>
   </form>
 </section>
 {% endif %}
+<section class="card" id="phone-codes">
+  <h2>Phone codes</h2>
+  <p>Some sites text a code to your phone. With a reader on, the engine waits for that text on this computer and types the code itself; the AI never sees your texts. A text counts only when it names the site or the company, arrived after the site asked, and is not a bank or payment message. Codes from other accounts (LinkedIn, Google, Apple, …) are never used.</p>
+  <form method="post" action="/settings/phone-codes">
+    {% include "_csrf.html" %}
+    <fieldset>
+      <legend>iPhone</legend>
+      <label><input type="checkbox" name="phone.mac_messages"{% if phone_codes.mac_messages %} checked{% endif %}> Read texts my iPhone forwards to this Mac's Messages app</label>
+      <p class="hint">On the iPhone: Settings → Apps → Messages → Text Message Forwarding → this Mac. On this Mac: System Settings → Privacy &amp; Security → Full Disk Access → turn it on for the app that runs SnoozeHire (the terminal you started it from), then restart SnoozeHire.</p>
+      {% if phone_codes.mac_messages %}{% if messages_status %}<p class="flash error">Not readable yet: {{ messages_status }}.</p>{% else %}<p class="flash ok">This Mac's Messages can be read.</p>{% endif %}{% endif %}
+    </fieldset>
+    <fieldset>
+      <legend>Android</legend>
+      <p class="hint">Install an SMS-forwarding app that e-mails incoming texts to the mailbox SnoozeHire reads, and give every forwarded mail a fixed word in its subject, such as [SMS].</p>
+      <label>Forwarded texts come from <input type="email" name="phone.forwarded_from" value="{{ phone_codes.forwarded_from or '' }}" autocomplete="off"></label>
+      <label>Word in their subject <input type="text" name="phone.forwarded_subject" value="{{ phone_codes.forwarded_subject or '' }}" placeholder="[SMS]"></label>
+    </fieldset>
+    <button type="submit">Save phone code settings</button>
+  </form>
+</section>
 {% if site_approvals is not none %}
 <section class="card" id="allowed-sites">
   <h2>Sites allowed per employer</h2>

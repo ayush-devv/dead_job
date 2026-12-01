@@ -266,6 +266,56 @@ the emailed code or link, within `account_creations_per_day`, and listed with th
 others. Account creation needs the mailbox (`mail.enabled`) for that verification.
 Turn either switch off and those jobs are parked as "sign in required" for you.
 
+### Authenticator-app codes (B5)
+
+If you turned on two-step sign-in with an authenticator app for one of your portal
+accounts, the engine can type those codes too. On the **Settings** page, under "Portal
+accounts", paste the account's setup key: the text the site showed under the QR code
+when you set up the app, or the `otpauth://` link the QR code holds. The key goes into
+the vault as `portal/<host>/totp`. When a sign-in page asks for an authenticator code,
+the engine works out the current code itself and types it. Neither the key nor the code
+reaches a model, the trace or the evidence.
+
+Keeping the key on this computer means this computer can produce the second factor, so
+add it only for job-site accounts. The engine never turns two-step sign-in on for you.
+Removing the account removes its key.
+
+## `phone_codes` (B4)
+
+Some sites text the code to your phone. Two readers can pick it up on this computer.
+Both are off until you turn one on; the **Settings** page has a "Phone codes" section.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mac_messages` | `false` | Read texts an iPhone forwards to this Mac's Messages app |
+| `messages_db` | unset | Path of the Messages database (default: your own `~/Library/Messages/chat.db`) |
+| `forwarded_from` | unset | The address an Android forwarder app mails your texts from |
+| `forwarded_subject` | unset | A word every forwarded text's subject carries, such as `[SMS]` (required with `forwarded_from`) |
+
+- **iPhone.** On the iPhone, go to Settings → Apps → Messages → Text Message Forwarding
+  and turn on this Mac. On the Mac, go to System Settings → Privacy & Security → Full
+  Disk Access and turn it on for the app that runs SnoozeHire (the terminal you start it
+  from, or the Python a login item runs). Then restart SnoozeHire. The Settings page
+  says whether Messages can be read. The database is opened read-only, and only texts
+  that arrived after the site asked for a code are read.
+- **Android.** Install an SMS-forwarding app that e-mails incoming texts to the mailbox
+  in `mail`, from a fixed address and with a fixed word in the subject. A forwarded text
+  counts only when it comes from exactly that address, the mail server authenticated
+  that address's domain, and the subject has the word. Nothing on your computer is
+  opened to the network.
+
+A text is used only when:
+
+- it arrived after the site asked;
+- it names the site (the company, the employer's own domain, or the job platform the
+  page is on);
+- it is not about money (a bank or payment code) or a password reset;
+- it has exactly one code next to a word like "code", "OTP" or "PIN".
+
+Codes from LinkedIn, Google, Apple, Microsoft and similar accounts are never used. If no
+such text arrives within the code window (5 minutes), the job is parked as "needs code".
+When a site offers a choice, the engine picks e-mail.
+
 ## `mail` (M1, M3, ADR-0006)
 
 | Key | Default | Meaning |

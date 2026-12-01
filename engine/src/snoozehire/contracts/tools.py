@@ -57,6 +57,7 @@ __all__ = [
     "LookupAnswerOutput",
     "ObserveInput",
     "ObserveOutput",
+    "OtpChannel",
     "OtpKind",
     "ParkJobInput",
     "SendEmailInput",
@@ -307,19 +308,37 @@ class OtpKind(StrEnum):
     LINK = "link"
 
 
+class OtpChannel(StrEnum):
+    """Where the code comes from (B4, B5)."""
+
+    EMAIL = "email"
+    SMS = "sms"
+    AUTHENTICATOR = "authenticator"
+
+
 class FillOtpInput(ContractModel):
     """Input of ``fill_otp``: the engine fetches the code from the expected sender within
-    a short window (at most 2 reads) and types it; the model never sees it (B4, BF4)."""
+    a short window (at most 2 reads) and types it; the model never sees it (B4, BF4).
+    ``channel`` says where it comes from: the member's mailbox (a code or a link), a
+    text message to the member's phone, or the authenticator key the member kept for
+    the site's account; the last two are codes only."""
 
     target: ElementTarget | None = Field(
         default=None, description="Code field; None for a verification link."
     )
     kind: OtpKind = OtpKind.CODE
+    channel: OtpChannel = Field(
+        default=OtpChannel.EMAIL,
+        description="email, sms (texted to the phone) or authenticator (an authenticator app).",
+    )
 
     @model_validator(mode="after")
     def _target_for_code(self) -> Self:
         if self.kind is OtpKind.CODE and self.target is None:
             msg = "a code OTP needs the target field"
+            raise ValueError(msg)
+        if self.channel is not OtpChannel.EMAIL and self.kind is not OtpKind.CODE:
+            msg = "only an e-mail can carry a link; sms and authenticator give codes"
             raise ValueError(msg)
         return self
 
@@ -520,7 +539,11 @@ TOOL_SPECS: dict[ToolName, ToolSpec] = {
         ),
         ToolSpec(
             name=ToolName.FILL_OTP,
-            description="Fetch the emailed code or link and enter it; never returned.",
+            description=(
+                "Enter a one-time code the page asks for; never returned. channel: email "
+                "(a code or link the site e-mailed), sms (a code texted to the phone) or "
+                "authenticator (a code from an authenticator app)."
+            ),
             input_model=FillOtpInput,
             output_model=FillOtpOutput,
             side_effect=SideEffectKind.FETCH_OTP,

@@ -18,7 +18,8 @@ from snoozehire.contracts.connectors import PortalAccount, SecretStore
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import PortalAccountRepository
 
-from .names import clean_host, portal_password
+from .names import clean_host, portal_authenticator, portal_password
+from .totp import dumps, parse_setup_key
 
 __all__ = ["PortalAccountBook", "account_host", "host_covers"]
 
@@ -104,14 +105,38 @@ class PortalAccountBook:
         return True
 
     async def remove(self, member_id: str, host: str) -> bool:
-        """Delete the password of the account on ``host``, then forget the account;
-        False when there was none. A vault that refuses the delete raises and keeps
-        the account listed, so the member can try again (PV4)."""
+        """Delete the password (and any authenticator key) of the account on ``host``,
+        then forget the account; False when there was none. A vault that refuses the
+        delete raises and keeps the account listed, so the member can try again (PV4)."""
         clean = account_host(host)
         repo = self._repo(member_id)
         account = await repo.get(clean)
         if account is None:
             return False
+        await self.remove_authenticator(member_id, clean)
         await self._secrets.delete(account.password_ref)
         await repo.delete(clean)
+        return True
+
+    async def set_authenticator(self, member_id: str, host: str, setup_key: str) -> None:
+        """Keep the authenticator setup key of the member's account on ``host`` (opt-in):
+        the engine then types that account's authenticator codes. Raises ValueError
+        (without the key) for an unknown account or a key that does not parse."""
+        clean = account_host(host)
+        if await self._repo(member_id).get(clean) is None:
+            msg = f"there is no portal account for {clean}"
+            raise ValueError(msg)
+        key = parse_setup_key(setup_key)
+        await self._secrets.put(portal_authenticator(member_id, clean), SecretStr(dumps(key)))
+
+    async def has_authenticator(self, member_id: str, host: str) -> bool:
+        """True when an authenticator key is kept for the account on ``host``."""
+        return await self._secrets.exists(portal_authenticator(member_id, account_host(host)))
+
+    async def remove_authenticator(self, member_id: str, host: str) -> bool:
+        """Delete the authenticator key of the account on ``host``; False when none."""
+        ref = portal_authenticator(member_id, account_host(host))
+        if not await self._secrets.exists(ref):
+            return False
+        await self._secrets.delete(ref)
         return True

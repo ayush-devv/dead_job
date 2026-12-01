@@ -27,6 +27,7 @@ __all__ = [
     "extract_code",
     "extract_link",
     "has_verification_link",
+    "is_account_alert_text",
     "looks_like_account_alert",
     "looks_like_otp_mail",
     "otp_sender_domains",
@@ -196,6 +197,11 @@ _ACCOUNT_ALERT = re.compile(
     r"someone (?:is )?(?:trying|tried) to (?:sign|log) ?in|was this you",
     re.IGNORECASE,
 )
+
+
+def is_account_alert_text(text: str) -> bool:
+    """True when ``text`` reads like a password-reset, recovery or sign-in alert."""
+    return bool(_ACCOUNT_ALERT.search(text[:3000]))
 
 
 def looks_like_account_alert(message: MailMessage) -> bool:

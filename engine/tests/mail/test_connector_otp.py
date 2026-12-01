@@ -332,3 +332,32 @@ async def test_account_reset_and_sign_in_alerts_never_supply_a_code(
     assert again.found
     assert again.code is not None
     assert again.code.get_secret_value() == "246810"
+
+
+async def test_mail_from_one_exact_authenticated_address(
+    gmail: FakeGmail, make_connector: ConnectorFactory
+) -> None:
+    """Forwarded texts (B4): only mail from exactly the forwarder's address, with the
+    sender's domain authenticated by the server, received since the request."""
+    forwarder = "sms-forward@phone.example"
+    gmail.deliver(
+        make_email(sender=forwarder, subject="[SMS] VM-INITCH", text="Initech code 482913."),
+        received_at=NOW + timedelta(seconds=5),
+    )
+    gmail.deliver(
+        make_email(sender="x" + forwarder, subject="[SMS] lookalike", text="code 111111"),
+        received_at=NOW + timedelta(seconds=6),
+    )
+    gmail.deliver(
+        make_email(sender=forwarder, subject="[SMS] spoofed", text="code 222222"),
+        received_at=NOW + timedelta(seconds=7),
+        stamp=False,
+    )
+    gmail.deliver(
+        make_email(sender=forwarder, subject="[SMS] old", text="code 333333"),
+        received_at=NOW - timedelta(minutes=30),
+    )
+    connector = make_connector()
+    found = await connector.fetch_mail_from(forwarder.upper(), since=NOW)
+    assert [m.subject for m in found] == ["[SMS] VM-INITCH"]
+    assert all("\\Seen" not in m.flags for m in gmail.imap.folder("INBOX") or [])

@@ -192,3 +192,27 @@ def test_vault_account_add_validates_its_input(data_dir: Path) -> None:
     )
     assert bad_email.exit_code == 2
     assert PASSWORD not in bad_email.output
+
+
+async def test_an_accounts_authenticator_key_is_opt_in_and_goes_with_it(db: Database) -> None:
+    """B5: the member may keep an account's authenticator setup key; it is stored with
+    all its parameters, never for an unknown account, and removed with the account."""
+    secrets = MemorySecretStore()
+    book = PortalAccountBook(db, secrets)
+    key = "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ"  # RFC 6238's SHA-1 test seed
+    with pytest.raises(ValueError, match="no portal account"):
+        await book.set_authenticator("asha", "acme.example", key)
+    await book.add("asha", "acme.example", password=SecretStr(PASSWORD), email=EMAIL)
+    with pytest.raises(ValueError, match="not an authenticator setup key") as bad:
+        await book.set_authenticator("asha", "acme.example", "not-a-key!")
+    assert "not-a-key" not in str(bad.value)
+    assert not await book.has_authenticator("asha", "acme.example")
+
+    await book.set_authenticator("asha", "acme.example", key)
+    assert await book.has_authenticator("asha", "acme.example")
+    stored = await secrets.get(SecretRef(member_id="asha", name="portal/acme.example/totp"))
+    assert '"digits": 6' in stored.get_secret_value()
+
+    assert await book.remove("asha", "acme.example")
+    assert not await book.has_authenticator("asha", "acme.example")
+    assert not await book.remove_authenticator("asha", "acme.example")

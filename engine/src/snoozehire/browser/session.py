@@ -86,7 +86,7 @@ from snoozehire.contracts.errors import (
     SecretUnavailable,
     SnoozeHireError,
 )
-from snoozehire.contracts.jobs import ParkReason
+from snoozehire.contracts.jobs import ParkReason, PortalKind
 from snoozehire.contracts.policy import (
     Authorization,
     AutonomyAction,
@@ -114,6 +114,7 @@ from snoozehire.contracts.tools import (
     FillOtpStatus,
     ObserveInput,
     ObserveOutput,
+    OtpChannel,
     OtpKind,
     SnapshotNode,
     SubmitApplicationInput,
@@ -122,6 +123,11 @@ from snoozehire.contracts.tools import (
     ToolOk,
     UploadArtifact,
 )
+from snoozehire.phone.codes import site_words
+from snoozehire.phone.source import TextCodeRequest, TextCodes
+from snoozehire.vault.names import portal_authenticator
+from snoozehire.vault.totp import AuthenticatorKey, seconds_left, totp
+from snoozehire.vault.totp import loads as load_authenticator
 
 from .classify import (
     ElementFacts,
@@ -134,7 +140,15 @@ from .classify import (
 from .confirm import Confirmation, ConfirmationTracker, detect_confirmation
 from .evidence import EvidenceStore, TraceEntry
 from .extract import extract_fields
-from .hosts import HostPin, employer_domain, host_matches, host_of, pins_for_job, tenant_of
+from .hosts import (
+    KNOWN_ATS_HOSTS,
+    HostPin,
+    employer_domain,
+    host_matches,
+    host_of,
+    pins_for_job,
+    tenant_of,
+)
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
 from .services import (
@@ -275,6 +289,49 @@ _OTP_PROMPT = re.compile(
     re.IGNORECASE,
 )
 """Page text that asks for an emailed code or link (B4): ``fill_otp`` needs one."""
+_CODE_WORD = re.compile(r"\bcode\b|\botp\b|\bpin\b|pass ?code|verification", re.IGNORECASE)
+_SMS_PROMPT = re.compile(
+    r"\bsms\b|\btext(?:ed)?\b|\bphone\b|\bmobile\b|(?:sent|texted) to [^.]{0,30}\d{2}|"
+    r"ending (?:in|with) \d{2}",
+    re.IGNORECASE,
+)
+"""Page text that asks for a code sent to the member's phone."""
+_AUTHENTICATOR_PROMPT = re.compile(
+    r"authenticator|authentication app|verification app|security app|"
+    r"two[- ](?:factor|step)|2-?step|\b2fa\b|\bmfa\b|multi[- ]factor|\btotp\b",
+    re.IGNORECASE,
+)
+"""Page text that asks for a code from an authenticator app."""
+_EMAIL_WORD = re.compile(r"e-?mail|inbox", re.IGNORECASE)
+_TOTP_FRESH_SECONDS = 3.0
+"""An authenticator code with less time left than this is typed from the next period."""
+
+
+def _other_channel(text: str) -> str | None:
+    if _AUTHENTICATOR_PROMPT.search(text):
+        return "the page asks for an authenticator-app code: use channel authenticator"
+    if _SMS_PROMPT.search(text):
+        return "the page asks for a code sent to the phone: use channel sms"
+    if _EMAIL_WORD.search(text):
+        return "the page asks for an emailed code: use channel email"
+    return None
+
+
+def _channel_refusal(channel: OtpChannel, text: str) -> str | None:
+    """Why the page's text does not ask for a ``channel`` code, else None (B4)."""
+    if channel is OtpChannel.EMAIL:
+        if _OTP_PROMPT.search(text):
+            return None
+        return "the page does not ask for an emailed code or link"
+    if not (_OTP_PROMPT.search(text) or _CODE_WORD.search(text)):
+        return "the page does not ask for a code"
+    if channel is OtpChannel.SMS and not _SMS_PROMPT.search(text):
+        return _other_channel(text) or "the page does not ask for a code sent to the phone"
+    if channel is OtpChannel.AUTHENTICATOR and not _AUTHENTICATOR_PROMPT.search(text):
+        return _other_channel(text) or "the page does not ask for an authenticator-app code"
+    return None
+
+
 _OTP_LABEL = re.compile(
     r"verification|one[- ]time|\botp\b|pass ?code|security code|confirmation code|"
     r"(?:login|log-in|sign[- ]?in|access|authentication|e-?mail|sms|6-digit|\d-digit) code",
@@ -355,6 +412,10 @@ class SessionDeps:
     clock: Callable[[], datetime] = _utc_now
     notify: Callable[[Notification], Awaitable[object]] | None = None
     """Alerts the member (the handoff: a check to solve in the visible window)."""
+    texts: TextCodes | None = None
+    """The member's text-message readers (phone codes, opt-in); None: no sms channel."""
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    """Waits (an authenticator code about to expire is typed fresh)."""
 
 
 @dataclass(slots=True)
@@ -2106,16 +2167,14 @@ class GatedSession:
         return domains or ["localhost"]
 
     async def fill_otp(self, request: FillOtpInput) -> FillOtpOutput:
-        """Fetch the emailed code or link and enter it; never returned (B4, BF4, SEC1)."""
+        """Fetch a one-time code (or an emailed link) and enter it; never returned (B4,
+        BF4, SEC1). ``request.channel`` says where it comes from: the member's mailbox,
+        a text to the member's phone, or the authenticator key kept for the site's
+        account. Every check that can refuse runs before a read is charged."""
         async with self._lock:
             await self._guard()
             form = self._form_key(self._page.url)
             used = self._otp_reads.get(form, 0)
-            mail = self._deps.mail
-            if mail is None:
-                return FillOtpOutput(
-                    status=FillOtpStatus.REFUSED, reads_used=used, detail="no mailbox"
-                )
             if used >= 2:
                 return FillOtpOutput(
                     status=FillOtpStatus.REFUSED,
@@ -2149,14 +2208,15 @@ class GatedSession:
                         status=FillOtpStatus.REFUSED, reads_used=used, detail=shape
                     )
             state = await self._state()
-            if not _OTP_PROMPT.search(" ".join(t for _, t in self._trusted(state.documents))):
-                # B4/SEC1: a code is only fetched for a page that asks for one.
-                self._trace("fill_otp", outcome="refused", detail="no code prompt on the page")
-                return FillOtpOutput(
-                    status=FillOtpStatus.REFUSED,
-                    reads_used=used,
-                    detail="the page does not ask for an emailed code or link",
-                )
+            page_text = " ".join(t for _, t in self._trusted(state.documents))
+            # B4/SEC1: a code is only fetched for a page that asks for that kind of code,
+            # and only from a source the member set up.
+            refusal = _channel_refusal(request.channel, page_text)
+            if refusal is None:
+                refusal = await self._channel_unavailable(request.channel, facts)
+            if refusal is not None:
+                self._trace("fill_otp", outcome="refused", detail=refusal)
+                return FillOtpOutput(status=FillOtpStatus.REFUSED, reads_used=used, detail=refusal)
             try:
                 auth = await self._deps.policy.authorize(
                     SideEffectRequest(
@@ -2168,7 +2228,10 @@ class GatedSession:
                         charges=[
                             BudgetCharge(kind=BudgetKind.OTP_READS_PER_FORM, subject=form[:200])
                         ],
-                        reason=f"read the {request.kind.value} OTP for {host_of(self._page.url)}",
+                        reason=(
+                            f"read the {request.channel.value} {request.kind.value} for "
+                            f"{host_of(self._page.url)}"
+                        ),
                     )
                 )
             except SnoozeHireError as exc:
@@ -2176,33 +2239,143 @@ class GatedSession:
                     status=FillOtpStatus.REFUSED, reads_used=used, detail=policy_refusal_code(exc)
                 )
             now = self._deps.clock()
-            seen = self._form_seen_at.get(form, now)
-            otp_request = OtpRequest(
-                member_id=self.member_id,
-                opportunity_id=self.opportunity_id,
-                sender_domains=self._otp_senders(),
-                requested_at=min(seen, now) - timedelta(seconds=30),
-                window_seconds=self._settings.otp_window_seconds,
-                max_reads=2 - used,
-                kind=request.kind,
-                form_id=form[:200],
-            )
+            asked = min(self._form_seen_at.get(form, now), now)
+            if request.channel is OtpChannel.EMAIL:
+                return await self._email_otp(request, auth, form, used, asked, handle, facts)
             try:
-                result = await mail.fetch_otp(otp_request)
-            except SnoozeHireError as exc:
-                await self._deps.policy.complete(auth, SideEffectOutcome.UNCERTAIN)
-                return FillOtpOutput(
-                    status=FillOtpStatus.NOT_FOUND, reads_used=used, detail=exc.code
-                )
+                code, detail = await self._phone_code(request.channel, facts, asked)
+            except (KillSwitchEngaged, ModulePaused):
+                await self._deps.policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
+                raise
             await self._deps.policy.complete(auth, SideEffectOutcome.DONE)
-            total = min(2, used + max(result.reads_used, 1))
+            total = min(2, used + 1)
             self._otp_reads[form] = total
-            if not result.found:
+            if code is None:
                 self._trace("fill_otp", target=request.target or "", outcome="not_found")
                 return FillOtpOutput(
-                    status=FillOtpStatus.NOT_FOUND, reads_used=total, detail="no code yet"
+                    status=FillOtpStatus.NOT_FOUND, reads_used=total, detail=detail
                 )
-            return await self._enter_otp(request, handle, facts, result.code, result.link, total)
+            return await self._enter_otp(request, handle, facts, code, None, total)
+
+    async def _email_otp(
+        self,
+        request: FillOtpInput,
+        auth: Authorization,
+        form: str,
+        used: int,
+        asked: datetime,
+        handle: ElementHandle | None,
+        facts: ElementFacts | None,
+    ) -> FillOtpOutput:
+        """The emailed code or link, from the site's senders in the member's mailbox."""
+        mail = self._deps.mail
+        if mail is None:  # checked before the read was charged
+            await self._deps.policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
+            return FillOtpOutput(status=FillOtpStatus.REFUSED, reads_used=used, detail="no mailbox")
+        otp_request = OtpRequest(
+            member_id=self.member_id,
+            opportunity_id=self.opportunity_id,
+            sender_domains=self._otp_senders(),
+            requested_at=asked - timedelta(seconds=30),
+            window_seconds=self._settings.otp_window_seconds,
+            max_reads=2 - used,
+            kind=request.kind,
+            form_id=form[:200],
+        )
+        try:
+            result = await mail.fetch_otp(otp_request)
+        except SnoozeHireError as exc:
+            await self._deps.policy.complete(auth, SideEffectOutcome.UNCERTAIN)
+            return FillOtpOutput(status=FillOtpStatus.NOT_FOUND, reads_used=used, detail=exc.code)
+        await self._deps.policy.complete(auth, SideEffectOutcome.DONE)
+        total = min(2, used + max(result.reads_used, 1))
+        self._otp_reads[form] = total
+        if not result.found:
+            self._trace("fill_otp", target=request.target or "", outcome="not_found")
+            return FillOtpOutput(
+                status=FillOtpStatus.NOT_FOUND, reads_used=total, detail="no code yet"
+            )
+        return await self._enter_otp(request, handle, facts, result.code, result.link, total)
+
+    async def _channel_unavailable(
+        self, channel: OtpChannel, facts: ElementFacts | None
+    ) -> str | None:
+        """Why ``channel`` cannot give this page a code, else None (no read charged)."""
+        if channel is OtpChannel.EMAIL:
+            return None if self._deps.mail is not None else "no mailbox"
+        if channel is OtpChannel.SMS:
+            if self._deps.texts is None:
+                return "phone codes are not set up (Settings → Phone codes); park (needs_code)"
+            if not self._site_words():
+                return "this site's texts cannot be told apart from others; park (needs_code)"
+            return None
+        if await self._authenticator_key(facts) is None:
+            return (
+                "no authenticator key is kept for this site's account (Settings → Portal "
+                "accounts); park (needs_code)"
+            )
+        return None
+
+    def _site_words(self) -> tuple[str, ...]:
+        """The names a text from this site carries (see :func:`site_words`)."""
+        apply_host = host_of(self._job.apply_url)
+        portal = self._job.portal
+        page_host = host_of(self._page.url)
+        on_platform = portal not in (PortalKind.UNKNOWN, PortalKind.TESTBED, PortalKind.LINKEDIN)
+        if on_platform and page_host:
+            on_platform = any(host_matches(page_host, h) for h in KNOWN_ATS_HOSTS.get(portal, ()))
+        return site_words(
+            company=self._job.posting.company,
+            employer_domain=employer_domain(apply_host) if apply_host else None,
+            platform=portal.value if on_platform else None,
+        )
+
+    async def _authenticator_key(self, facts: ElementFacts | None) -> AuthenticatorKey | None:
+        """The authenticator key kept for the account of the page's site (found, never
+        created), or None."""
+        accounts = self._deps.accounts
+        secrets: SecretStore | None = self._deps.secrets
+        if secrets is None or not isinstance(accounts, FindsAccounts):
+            return None
+        host = host_of((facts.frame_url if facts is not None else None) or self._page.url)
+        lookup = self._account_host(host)
+        account = await accounts.find(self.member_id, lookup)
+        if account is None and lookup != host:
+            account = await accounts.find(self.member_id, host)
+        if account is None:
+            return None
+        try:
+            stored = await secrets.get(portal_authenticator(self.member_id, account.host))
+            return load_authenticator(stored.get_secret_value())
+        except (SecretUnavailable, ValueError):
+            return None
+
+    async def _phone_code(
+        self, channel: OtpChannel, facts: ElementFacts | None, asked: datetime
+    ) -> tuple[SecretStr | None, str]:
+        """The code from the authenticator key or the member's texts, with a detail."""
+        if channel is OtpChannel.AUTHENTICATOR:
+            key = await self._authenticator_key(facts)
+            if key is None:
+                return None, "no authenticator key"
+            now = self._deps.clock()
+            left = seconds_left(key, now)
+            if left < _TOTP_FRESH_SECONDS:  # about to expire: type the next one
+                await self._deps.sleep(left + 0.5)
+                now = max(self._deps.clock(), now + timedelta(seconds=left + 0.5))
+            return SecretStr(totp(key, now)), "code entered"
+        texts = self._deps.texts
+        if texts is None:
+            return None, "phone codes are not set up"
+        deadline = self._deps.clock() + timedelta(seconds=self._settings.otp_window_seconds)
+        result = await texts.fetch(
+            TextCodeRequest(requested_at=asked, deadline=deadline, site_words=self._site_words()),
+            still_running=self._guard,
+        )
+        if result.code is None:
+            reasons = "; ".join(result.unavailable)
+            return None, reasons or "no text with this site's code arrived; park (needs_code)"
+        return result.code, "code entered"
 
     async def _enter_otp(
         self,

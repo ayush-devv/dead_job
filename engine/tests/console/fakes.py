@@ -26,7 +26,8 @@ from snoozehire.contracts.policy import ModuleName
 from snoozehire.contracts.resume import ImportFormat
 from snoozehire.contracts.tools import SendStatus
 from snoozehire.vault.accounts import account_host
-from snoozehire.vault.names import portal_password
+from snoozehire.vault.names import portal_authenticator, portal_password
+from snoozehire.vault.totp import dumps, parse_setup_key
 
 __all__ = [
     "FakeMailConnector",
@@ -111,7 +112,26 @@ class InMemoryPortalAccounts:
         account = self._accounts.pop((member_id, account_host(host)), None)
         if account is None:
             return False
+        await self.remove_authenticator(member_id, account.host)
         await self._secrets.delete(account.password_ref)
+        return True
+
+    async def set_authenticator(self, member_id: str, host: str, setup_key: str) -> None:
+        clean = account_host(host)
+        if (member_id, clean) not in self._accounts:
+            msg = f"there is no portal account for {clean}"
+            raise ValueError(msg)
+        key = parse_setup_key(setup_key)
+        await self._secrets.put(portal_authenticator(member_id, clean), SecretStr(dumps(key)))
+
+    async def has_authenticator(self, member_id: str, host: str) -> bool:
+        return await self._secrets.exists(portal_authenticator(member_id, account_host(host)))
+
+    async def remove_authenticator(self, member_id: str, host: str) -> bool:
+        ref = portal_authenticator(member_id, account_host(host))
+        if not await self._secrets.exists(ref):
+            return False
+        await self._secrets.delete(ref)
         return True
 
 

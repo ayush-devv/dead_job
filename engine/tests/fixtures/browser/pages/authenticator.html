@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Two-step sign-in</title></head>
+<body>
+<h2>Two-step verification</h2>
+<p>Enter the 6-digit code from your authenticator app.</p>
+<form id="verify" action="/verify" method="post">
+  <label for="code">Authentication code</label>
+  <input id="code" name="code" autocomplete="one-time-code">
+  <button type="submit" id="verify-btn">Verify</button>
+</form>
+</body>
+</html>

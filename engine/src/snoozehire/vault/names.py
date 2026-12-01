@@ -13,6 +13,7 @@ __all__ = [
     "WHATSAPP_TOKEN",
     "claude_token",
     "clean_host",
+    "portal_authenticator",
     "portal_password",
     "secret_ref",
 ]
@@ -55,3 +56,8 @@ def clean_host(host: str) -> str:
 def portal_password(member_id: str, host: str) -> SecretRef:
     """The password of the member's account on ``host`` (BF4, B3, B5)."""
     return secret_ref(member_id, f"portal/{clean_host(host)}/password")
+
+
+def portal_authenticator(member_id: str, host: str) -> SecretRef:
+    """The authenticator setup key of the member's account on ``host`` (opt-in, B5)."""
+    return secret_ref(member_id, f"portal/{clean_host(host)}/totp")

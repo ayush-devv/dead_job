@@ -234,6 +234,33 @@ class ImapSmtpConnector:
                 return message.message_id, value
         return None
 
+    async def fetch_mail_from(self, address: str, *, since: datetime) -> list[MailMessage]:
+        """Read-only fetch of the newest mail sent by exactly ``address`` since
+        ``since``, kept only when the server authenticated the sender's domain: the
+        member's texts a forwarder app mails here (B4). Engine use only, never a model."""
+        password = await self._password()
+        return await asyncio.to_thread(self._mail_from, address.strip().lower(), since, password)
+
+    def _mail_from(self, address: str, since: datetime, password: SecretStr) -> list[MailMessage]:
+        day = (since - _SEARCH_SLACK).date()
+        with ImapSession(self._settings, password) as imap:
+            imap.examine(self._settings.inbox_folder)
+            uids = imap.search([f"SINCE {imap_date(day)}", f"FROM {quote(address)}"])
+            fetched = imap.fetch_full(uids[-_OTP_CANDIDATES:])
+        domain = address_domain(address)
+        found: list[MailMessage] = []
+        for item in fetched:
+            message = parse_raw(item.raw, internal_date=item.internal_date)
+            if message.from_address.strip().lower() != address:
+                continue  # IMAP FROM is a substring match: re-check exactly
+            if _received(item, message) < since - self._skew:
+                continue
+            if not from_domain_authenticated(item.raw, domain, self._settings.otp_authserv_ids):
+                logger.info("forwarded text skipped: the sender is not authenticated")
+                continue
+            found.append(message)
+        return found
+
     # ------------------------------------------------------------------ monitor (E3, M4)
 
     async def fetch_job_mail(self, mail_filter: MailFilter) -> list[MailMessage]:

@@ -49,6 +49,7 @@ from snoozehire.contracts.policy import PolicyService
 from snoozehire.contracts.tools import JobTokenClaims, ToolContext
 from snoozehire.mail.otp import otp_sender_domains
 from snoozehire.mcp.runs import ActiveRuns
+from snoozehire.phone.source import TextCodes
 
 __all__ = ["BrowserSessionFactory", "RunSessionProvider", "SessionServices"]
 
@@ -56,6 +57,11 @@ _log = logging.getLogger(__name__)
 
 
 def _no_mail(member_id: MemberId) -> MailConnector | None:
+    del member_id
+    return None
+
+
+def _no_texts(member_id: MemberId) -> TextCodes | None:
     del member_id
     return None
 
@@ -80,6 +86,9 @@ class SessionServices:
     :class:`~snoozehire.app.workers.WorkerBrowsers`); None: ``settings`` for everyone."""
     notifier: Notifier | None = None
     """Alerts the member (a check to solve in the visible window, the handoff)."""
+    texts: Callable[[MemberId], TextCodes | None] = _no_texts
+    """The member's text-message readers for codes sent to the phone (opt-in); None
+    disables the ``sms`` channel of ``fill_otp``."""
 
 
 class BrowserSessionFactory:
@@ -244,6 +253,7 @@ class BrowserSessionFactory:
             otp_sender_domains=tuple(otp_sender_domains(job.portal, host)),
             clock=self._s.clock,
             notify=self._s.notifier.notify if self._s.notifier is not None else None,
+            texts=self._s.texts(job.member_id),
         )
 
     def open(self, job: ApplyJob) -> AbstractAsyncContextManager[ApplySession]:

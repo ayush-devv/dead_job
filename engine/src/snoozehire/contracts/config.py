@@ -44,6 +44,7 @@ __all__ = [
     "ModelBudgetConfig",
     "NotifyConfig",
     "OutreachConfig",
+    "PhoneCodesConfig",
     "PrivacyConfig",
     "RemoteMode",
     "ResumeConfig",
@@ -504,6 +505,44 @@ class AutonomyConfig(ContractModel):
         return switches[action]
 
 
+class PhoneCodesConfig(ContractModel):
+    """Codes a site texts to the member's phone (B4). Off until the member turns a
+    reader on; texts are read on this machine only and never shown to a model."""
+
+    mac_messages: bool = Field(
+        default=False,
+        description=(
+            "Read texts an iPhone forwards to this Mac's Messages app (needs Text Message "
+            "Forwarding on the iPhone and Full Disk Access for the app running SnoozeHire)."
+        ),
+    )
+    messages_db: str | None = Field(
+        default=None, description="Path of the Messages database; None = the user's own."
+    )
+    forwarded_from: EmailStr | None = Field(
+        default=None,
+        description="The address an Android forwarder app mails texts from (to the mailbox).",
+    )
+    forwarded_subject: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=60,
+        description="A word every forwarded text's subject carries, for example [SMS].",
+    )
+
+    @model_validator(mode="after")
+    def _subject_with_forwarding(self) -> Self:
+        if self.forwarded_from is not None and not (self.forwarded_subject or "").strip():
+            msg = "phone_codes.forwarded_subject is required with forwarded_from"
+            raise ValueError(msg)
+        return self
+
+    @property
+    def enabled(self) -> bool:
+        """True when any reader is on."""
+        return self.mac_messages or self.forwarded_from is not None
+
+
 class MailConfig(ContractModel):
     """Gmail over IMAP/SMTP with an app password (M1, M3, ADR-0006)."""
 
@@ -638,6 +677,7 @@ class SnoozeHireConfig(ContractModel):
     schedules: ScheduleConfig = Field(default_factory=ScheduleConfig)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     mail: MailConfig = Field(default_factory=MailConfig)
+    phone_codes: PhoneCodesConfig = Field(default_factory=PhoneCodesConfig)
     outreach: OutreachConfig = Field(default_factory=OutreachConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     sheet: SheetConfig = Field(default_factory=SheetConfig)

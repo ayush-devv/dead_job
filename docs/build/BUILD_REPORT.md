@@ -552,6 +552,28 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **OTP phrases.** "N-digit code" and "N-digit PIN" count as code mail.
   - Checked on the live mailbox (read-only, rules only): the shop promo, the portal code mail and both account notices are now noise, and the course mail is flagged bulk. The eval set has 4 new samples, and the rules score 105 of 105.
   - Tests: `engine/tests/mail/test_rules.py`, `engine/tests/mail/test_monitor.py`.
+- **Codes texted to the phone and authenticator-app codes (B4, B5).** `fill_otp` takes a `channel`: `email` (the default, unchanged), `sms` or `authenticator`; the last two give codes only. Every check that can refuse runs before a read is charged:
+  - the page must ask for that kind of code, and a wrong channel is refused naming the right one;
+  - the source must be set up;
+  - for SMS, the site must have a name its texts can be matched to.
+  
+  Each code is typed by the engine through the same `_enter_otp` path as emailed codes: masked in evidence, traced as `[secret]`, and it confirms an engine-made account.
+  - **Authenticator (`vault/totp.py`).** RFC 6238 with the standard library only. A setup key (base32, or an `otpauth://` link with its algorithm, digits and period) is kept per account as `portal/<host>/totp`, with all its parameters. The account is found with `find`, never created. A code about to expire is typed from the next period. Errors never quote the key. `PortalAccountBook.remove` deletes the key as well. Tests: the RFC 6238 Appendix B vectors for SHA-1, SHA-256 and SHA-512, each with its own seed length.
+  - **Texts (`snoozehire/phone/`).** `TextCodes` polls the member's readers until the code arrives or the 5-minute window closes, and checks the kill switch and pause before every read (H7).
+    - `MacMessagesReader` reads an iPhone's forwarded texts from `~/Library/Messages/chat.db`. It opens the file with `mode=ro`, never `immutable`, so the write-ahead log, where the newest texts are, is read too. It decodes `attributedBody` and needs Full Disk Access.
+    - `ForwardedTextReader` reads an Android forwarder's mail through the new `ImapSmtpConnector.fetch_mail_from`: exactly one address, sender domain authenticated, a required subject word, never `[SnoozeHire]` notices.
+  - **Which text counts (`phone/codes.py`).** The text must:
+    - name the site: the company's name, the employer domain's label, or the job platform, only when the page is on it. Identity providers (LinkedIn, Google, Apple, Microsoft and others) never count.
+    - not be a money or account-alert text;
+    - carry exactly one code next to a code word, within that word's sentence, after masked numbers ("ending in 1234") are dropped.
+    
+    Only the newest such text is read, and an unclear one never falls back to an older code.
+  - **Config and console.** `phone_codes` holds `mac_messages`, `messages_db`, `forwarded_from` and `forwarded_subject` (the subject word is required with the address); everything is off by default. The settings page gains:
+    - a "Phone codes" section. It checks whether Messages can be read, inside the console process (Full Disk Access is per app), and only while that reader is on.
+    - an authenticator column for portal accounts. The key is a password field and is never echoed, flashed or audited.
+  - **Model instructions.** `APPLY_INSTRUCTIONS` names the channels. When a site offers a choice, the model takes e-mail; when no code is found, it parks the job (`needs_code`).
+  - **Not yet checked live:** reading a real forwarded text from Messages; it needs Text Message Forwarding and Full Disk Access on the member's Mac.
+  - Tests: `engine/tests/phone/`, `engine/tests/browser/test_session_phone_codes.py`, `engine/tests/console/test_phone_codes.py`, plus additions to `test_connector_otp.py` and `test_portal_accounts.py`.
 - **A job moved off LinkedIn ignored the member's allowed sites on its first run.** `offsite_job` takes the company site's approvals. `AdapterApplyExecutor` reads them from the same `FileSiteApprovals` the workflow uses, which `build_engine` now builds once. Test: `test_a_moved_job_uses_the_sites_the_member_allowed_for_the_company_site`.
 
 ### 7.1 Fix before the live checklist
