@@ -525,3 +525,21 @@ async def test_lookup_answer_says_where_the_engine_found_the_job() -> None:
     other = await handler(ctx(), LookupAnswerInput(question=q("Do you own a boat?")))
     assert not other.found
     assert seen == ["asha", "asha"]
+
+
+@pytest.mark.parametrize("key", [None, "phone_country_code"])
+async def test_a_phone_country_code_select_is_answered_from_the_contact_country(
+    key: str | None,
+) -> None:
+    """Seen live on LinkedIn Easy Apply: "Phone country code" with options like "India
+    (+91)" was read as the country of residence ("India"), which fits no option, so the
+    job waited for the member. The calling code comes from the contact country."""
+    question = ScreeningQuestion(
+        text="Phone country code",
+        field_type=FieldType.SELECT,
+        options=["Select an option", "India (+91)", "United States (+1)"],
+        **({"key": key} if key else {}),
+    )
+    answer = await provider().answer(question)
+    assert answer is not None
+    assert answer.value == "India (+91)"

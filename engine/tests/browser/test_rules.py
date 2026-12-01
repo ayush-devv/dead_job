@@ -504,3 +504,19 @@ def test_choice_matching() -> None:
     assert answer_text(4.0) == "4"
     assert answer_text(True) == "Yes"
     assert answer_text(["a", "b"]) == "a, b"
+
+
+def test_a_long_country_list_keeps_every_option_for_the_answer() -> None:
+    """Seen live on LinkedIn Easy Apply: "India (+91)" sits past the 60th option of the
+    phone country code list; a question cut at 60 options could never be answered."""
+    countries = [f"Country {i} (+{i})" for i in range(1, 200)]
+    countries.insert(120, "India (+91)")
+    options = "".join(f"<option>{c}</option>" for c in ["", *countries])
+    html = (
+        '<form id="f"><label for="cc">Phone country code</label>'
+        f'<select id="cc" required>{options}</select></form>'
+    )
+    (field,) = parse_fields(html, scope="#f")
+    question = field.question()
+    assert "India (+91)" in question.options
+    assert len(question.options) == len(countries)

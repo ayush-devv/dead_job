@@ -76,6 +76,11 @@ class Choice:
     selector: str = ""
 
 
+_MAX_CHOICES = 500
+"""Options a question keeps: a whole country list (about 250), so the member's country
+is never cut off (seen live: "India (+91)" is option 100 or so on LinkedIn)."""
+
+
 @dataclass(frozen=True, slots=True)
 class FormField:
     """One visible form field."""
@@ -101,7 +106,7 @@ class FormField:
             text=(self.label or self.name or "unlabelled field")[:2000],
             key=self.key,
             field_type=_FIELD_TYPES[self.kind],
-            options=[c.label for c in self.options if c.value != "" or c.label][:60],
+            options=[c.label for c in self.options if c.value != "" or c.label][:_MAX_CHOICES],
             required=self.required,
             max_length=self.max_length,
             target=self.selector,
