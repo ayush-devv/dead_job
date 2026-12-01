@@ -545,6 +545,34 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Proposals unchanged.** The X6 adapter and playbook proposals stay review-only.
   - Tests: `engine/tests/spine/test_lessons.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
+- **A 60-option cap on questions made a LinkedIn country-code select unanswerable.** Seen live: the required "Phone country code" select on LinkedIn Easy Apply lists about 250 countries, and "India (+91)" comes around the 100th. `FormField.question()` cut options at 60, so the answer provider never saw it, and the job parked as `needs_answer`. Questions now keep up to 500 options. Checked on the saved page with the member's profile: the provider answers "India (+91)".
+- **The live view (`/live`): the engine at work as an isometric 3D city.**
+  - **The page:**
+    - each current job is a shop with the company's name on a sign and a state badge;
+    - a character walks from a plaza to the job being worked on;
+    - a speech bubble, a quest log and a running log show each step;
+    - a HUD shows counters for applied, needs-you and queued;
+    - **Play demo** uses fictional companies.
+  - **Feed (`snoozehire/live.py`).** `LiveBoard` keeps the newest 400 events per member, in memory only, and its publishing never raises. Each event holds only fixed names: a workflow step, a browser action, an outcome, the page's host and an ATS round's score. It never holds a typed value, field label, page text or model output.
+  - **Hooks.**
+    - `LiveStepRunner` wraps the workflow's runner. It calls the inner runner under the same step name with the same function, so a DBOS replay is unchanged. Results and exceptions pass through.
+    - `GatedSession._trace` publishes each action with its host only.
+    - `build_engine` makes one board and hands it to the sessions, the workflow and the console.
+  - **Console.**
+    - `/live` and `/live/state` require a signed-in member and are scoped to them.
+    - Labels come from fixed text.
+    - Company and job names go into the page with `textContent` or on canvas only.
+    - The page meets the console CSP: an external module script, external CSS, `el.style` only from JS, and same-origin assets.
+  - **Vendored files (see NOTICE):**
+    - three.js 0.170.0, from the npm tarball, whose sha512 was checked against the registry's `dist.integrity`. It is a single file with no imports. The `'three'` imports of `GLTFLoader` and `BufferGeometryUtils` are rewritten to the bundled path.
+    - KayKit City Builder Bits, from its GitHub repository pinned to commit `6397691`, CC0.
+    - Kenney Mini Characters and Fantasy Town Kit, CC0.
+    - The models use external textures only, because the CSP would block `blob:` and `data:` loads. About 2.2 MB in total.
+  - **Checked.**
+    - Headless Chromium on a preview console with fictional data: idle, during the demo, and at phone width.
+    - No console errors and no CSP violations.
+  - **Not yet seen:** a real run animating live. Today's jobs had finished before this page existed.
+  - Tests: `engine/tests/spine/test_live_view.py`, `engine/tests/console/test_live_view.py`, plus a session test in `engine/tests/browser/test_session_secrets.py`.
 - **Mail monitor: marketing and account mail raised alerts.** Seen live: a course provider's "Confirm your application to learn …" mail became an "Action needed" alert (the model's label), as did a social network's "verify your new device" mail. A shop's "Cyber Monday offer" mail could have become an "Offer". A job portal's "6-digit Code for your application" mail was not recognised as a code mail.
   - **Rules (`mail/rules.py`).** Account-security notices (new device, password reset, sign-in alert) are noise, matched in the subject only, since real application mail can carry "Forgot your password?" in its footer. "Black Friday" and "Cyber Monday" count as promotions. Every verdict says whether the mail is bulk: a `List-Unsubscribe` header or `Precedence: bulk`, from a sender that is neither an ATS nor LinkedIn (their application mail carries the same headers).
   - **Monitor (`mail/monitor.py`).** Mail is weighed against the member's own jobs in any state (`matching.relates_to`, which also counts a match that names several jobs). Bulk mail about none of them is stored as `other` unless it is an offer, interview, assessment or recruiter message, so QA3 recall is untouched. "Action needed" is kept only for one of the member's jobs or from an ATS or LinkedIn; otherwise it is also stored as `other`. An `other` event raises no alert and moves no job. It is still stored, so the model never classifies it again on the next tick.

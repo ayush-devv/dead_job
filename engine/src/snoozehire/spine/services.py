@@ -32,6 +32,7 @@ from snoozehire.contracts.resume import (
     ProfileSource,
     ProvenanceStore,
 )
+from snoozehire.live import LiveBoard
 
 from .approvals import FileSiteApprovals
 from .ats_loop import AtsLoopParts
@@ -154,6 +155,9 @@ class JobServices:
     approvals: FileSiteApprovals | None = None
     """Sites the member allowed per employer (approve once, ADR-0005); defaults to files
     under ``data_root`` (see :meth:`site_approvals`)."""
+
+    live: LiveBoard | None = None
+    """The console's live view of each job's steps (in memory); None: not published."""
 
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""

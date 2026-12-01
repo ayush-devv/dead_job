@@ -33,10 +33,12 @@ from snoozehire.contracts.errors import (
     SnoozeHireError,
 )
 from snoozehire.contracts.jobs import ParkInfo
+from snoozehire.live import LiveBoard
 
 __all__ = [
     "InlineStepRunner",
     "JsonDict",
+    "LiveStepRunner",
     "MemoryStepRunner",
     "RetryLater",
     "SkipJob",
@@ -161,3 +163,41 @@ class MemoryStepRunner:
         self.executed.append(name)
         self.checkpoints[name] = result
         return result
+
+
+class LiveStepRunner:
+    """Wraps a runner and tells the console's live view each step's start and end.
+
+    The inner runner does the work under the same name with the same function, so a
+    durable runner checkpoints and replays exactly as without the wrapper; its result
+    or exception passes through unchanged. Only the step name, an outcome and a résumé
+    round's ATS score are published (never the result itself, which can hold résumé
+    text). Publishing never raises (:class:`~snoozehire.live.LiveBoard`)."""
+
+    def __init__(
+        self, inner: StepRunner, board: LiveBoard, member_id: str, opportunity_id: str
+    ) -> None:
+        self._inner = inner
+        self._board = board
+        self._member = member_id
+        self._opportunity = opportunity_id
+
+    async def run(self, name: str, fn: StepFn) -> JsonDict:
+        """Run ``fn`` through the inner runner, publishing its start and end."""
+        self._board.publish(self._member, self._opportunity, "stage", name, "started")
+        try:
+            data = await self._inner.run(name, fn)
+        except BaseException:
+            self._board.publish(self._member, self._opportunity, "stage", name, "failed")
+            raise
+        failed = _FAILURE in data or "error" in data
+        score = data.get("combined_score") if name.startswith("ats_round_") else None
+        self._board.publish(
+            self._member,
+            self._opportunity,
+            "stage",
+            name,
+            "failed" if failed else "ok",
+            score=score if isinstance(score, int | float) else None,
+        )
+        return data

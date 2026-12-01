@@ -47,6 +47,7 @@ from snoozehire.contracts.errors import (
 from snoozehire.contracts.jobs import OpportunityStore, ParkInfo, ParkReason
 from snoozehire.contracts.policy import PolicyService
 from snoozehire.contracts.tools import JobTokenClaims, ToolContext
+from snoozehire.live import LiveBoard
 from snoozehire.mail.otp import otp_sender_domains
 from snoozehire.mcp.runs import ActiveRuns
 from snoozehire.phone.source import TextCodes
@@ -89,6 +90,8 @@ class SessionServices:
     texts: Callable[[MemberId], TextCodes | None] = _no_texts
     """The member's text-message readers for codes sent to the phone (opt-in); None
     disables the ``sms`` channel of ``fill_otp``."""
+    live: LiveBoard | None = None
+    """The console's live view; each session publishes its actions there."""
 
 
 class BrowserSessionFactory:
@@ -254,6 +257,11 @@ class BrowserSessionFactory:
             clock=self._s.clock,
             notify=self._s.notifier.notify if self._s.notifier is not None else None,
             texts=self._s.texts(job.member_id),
+            live=(
+                self._s.live.for_job(job.member_id, job.opportunity_id)
+                if self._s.live is not None
+                else None
+            ),
         )
 
     def open(self, job: ApplyJob) -> AbstractAsyncContextManager[ApplySession]:

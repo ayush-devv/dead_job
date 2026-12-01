@@ -14,6 +14,7 @@ from snoozehire.contracts.connectors import SecretStore, SheetSync
 from snoozehire.contracts.jobs import OpportunityStore
 from snoozehire.contracts.policy import AuditSink, PolicyService
 from snoozehire.contracts.resume import FactBankProvider, ProfileProvider
+from snoozehire.live import LiveBoard
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.log import NotificationLog
 from snoozehire.notify.whatsapp_webhook import WhatsAppWebhook
@@ -72,6 +73,9 @@ class ConsoleDeps:
     """Sites the member allowed per employer (approve once, ADR-0005): the "Allow and
     continue" action in Needs attention and the list on the settings page; None hides both."""
     whatsapp_webhook: WhatsAppWebhook | None = None
+    live: LiveBoard | None = None
+    """What the engine is doing right now (in memory), for the live view; None: the
+    view shows the job states only."""
     lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None
     """Runs for the app's lifetime: the composition root starts the engine's tool
     server, the durable spine and the schedules here (ADR-0011)."""

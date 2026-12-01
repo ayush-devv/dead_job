@@ -862,6 +862,8 @@ def build_console(
         accounts=engine.accounts.book if engine.accounts is not None else None,
         # ADR-0005, approve once: the same files the job workflow pins from.
         site_approvals=engine.services.site_approvals(),
+        # The live view: the same in-memory board the workflow and the sessions publish to.
+        live=engine.services.live,
         notifications=log,
         dispatcher=dispatcher,
         policy_notifies=True,

@@ -103,7 +103,15 @@ from .approvals import approval_site, auto_allowable
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
 from .services import JobServices
-from .steps import InlineStepRunner, JsonDict, RetryLater, SkipJob, StepRunner, run_guarded
+from .steps import (
+    InlineStepRunner,
+    JsonDict,
+    LiveStepRunner,
+    RetryLater,
+    SkipJob,
+    StepRunner,
+    run_guarded,
+)
 from .windows import window_open
 
 __all__ = ["JobRunReport", "JobRunStatus", "JobWorkflow", "choose_output"]
@@ -244,7 +252,11 @@ class JobWorkflow:
         ``run_id`` names the scheduled run this job belongs to; its model input tokens
         are also charged to that run's budget (T4), and its outcome and usage are added
         to that run's report in a last step (H5), stopped and parked jobs included."""
-        runner = steps or InlineStepRunner()
+        runner: StepRunner = steps or InlineStepRunner()
+        live = self._s.live
+        if live is not None:
+            # The console's live view: same steps, same names (replay is unchanged).
+            runner = LiveStepRunner(runner, live, member_id, opportunity_id)
         report = await self._run(member_id, opportunity_id, runner, run_id)
         if run_id is not None and self._s.run_log is not None:
             logged_run = run_id
@@ -253,6 +265,8 @@ class JobWorkflow:
                 return await self._log_job(member_id, logged_run, report)
 
             await runner.run("run_log", log_step)
+        if live is not None:
+            live.publish(member_id, opportunity_id, "done", "job", report.status.value)
         return report
 
     async def _log_job(self, member_id: MemberId, run_id: str, report: JobRunReport) -> JsonDict:

@@ -123,6 +123,7 @@ from snoozehire.contracts.tools import (
     ToolOk,
     UploadArtifact,
 )
+from snoozehire.live import LivePublisher
 from snoozehire.phone.codes import site_words
 from snoozehire.phone.source import TextCodeRequest, TextCodes
 from snoozehire.vault.names import portal_authenticator
@@ -416,6 +417,8 @@ class SessionDeps:
     """The member's text-message readers (phone codes, opt-in); None: no sms channel."""
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     """Waits (an authenticator code about to expire is typed fresh)."""
+    live: LivePublisher | None = None
+    """The console's live view: each action's name, outcome and host (never a value)."""
 
 
 @dataclass(slots=True)
@@ -945,6 +948,10 @@ class GatedSession:
         detail: str = "",
     ) -> None:
         scrub = self._scrub
+        if self._deps.live is not None:
+            # Only the action's name, its outcome and the page's host (never a value).
+            with contextlib.suppress(Exception):
+                self._deps.live(action, outcome, host_of(url or self._page.url))
         self.trace.append(
             TraceEntry(
                 at=self._deps.clock().isoformat(),

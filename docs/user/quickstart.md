@@ -99,6 +99,17 @@ autonomy switch can be turned off in the config ([configuration.md](configuratio
 | `/snoozehire:export`, `/snoozehire:delete` | Export or delete all of your data |
 | `/snoozehire:doctor` | `snoozehire doctor`: config, database, mail, Claude token, caps, browser session and profile, PDF toolchain, adapter versions; each problem with a fix |
 
+### Watch it work: the live view
+
+The console's **Live** page shows the engine at work as a small 3D city:
+- **The city:** each current job is a shop with the company's name on its sign and a badge for its state (queued, resume ready, working, applied, needs you).
+- **The character:** "Claude" walks from the plaza to the job being worked on.
+- **The steps:** a speech bubble, a quest log and a running log show each one as it happens, from checking the job is open and reading it, through tailoring the resume (with its ATS score), opening the site, filling the form and entering a code, to submitting.
+- **The HUD:** counters for applications sent, jobs waiting for you and jobs queued.
+- **Demo:** **Play demo** shows a run with made-up companies; nothing is sent.
+
+The page only reads what the engine already does; it never changes a job. It shows step names, the site's address and ATS scores, never a value typed or page text. It runs entirely on your computer: the 3D library and models ship with SnoozeHire (three.js, and KayKit and Kenney models under CC0; see NOTICE). Without WebGL it shows the jobs as a plain list. With "reduce motion" set in your system, it moves less.
+
 ### Keep the laptop awake
 
 Set a `run_window` (for example `"23:00"` to `"06:00"`). While it is open SnoozeHire

@@ -57,6 +57,7 @@ from snoozehire.contracts.tools import ToolName
 from snoozehire.discovery.sources.jobspy_boards import JobSpyScraper
 from snoozehire.driver.claude_code import ClaudeCodeDriver, ClaudeCodeSettings
 from snoozehire.inbox.sql_store import SqlInboxStore
+from snoozehire.live import LiveBoard
 from snoozehire.mail.connector import ImapSmtpConnector
 from snoozehire.mail.gates import PolicyOtpGate
 from snoozehire.mail.sent_log import JsonlSentLog
@@ -441,6 +442,9 @@ def build_engine(
         else None
     )
 
+    # The console's live view: one in-memory board the workflow and every browser
+    # session publish to (step and action names only, never values).
+    live = LiveBoard(clock=clock)
     sessions = BrowserSessionFactory(
         SessionServices(
             policy=policy,
@@ -454,6 +458,7 @@ def build_engine(
             browser_for=WorkerBrowsers(settings.browser, workers) if workers is not None else None,
             notifier=notifier,
             texts=_default_texts(configs, mail_for, clock=clock, sleeper=sleeper),
+            live=live,
         ),
         data_dir=data_dir,
     )
@@ -536,6 +541,7 @@ def build_engine(
         driver=driver,
         data_root=members_root,
         approvals=approvals,
+        live=live,
         audit=audit,
         notifier=notifier,
         clock=clock,

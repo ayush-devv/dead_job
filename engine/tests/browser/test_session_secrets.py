@@ -288,3 +288,25 @@ async def test_an_email_field_alone_never_makes_an_account(harness: Harness) -> 
     made = await accounts.find(MEMBER, "127.0.0.1")
     assert made is not None  # the password field made it
     assert str(made.email) == "asha.test@example.com"
+
+
+async def test_the_live_view_gets_action_names_and_hosts_never_values(harness: Harness) -> None:
+    """The console's live view (in memory): what the session did, on which host. The
+    password and the code it typed never reach it."""
+    seen: list[tuple[str, str, str]] = []
+
+    def live(name: str, status: str, host: str = "") -> None:
+        seen.append((name, status, host))
+
+    deps = harness.deps(accounts=await _with_account(harness), live=live)
+    session = await harness.open("pages/otp.html", deps=deps)
+    await session.fill_credential(
+        FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+    )
+    await session.fill_otp(FillOtpInput(target="css=#code"))
+    names = [name for name, _, _ in seen]
+    assert {"goto", "fill_credential", "fill_otp"} <= set(names)
+    assert {host for _, _, host in seen} == {"127.0.0.1"}
+    flat = " ".join(" ".join(entry) for entry in seen)
+    assert PASSWORD not in flat
+    assert OTP_CODE not in flat

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Live · SnoozeHire</title>
+<link rel="stylesheet" href="/static/live/live.css">
+<script type="module" src="/static/live/live.js"></script>
+</head>
+<body class="live">
+<div id="stage" class="stage" aria-hidden="true"></div>
+
+<header class="hud-top">
+  <a class="back" href="/sheet">&larr; Console</a>
+  <div class="hero-card">
+    <div class="avatar" aria-hidden="true">C</div>
+    <div class="hero-meta">
+      <div class="hero-name">Claude <span id="level" class="level">Lv 1</span></div>
+      <div class="bar" role="progressbar" aria-label="Progress to the next level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="xp" class="bar-fill"></div></div>
+    </div>
+  </div>
+  <ul class="counters">
+    <li class="coin" title="Applications sent"><span class="icon" aria-hidden="true">&#9733;</span><b id="c-applied">0</b><span class="what">applied</span></li>
+    <li class="heart" title="Jobs waiting for you"><span class="icon" aria-hidden="true">!</span><b id="c-needs">0</b><span class="what">need you</span></li>
+    <li class="gem" title="Jobs queued or ready"><span class="icon" aria-hidden="true">&#9670;</span><b id="c-queued">0</b><span class="what">queued</span></li>
+  </ul>
+</header>
+
+<aside class="quest" aria-live="polite">
+  <h2>Quest</h2>
+  <p id="quest-title" class="quest-title">Waiting for the next job</p>
+  <ol id="quest-steps" class="quest-steps"></ol>
+</aside>
+
+<section class="feed" aria-label="What the engine is doing">
+  <h2>Log</h2>
+  <ol id="feed"></ol>
+</section>
+
+<div id="bubble" class="bubble hidden" aria-hidden="true"></div>
+<div id="toast" class="toast hidden" role="status"></div>
+
+<footer class="hud-bottom">
+  <button id="demo" type="button">Play demo</button>
+  <span id="status" class="status">Connecting&hellip;</span>
+  <span class="credit">City: KayKit &middot; Character: Kenney (CC0)</span>
+</footer>
+
+<section id="fallback" class="fallback hidden" aria-label="Jobs">
+  <h2>Jobs</h2>
+  <p>This browser cannot show the 3D view. Here are the jobs it would show.</p>
+  <ul id="fallback-list"></ul>
+</section>
+<noscript><p class="fallback">The live view needs JavaScript. The Sheet page shows the same jobs.</p></noscript>
+</body>
+</html>
