@@ -35,7 +35,7 @@ from snoozehire.browser.session import SessionDeps
 from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
-from snoozehire.contracts.connectors import MailConnector, SecretStore
+from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.errors import (
     DomainNotAllowed,
     HeadlessRefused,
@@ -74,6 +74,8 @@ class SessionServices:
     browser_for: Callable[[MemberId], BrowserSettings] | None = None
     """Each member's browser settings (their worker's CDP endpoint on the team server,
     :class:`~snoozehire.app.workers.WorkerBrowsers`); None: ``settings`` for everyone."""
+    notifier: Notifier | None = None
+    """Alerts the member (a check to solve in the visible window, the handoff)."""
 
 
 class BrowserSessionFactory:
@@ -155,6 +157,24 @@ class BrowserSessionFactory:
         """True for a site that dropped this member's background browser before."""
         return host in self._visible_hosts.get(member_id, set())
 
+    def prefer_visible(self, job: ApplyJob) -> bool:
+        """:class:`~snoozehire.browser.services.VisibleRetry`: open ``job``'s site in the
+        visible browser from now on (a bot wall or CAPTCHA met in the background one).
+        False when the member does not run headless, turned the fallback off, runs a
+        worker browser (CDP), or the site already opens visibly."""
+        settings = self.browser_settings(job.member_id)
+        host = (urlsplit(job.apply_url).hostname or "").lower()
+        if (
+            not host
+            or settings.mode is BrowserMode.CDP
+            or not settings.headless
+            or not settings.headed_fallback
+            or self.needs_visible(job.member_id, host)
+        ):
+            return False
+        self._visible_hosts.setdefault(job.member_id, set()).add(host)
+        return True
+
     def meter(self, member_id: MemberId) -> LinkedInMeter:
         """One shared LinkedIn action meter per member (S1)."""
         meter = self._meters.get(member_id)
@@ -184,6 +204,7 @@ class BrowserSessionFactory:
             linkedin=self.meter(job.member_id),
             otp_sender_domains=tuple(otp_sender_domains(job.portal, host)),
             clock=self._s.clock,
+            notify=self._s.notifier.notify if self._s.notifier is not None else None,
         )
 
     def open(self, job: ApplyJob) -> AbstractAsyncContextManager[ApplySession]:

@@ -57,6 +57,7 @@ __all__ = [
     "RefusedNavigations",
     "StoreApplyEvents",
     "VaultAccountService",
+    "VisibleRetry",
 ]
 
 
@@ -91,6 +92,17 @@ class RefusedNavigations(Protocol):
     @property
     def refused_hosts(self) -> list[str]:
         """Each refused host once, oldest first."""
+        ...
+
+
+@runtime_checkable
+class VisibleRetry(Protocol):
+    """A session factory that can open a job's site in the standard, visible browser
+    when the member runs headless (BF5: never a disguised browser)."""
+
+    def prefer_visible(self, job: ApplyJob) -> bool:
+        """Open ``job``'s site visibly from now on; False when that is not possible
+        (not headless, turned off) or it already was."""
         ...
 
 

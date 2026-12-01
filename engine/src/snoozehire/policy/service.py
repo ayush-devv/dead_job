@@ -92,6 +92,13 @@ from .killswitch import SqlKillSwitch
 __all__ = ["BudgetStatus", "SqlPolicyService", "refusal_for"]
 
 _log = logging.getLogger(__name__)
+
+_APPLICATION_KINDS = (
+    BudgetKind.LLM_TURNS_PER_APPLICATION,
+    BudgetKind.INPUT_TOKENS_PER_APPLICATION,
+    BudgetKind.OUTPUT_TOKENS_PER_APPLICATION,
+)
+"""The per-application (T7) budgets a fresh start resets."""
 _EPSILON = 1e-9
 _DRY_RUN_KINDS = frozenset({SideEffectKind.SUBMIT_APPLICATION, SideEffectKind.SEND_EMAIL})
 _KEY_RESERVED, _KEY_DONE, _KEY_UNCERTAIN = "reserved", "done", "uncertain"
@@ -821,6 +828,33 @@ class SqlPolicyService:
             )
         )
         return PolicyDecision(allowed=False, refusal=PolicyRefusal.CAP_REACHED, detail=detail)
+
+    async def reset_application_budget(
+        self, member_id: str, opportunity_id: str, *, actor: str
+    ) -> None:
+        """See :class:`~snoozehire.contracts.policy.PolicyService`: the job's
+        per-application counters go back to zero; the usage records stay."""
+        now = self._clock()
+        async with self._db.transaction() as session:
+            await lock_member(session, member_id)
+            for kind in _APPLICATION_KINDS:
+                charge = ResolvedCharge(kind, BudgetScope.APPLICATION, NONE, opportunity_id, 0.0)
+                await session.execute(
+                    update(BudgetCounterRow)
+                    .where(*self._counter_filter(member_id, charge))
+                    .values(used=0.0, updated_at=now)
+                    .execution_options(synchronize_session=False)
+                )
+        await self._record(
+            AuditEvent(
+                member_id=member_id,
+                actor=actor,
+                action="policy.budget.reset",
+                target=opportunity_id,
+                reason="fresh per-application budget (T7)",
+                at=now,
+            )
+        )
 
     async def usage_for(self, member_id: str, opportunity_id: str | None = None) -> Usage:
         """Summed model usage of the member (or of one opportunity), for T4 reports."""

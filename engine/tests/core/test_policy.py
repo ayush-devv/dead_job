@@ -577,3 +577,17 @@ async def test_grants_refusals_and_completions_are_audited(
     ]
     assert events[-1].reason == "eligible and tailored"
     assert events[0].details["opportunity_id"] == "opp-1"
+
+
+async def test_a_fresh_budget_starts_a_jobs_t7_counters_again(policy: SqlPolicyService) -> None:
+    """The member's "try again with a fresh AI budget": the job's per-application
+    counters start from zero; other jobs and the usage history are untouched."""
+    await policy.record_usage(ASHA, "opp-1", Usage(turns=16, output_tokens=900), known_portal=True)
+    await policy.record_usage(ASHA, "opp-2", Usage(turns=16), known_portal=True)
+    assert not (await policy.record_usage(ASHA, "opp-1", Usage(), known_portal=True)).allowed
+    await policy.reset_application_budget(ASHA, "opp-1", actor="member:asha")
+    fresh = await policy.record_usage(ASHA, "opp-1", Usage(), known_portal=True)
+    assert fresh.allowed
+    assert fresh.remaining[BudgetKind.LLM_TURNS_PER_APPLICATION] == 15
+    assert not (await policy.record_usage(ASHA, "opp-2", Usage(), known_portal=True)).allowed
+    assert (await policy.usage_for(ASHA, "opp-1")).turns == 16  # history kept

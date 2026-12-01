@@ -415,6 +415,7 @@ def build_engine(
             accounts=accounts,
             clock=clock,
             browser_for=WorkerBrowsers(settings.browser, workers) if workers is not None else None,
+            notifier=notifier,
         ),
         data_dir=data_dir,
     )

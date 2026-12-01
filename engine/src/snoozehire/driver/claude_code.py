@@ -167,6 +167,9 @@ class ClaudeCodeSettings(BaseModel):
             "DISABLE_TELEMETRY": "1",
             "DISABLE_ERROR_REPORTING": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            # A browser tool may wait for the member to solve a check in the visible
+            # window (handoff, up to browser.handoff_wait_seconds); 10 minutes per call.
+            "MCP_TOOL_TIMEOUT": "600000",
         }
     )
     extra_args: tuple[str, ...] = ()

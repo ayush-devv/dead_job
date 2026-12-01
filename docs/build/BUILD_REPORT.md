@@ -502,6 +502,17 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Known limit:** the blocker report and the option search read the main page only. A form inside an iframe (some iCIMS and Workday tenants) gets neither.
   - **Not measured yet:** the turns saved by batching fields.
   - Tests: `engine/tests/resume/test_derived_answers.py`, `test_lookup_answer_says_where_the_engine_found_the_job`, `test_a_step_that_does_not_move_on_says_what_blocks_it`, `test_select_drives_custom_dropdowns_in_one_step`, `test_select_never_picks_among_several_matches`, `test_after_an_engine_park_every_further_step_is_refused_at_once`.
+- **Walls, budgets and questions (1 December 2026, evening, the owner's plan).**
+  - **A wall gets one visible retry.** A bot wall or CAPTCHA the engine met in the background browser is tried once more in the standard, visible window before the job parks (`VisibleRetry.prefer_visible`, `_engine_wall`). Only engine-observed walls qualify, never a model's word. Seen live: An employer's sign-in answered the background browser with 403.
+  - **Handoff in the visible window (`browser.handoff_wait_seconds`, default 180).** When a CAPTCHA, a bot check or a sign-in wall appears in a visible window:
+    - the member gets a high-priority alert ("Solve the check on <site> in the SnoozeHire window");
+    - the gated session waits, polling every 3 seconds; the kill switch or a pause still ends the wait;
+    - if the member clears it, the run continues; otherwise the job parks as before.
+
+    The engine never solves anything. LinkedIn is never handed off (S7). Browser tool calls may run up to 10 minutes (`MCP_TOOL_TIMEOUT`).
+  - **"Try again with a fresh AI budget."** A job parked because its AI budget ran out (`budget_exceeded`, or `stuck` with no budget left) gets that button in Needs attention. It calls `PolicyService.reset_application_budget`: the job's T7 counters start from zero, the usage history stays, and the reset is audited.
+  - **Ask once (ON8).** Needs attention lists each question that parked jobs wait on, once, with the jobs that need it. One answer is saved to the Q&A bank and continues all of them (`POST /attention/answer`).
+  - Tests: `test_an_engine_wall_is_tried_once_more_in_the_visible_browser`, `engine/tests/browser/test_handoff.py`, `test_a_fresh_budget_starts_a_jobs_t7_counters_again`, `engine/tests/console/test_fresh_budget.py`, `engine/tests/console/test_answer_once.py`.
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
   - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.

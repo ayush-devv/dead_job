@@ -3,6 +3,21 @@
 {% block content %}
 <h1>Needs attention</h1>
 {% if not items and not alerts %}<p class="muted">Nothing needs you right now.</p>{% endif %}
+{% if questions %}
+<section class="card" id="questions">
+  <h2>Questions waiting for your answer</h2>
+  <p>Answer each once: it is saved, used for every later job that asks it, and every job below that waits on it continues.</p>
+  {% for question, jobs in questions %}
+  <form method="post" action="/attention/answer" class="resolve">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="question" value="{{ question }}">
+    <p><strong>{{ question }}</strong> <span class="muted">({{ jobs | length }} job{{ "s" if jobs | length != 1 else "" }}: {{ jobs | join(", ") }})</span></p>
+    <label>Your answer <textarea name="answer" rows="2" maxlength="2000" required></textarea></label>
+    <div class="buttons"><button type="submit">Answer and continue {{ jobs | length }} job{{ "s" if jobs | length != 1 else "" }}</button></div>
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
 {% for o in items %}
 <article class="card item">
   <h2>{{ o.posting.company }} · {{ o.posting.title }}</h2>
@@ -27,6 +42,7 @@
     {% endif %}
     <div class="buttons">
       {% if offer %}<button type="submit" name="action" value="allow_site">Allow {{ offer[0] }} for {{ offer[1] }} and continue</button>{% endif %}
+      {% if fresh_budget and o.id in fresh_budget %}<button type="submit" name="action" value="fresh_budget">Try again with a fresh AI budget</button>{% endif %}
       {% if o.parked %}<button type="submit" name="action" value="resume"{% if offer %} class="secondary"{% endif %}>Resolved, continue</button>{% endif %}
       {% if o.state.value == "unknown" %}<button type="submit" name="action" value="confirm_submitted">It was submitted</button>
       <button type="submit" name="action" value="not_submitted" class="secondary">It did not go out</button>{% endif %}

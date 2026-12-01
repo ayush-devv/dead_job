@@ -491,6 +491,14 @@ class PolicyService(Protocol):
         """
         ...
 
+    async def reset_application_budget(
+        self, member_id: MemberId, opportunity_id: OpportunityId, *, actor: str
+    ) -> None:
+        """The member gives one job a fresh T7 budget ("try again"): its per-application
+        counters start from zero; the usage already recorded stays in the history and
+        still counts for the run and daily budgets. Audited."""
+        ...
+
     async def pause(
         self,
         member_id: MemberId,

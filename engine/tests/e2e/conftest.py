@@ -91,10 +91,12 @@ async def no_sleep(seconds: float) -> None:
 
 
 def browser_settings() -> BrowserSettings:
-    """Headless, offline and fast; real hosts stay unreachable (``live`` off)."""
+    """Headless, offline and fast; real hosts stay unreachable (``live`` off). No visible
+    fallback window ever opens in a test run (``headed_fallback`` off)."""
     return BrowserSettings(
         mode=BrowserMode.EPHEMERAL,
         headless=True,
+        headed_fallback=False,
         chromium_args=CHROMIUM_ARGS,
         settle_timeout_ms=400,
         post_act_grace_ms=250,

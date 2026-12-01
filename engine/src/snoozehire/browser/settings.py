@@ -102,6 +102,16 @@ class BrowserSettings(BaseModel):
             "idle. False parks such jobs for the member instead."
         ),
     )
+    handoff_wait_seconds: int = Field(
+        default=180,
+        ge=0,
+        le=540,
+        description=(
+            "In a visible window: when a CAPTCHA, a bot check or a sign-in wall appears, "
+            "alert the member and wait this long for them to solve it in the window, then "
+            "go on. The engine never solves it. 0 parks the job at once (BF5)."
+        ),
+    )
     live: bool = Field(
         default=False,
         description="Allow real (non-loopback) hosts. Off by default; live runs set it on.",

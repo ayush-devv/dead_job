@@ -68,9 +68,13 @@ The browser can reach real sites only with `--live` (or `SNOOZEHIRE_BROWSER_LIVE
 `console serve` says which one is on when it starts. Add `--headless` (or
 `SNOOZEHIRE_BROWSER_HEADLESS=1`) to keep the engine's browser in the background with no
 windows; the LinkedIn sign-in window still opens when you ask for it, since you type
-there. A few sites refuse a background browser: the engine then opens that job in a
-normal, visible window (never a disguised browser), remembers the site, and goes back to
-the background when it is done.
+there. A few sites refuse a background browser, or show it a bot check: the engine then
+opens that job in a normal, visible window (never a disguised browser), remembers the
+site, and goes back to the background when it is done. If a CAPTCHA or check appears in
+that window, you get an alert and about three minutes to solve it there yourself; the
+engine then carries on (it never solves one). Otherwise the job waits in **Needs
+attention**, where a job that ran out of AI steps can also "try again with a fresh AI
+budget", and each unanswered question is listed once for all the jobs waiting on it.
 
 **First runs, in this order:**
 

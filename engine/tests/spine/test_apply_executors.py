@@ -60,6 +60,7 @@ from snoozehire.spine.apply import (
     get_job_output,
     offsite_job,
     outcome_from_run,
+    parked_outcome,
 )
 from tests.contracts.fakes import InMemoryPolicy, StaticAnswerProvider
 from tests.discovery.helpers import FIXTURES
@@ -71,7 +72,7 @@ from tests.spine.browser_fakes import (
     ToolCallingDriver,
     register_browser_tools,
 )
-from tests.spine.harness import ScriptedExecutor
+from tests.spine.harness import ScriptedExecutor, submitted
 
 
 @pytest.fixture
@@ -841,3 +842,66 @@ async def test_a_page_that_says_the_job_is_closed_ends_the_run_closed(job: Apply
     outcome = await t2.executor.apply(job, driver=t2.driver(GET_JOB, OBSERVE, park))
     assert outcome.status is ApplyStatus.CLOSED
     assert "no longer accepting applications" in outcome.reason
+
+
+class _VisibleSessions(FakeSessions):
+    """A factory that can open a job's site in the visible browser (once)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.visible: list[str] = []
+
+    def prefer_visible(self, job: ApplyJob) -> bool:
+        if job.apply_url in self.visible:
+            return False
+        self.visible.append(job.apply_url)
+        return True
+
+
+def _wall(detail: str = "403 Forbidden") -> ApplyOutcome:
+    return parked_outcome(ParkReason.BOT_WALL, detail)
+
+
+async def test_an_engine_wall_is_tried_once_more_in_the_visible_browser(job: ApplyJob) -> None:
+    """BF5, seen live (an employer's sign-in answered the background browser with a 403): the
+    job runs once more in the standard, visible browser, never a disguised one."""
+    sessions = _VisibleSessions()
+    fallback = ScriptedExecutor([_wall(), submitted()])
+    executor = AdapterApplyExecutor(
+        [], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy(), fallback=fallback
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert len(fallback.jobs) == 2
+    assert sessions.visible == [job.apply_url]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _wall(f"{MODEL_REPORT_LABEL}the page looked like a bot check"),  # only the model's word
+        parked_outcome(ParkReason.NEEDS_ANSWER, "notice period?"),  # not a wall
+    ],
+)
+async def test_no_visible_retry_without_an_engine_wall(job: ApplyJob, first: ApplyOutcome) -> None:
+    sessions = _VisibleSessions()
+    fallback = ScriptedExecutor([first, submitted()])
+    executor = AdapterApplyExecutor(
+        [], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy(), fallback=fallback
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.status is ApplyStatus.PARKED
+    assert len(fallback.jobs) == 1
+    assert sessions.visible == []
+
+
+async def test_a_wall_in_the_visible_browser_too_parks(job: ApplyJob) -> None:
+    sessions = _VisibleSessions()
+    fallback = ScriptedExecutor([_wall(), _wall(), submitted()])
+    executor = AdapterApplyExecutor(
+        [], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy(), fallback=fallback
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.BOT_WALL
+    assert len(fallback.jobs) == 2  # once, never twice

@@ -290,6 +290,7 @@ class InMemoryPolicy:
         self.used: dict[tuple[str, BudgetKind, str | None], float] = {}
         self.keys: dict[str, SideEffectOutcome | None] = {}
         self.usage: dict[tuple[str, str], Usage] = {}
+        self.budget_resets: list[tuple[str, str, str]] = []
         self.completed: list[tuple[Authorization, SideEffectOutcome]] = []
         self.performed: list[SideEffectRequest] = []
         self.grants: dict[str, Authorization] = {}
@@ -431,6 +432,12 @@ class InMemoryPolicy:
                     detail=f"{kind.value}: used {used:g} of {limit:g}",
                 )
         return PolicyDecision(allowed=True, remaining=remaining)
+
+    async def reset_application_budget(
+        self, member_id: str, opportunity_id: str, *, actor: str
+    ) -> None:
+        self.usage.pop((member_id, opportunity_id), None)
+        self.budget_resets.append((member_id, opportunity_id, actor))
 
     async def pause(
         self,

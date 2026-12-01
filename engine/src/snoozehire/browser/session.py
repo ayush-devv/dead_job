@@ -60,7 +60,15 @@ from playwright.async_api import Error as PlaywrightError
 from pydantic import SecretStr
 
 from snoozehire.contracts.adapters import ApplyJob, ApplyStatus
-from snoozehire.contracts.connectors import MailConnector, OtpRequest, PortalAccount, SecretStore
+from snoozehire.contracts.connectors import (
+    MailConnector,
+    Notification,
+    NotificationKind,
+    OtpRequest,
+    PortalAccount,
+    Priority,
+    SecretStore,
+)
 from snoozehire.contracts.errors import (
     AdapterError,
     AutonomyDisabled,
@@ -142,7 +150,7 @@ from .snapshot import (
     raw_nodes_from_js,
 )
 from .values import KnownValues
-from .walls import detect_wall, raise_for_wall
+from .walls import WallKind, WallSignal, detect_wall, raise_for_wall
 
 __all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
 
@@ -221,6 +229,9 @@ def _strings(value: object) -> list[str]:
     return [str(item) for item in cast("list[object]", value)]
 
 
+_HANDOFF_WALLS = frozenset({WallKind.CAPTCHA, WallKind.BOT_WALL, WallKind.SIGN_IN})
+"""Walls the member can clear in a visible window (never an account warning, S7)."""
+_HANDOFF_POLL_S = 3.0
 _REFUSES_HEADLESS = re.compile(r"net::ERR_HTTP2_PROTOCOL_ERROR")
 """How a site that drops headless browsers shows up (seen live on a careers site, 1 December
 2026: a plain client gets the page, the background browser this error)."""
@@ -334,6 +345,8 @@ class SessionDeps:
     otp_sender_domains: tuple[str, ...] = ()
     module: ModuleName = ModuleName.APPLY
     clock: Callable[[], datetime] = _utc_now
+    notify: Callable[[Notification], Awaitable[object]] | None = None
+    """Alerts the member (the handoff: a check to solve in the visible window)."""
 
 
 @dataclass(slots=True)
@@ -789,6 +802,8 @@ class GatedSession:
         if signal is None:
             return
         self._trace("wall", detail=f"{signal.kind.value}: {signal.detail}", url=state.url)
+        if not linkedin and await self._handoff(signal, state):
+            return  # the member solved it in the visible window
         meter = self._deps.linkedin
         try:
             if signal.kind.value == "account_warning" and linkedin and meter is not None:
@@ -798,6 +813,56 @@ class GatedSession:
             if self._deps.events is not None:
                 await self._deps.events.parked(self._job, exc.info)
             raise
+
+    async def _handoff(self, signal: WallSignal, state: PageState) -> bool:
+        """BF5 handoff: in a visible window, alert the member and wait up to
+        ``handoff_wait_seconds`` for them to solve a CAPTCHA, a bot check or a sign-in
+        wall in the window themselves. True once the page no longer shows a wall. The
+        engine never solves or works around it; the kill switch still stops the wait.
+        Never for LinkedIn (S7: its warnings pause everything)."""
+        wait = self._settings.handoff_wait_seconds
+        if (
+            self._settings.headless
+            or wait <= 0
+            or signal.kind not in _HANDOFF_WALLS
+            or self._deps.notify is None
+        ):
+            return False
+        host = host_of(state.url) or "the site"
+        posting = self._job.posting
+        minutes = max(1, round(wait / 60))
+        try:
+            await self._deps.notify(
+                Notification(
+                    member_id=self.member_id,
+                    kind=NotificationKind.ACTION_NEEDED,
+                    priority=Priority.HIGH,
+                    title=f"Solve the check on {host} in the SnoozeHire window",
+                    body=(
+                        f"{posting.company}: {posting.title}. The page shows a "
+                        f"{signal.kind.value.replace('_', ' ')}. Solve it in the open browser "
+                        f"window within {minutes} minute(s) and the engine carries on; "
+                        "otherwise the job waits in Needs attention."
+                    ),
+                    opportunity_id=self.opportunity_id,
+                    dedupe_key=f"handoff:{self.opportunity_id}:{host}:{signal.kind.value}",
+                )
+            )
+        except Exception:  # an alert that fails to send ends the wait at once
+            _log.warning("handoff alert for %s could not be sent", host)
+            return False
+        self._trace("handoff", detail=f"waiting {wait}s for the member", url=state.url)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        while loop.time() < deadline:
+            await asyncio.sleep(_HANDOFF_POLL_S)
+            await self._guard()  # the kill switch or a pause ends the wait
+            now = await self._state()
+            if detect_wall(now.url, now.text, markers=now.markers) is None:
+                self._trace("handoff", outcome="ok", detail="solved by the member", url=now.url)
+                return True
+        self._trace("handoff", outcome="timeout", detail=f"not solved in {wait}s", url=state.url)
+        return False
 
     def _trace(
         self,

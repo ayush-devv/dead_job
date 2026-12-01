@@ -21,11 +21,13 @@ member's ID in the URL is simply "not found" (TM2).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import StrEnum
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
+from snoozehire.adapters.base import needs_answer_question
 from snoozehire.contracts.errors import InvalidTransition, NotFound
 from snoozehire.contracts.jobs import LifecycleState, Opportunity, ParkReason, can_transition
 from snoozehire.contracts.policy import (
@@ -46,7 +48,7 @@ from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import get_console
 from ..web import flash, form_str, is_htmx, render, see_other
 
-__all__ = ["ResolveAction", "router", "site_offer"]
+__all__ = ["ResolveAction", "fresh_budget_offer", "router", "site_offer", "waiting_questions"]
 
 router = APIRouter(dependencies=[Depends(verify_csrf)])
 
@@ -58,9 +60,21 @@ class ResolveAction(StrEnum):
 
     RESUME = "resume"
     ALLOW_SITE = "allow_site"
+    FRESH_BUDGET = "fresh_budget"
     SKIP = "skip"
     CONFIRM_SUBMITTED = "confirm_submitted"
     NOT_SUBMITTED = "not_submitted"
+
+
+def fresh_budget_offer(opportunity: Opportunity) -> bool:
+    """True for a job parked because its AI budget ran out (T7): the member may give it
+    a fresh one and let it try again."""
+    parked = opportunity.parked
+    if parked is None:
+        return False
+    if parked.reason is ParkReason.BUDGET_EXCEEDED:
+        return True
+    return parked.reason is ParkReason.STUCK and "budget" in parked.detail.casefold()
 
 
 def site_offer(opportunity: Opportunity) -> tuple[str, str] | None:
@@ -97,9 +111,61 @@ async def attention_page(request: Request, principal: CurrentUser) -> Response:
     return render(
         request,
         "attention.html",
-        {"items": [*parked, *unknown], "alerts": alerts, "site_offers": offers},
+        {
+            "items": [*parked, *unknown],
+            "alerts": alerts,
+            "site_offers": offers,
+            "fresh_budget": {o.id for o in parked if fresh_budget_offer(o)},
+            "questions": waiting_questions(parked),
+        },
         principal=principal,
     )
+
+
+def waiting_questions(parked: Sequence[Opportunity]) -> list[tuple[str, list[str]]]:
+    """ON8, ask once: each question parked jobs wait on, with the jobs (company: title)
+    that need it, most-waited first. One answer continues all of them."""
+    groups: dict[str, list[str]] = {}
+    for opp in parked:
+        info = opp.parked
+        if info is None or info.reason is not ParkReason.NEEDS_ANSWER:
+            continue
+        question = needs_answer_question(info.detail)
+        if question:
+            groups.setdefault(question, []).append(f"{opp.posting.company}: {opp.posting.title}")
+    return sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
+
+
+@router.post("/attention/answer")
+async def answer_everywhere(request: Request, principal: CurrentUser) -> Response:
+    """Answer one question once (it is saved for next time, ON8) and continue every
+    parked job waiting on it."""
+    deps = get_console(request).deps
+    member = principal.member_id
+    form = await request.form()
+    question = form_str(form, "question", limit=2000)
+    answer = form_str(form, "answer", limit=2000)
+    if not question or not answer:
+        return _respond(request, "Write the answer first.", ok=False)
+    parked = await deps.store.list_for_member(member, parked=True, limit=500)
+    waiting = [
+        o
+        for o in parked
+        if o.parked is not None
+        and o.parked.reason is ParkReason.NEEDS_ANSWER
+        and needs_answer_question(o.parked.detail) == question
+    ]
+    if not waiting:
+        return _respond(request, "No job is waiting on that question any more.", ok=False)
+    resumed = 0
+    try:
+        for opp in waiting:
+            await _resume(request, principal, opp, "answered once for every job", answer)
+            resumed += 1
+    except _Refused as exc:
+        return _respond(request, f"{exc.message} ({resumed} job(s) continued)", ok=False)
+    await audit(request, principal, "console.attention.answer_all", details={"jobs": resumed})
+    return _respond(request, f"Saved your answer and continued {resumed} job(s).", ok=True)
 
 
 @router.post("/attention/{opportunity_id}/resolve")
@@ -160,6 +226,17 @@ async def _apply(
         )
         await _resume(request, principal, opportunity, note or f"allowed {domain} for {site}", "")
         return f"Allowed {domain} for {site} and resumed {label}."
+    if action is ResolveAction.FRESH_BUDGET:
+        if not fresh_budget_offer(opportunity):
+            msg = "That job did not stop on its AI budget."
+            raise _Refused(msg)
+        if await deps.policy.kill_switch.is_engaged(member):
+            msg = "The kill switch is on. Release it on the Run controls page first."
+            raise _Refused(msg)
+        await deps.policy.reset_application_budget(member, opportunity.id, actor=principal.actor)
+        await audit(request, principal, "console.attention.fresh_budget", target=opportunity.id)
+        await _resume(request, principal, opportunity, note or "fresh AI budget", "")
+        return f"Gave {label} a fresh AI budget and resumed it."
     if action is ResolveAction.RESUME:
         await _resume(request, principal, opportunity, note, answer)
         return f"Resumed {label}."

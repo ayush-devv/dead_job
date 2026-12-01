@@ -33,7 +33,7 @@ from snoozehire.adapters.base import (
 from snoozehire.browser.hosts import employer_domain, host_matches, host_of
 from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.browser.posting import closed_notice
-from snoozehire.browser.services import ObservedSession, RefusedNavigations
+from snoozehire.browser.services import ObservedSession, RefusedNavigations, VisibleRetry
 from snoozehire.browser.values import KnownValues, TracesAnswers
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
@@ -996,6 +996,22 @@ class AdapterApplyExecutor:
         return outcome.model_copy(update={"moved_to": moved.posting.apply_route})
 
     async def _apply_once(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
+        """One apply; a bot wall or CAPTCHA the engine met in the background browser is
+        tried once more in the standard, visible one (BF5: never a disguised browser;
+        the member allowed windows), where the site may let it through or the member
+        can solve it."""
+        outcome = await self._apply_direct(job, driver=driver)
+        sessions = self._sessions
+        if (
+            _engine_wall(outcome)
+            and isinstance(sessions, VisibleRetry)
+            and sessions.prefer_visible(job)
+        ):
+            _log.info("BF5: retrying a walled job once in the visible browser")
+            outcome = await self._apply_direct(job, driver=driver)
+        return outcome
+
+    async def _apply_direct(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
         adapter = self.pick(job.apply_url)
         if adapter is None:
             if self._fallback is not None:
@@ -1096,3 +1112,17 @@ class AdapterApplyExecutor:
 def _closed(outcome: ApplyOutcome) -> bool:
     """A closed posting teaches nothing about how the site works."""
     return outcome.status is ApplyStatus.CLOSED
+
+
+_WALLS = frozenset({ParkReason.BOT_WALL, ParkReason.CAPTCHA})
+
+
+def _engine_wall(outcome: ApplyOutcome) -> bool:
+    """A bot wall or CAPTCHA the engine itself met (never only a model's word, S3)."""
+    park = outcome.park
+    return (
+        outcome.status is ApplyStatus.PARKED
+        and park is not None
+        and park.reason in _WALLS
+        and not park.detail.startswith(MODEL_REPORT_LABEL)
+    )
