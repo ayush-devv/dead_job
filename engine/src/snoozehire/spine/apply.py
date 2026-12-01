@@ -23,8 +23,13 @@ from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
-from snoozehire.adapters.base import MODEL_REPORT_LABEL, QUESTION_SEPARATOR, SubmittedDuringFill
-from snoozehire.browser.hosts import employer_domain
+from snoozehire.adapters.base import (
+    MODEL_REPORT_LABEL,
+    QUESTION_SEPARATOR,
+    AppliesOffsite,
+    SubmittedDuringFill,
+)
+from snoozehire.browser.hosts import employer_domain, host_matches, host_of
 from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.browser.services import ObservedSession
 from snoozehire.browser.values import KnownValues, TracesAnswers
@@ -53,7 +58,14 @@ from snoozehire.contracts.errors import (
     GateRefused,
     Parked,
 )
-from snoozehire.contracts.jobs import JobPosting, ParkInfo, ParkReason, PortalKind
+from snoozehire.contracts.jobs import (
+    ApplyRoute,
+    ApplyRouteKind,
+    JobPosting,
+    ParkInfo,
+    ParkReason,
+    PortalKind,
+)
 from snoozehire.contracts.policy import PauseReason, PolicyService
 from snoozehire.contracts.resume import AnswerProvider, ContactInfo, OutputFormat
 from snoozehire.contracts.tools import (
@@ -76,6 +88,7 @@ from snoozehire.contracts.tools import (
     ToolOk,
     model_park_reason,
 )
+from snoozehire.discovery.normalize import detect_portal
 from snoozehire.driver.claude_code import TOKEN_INVALID
 from snoozehire.driver.metered import MeteredDriver
 from snoozehire.mcp.access import EngineToolAccess
@@ -104,6 +117,7 @@ __all__ = [
     "adapter_health",
     "allowed_hosts",
     "get_job_output",
+    "offsite_job",
     "outcome_from_run",
     "parked_outcome",
 ]
@@ -223,6 +237,26 @@ def get_job_output(job: ApplyJob, playbook: str | None = None) -> GetJobOutput:
         resume_available=True,
         cover_letter_available=job.cover_letter is not None,
         dry_run=job.dry_run,
+    )
+
+
+def offsite_job(job: ApplyJob, url: str) -> ApplyJob | None:
+    """``job`` moved to the company's own apply page at ``url`` (B1): a new route, the
+    portal its URL names and that site's pinned hosts. None for a link back onto LinkedIn
+    or one without a host."""
+    host = host_of(url)
+    if not host or host_matches(host, "linkedin.com"):
+        return None
+    portal = detect_portal(url)
+    route = ApplyRoute(kind=ApplyRouteKind.EXTERNAL_PORTAL, url=url, portal=portal)
+    posting = job.posting.model_copy(update={"apply_route": route})
+    return job.model_copy(
+        update={
+            "posting": posting,
+            "apply_url": url,
+            "portal": portal,
+            "allowed_hosts": allowed_hosts(url, portal),
+        }
     )
 
 
@@ -806,7 +840,36 @@ class AdapterApplyExecutor:
 
     async def apply(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
         """Apply with the best adapter, or the fallback. The outcome names the adapter
-        that ran (``tier2`` for the fallback) for the R4 health count."""
+        that ran (``tier2`` for the fallback) for the R4 health count.
+
+        A LinkedIn job that turns out to apply on the company's own site (B1) runs again
+        there, once, pinned to that site's hosts and with that site's T7 turn budget;
+        the outcome's ``moved_to`` carries the new route for the opportunity."""
+        try:
+            return await self._apply_once(job, driver=driver)
+        except AppliesOffsite as exc:
+            offsite_url = exc.url
+        moved = offsite_job(job, offsite_url)
+        if moved is None:
+            return parked_outcome(
+                ParkReason.UNKNOWN_PORTAL,
+                f"the job applies on {host_of(offsite_url) or 'another site'}, which cannot "
+                "be opened from here",
+                action="apply by hand",
+            )
+        if isinstance(driver, MeteredDriver):
+            await driver.set_known_portal(self.known_portal(moved.posting))
+        try:
+            outcome = await self._apply_once(moved, driver=driver)
+        except AppliesOffsite:
+            outcome = parked_outcome(
+                ParkReason.UNKNOWN_PORTAL,
+                "the company's site sent the job to yet another site",
+                action="apply by hand",
+            )
+        return outcome.model_copy(update={"moved_to": moved.posting.apply_route})
+
+    async def _apply_once(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
         adapter = self.pick(job.apply_url)
         if adapter is None:
             if self._fallback is not None:

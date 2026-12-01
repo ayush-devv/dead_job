@@ -218,3 +218,21 @@ async def test_preparation_signal_and_backdated_transition(db: Database, backend
     stored = await store.get(ASHA, opp.id)
     assert stored is not None
     assert stored.applied_at == applied
+
+
+@pytest.mark.parametrize("backend", ["sql", "memory"])
+async def test_a_moved_apply_route_is_stored(db: Database, backend: str) -> None:
+    """B1: a LinkedIn job that applies on the company's site keeps that route."""
+    store = SqlOpportunityStore(db) if backend == "sql" else InMemoryOpportunityStore()
+    opp = (await store.upsert_posting(ASHA, _posting())).opportunity
+    route = ApplyRoute(
+        kind=ApplyRouteKind.EXTERNAL_PORTAL,
+        url="https://careers.initech.example/jobview/7",
+        portal=PortalKind.UNKNOWN,
+    )
+    moved = await store.set_apply_route(ASHA, opp.id, route)
+    assert moved.posting.apply_route == route
+    stored = await store.get(ASHA, opp.id)
+    assert stored is not None
+    assert stored.posting.apply_route == route
+    assert stored.posting.title == opp.posting.title

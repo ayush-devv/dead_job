@@ -61,6 +61,7 @@ __all__ = [
     "MODEL_REPORT_LABEL",
     "NEEDS_ANSWER_PREFIX",
     "QUESTION_SEPARATOR",
+    "AppliesOffsite",
     "BaseFormAdapter",
     "FillProgress",
     "ScriptStep",
@@ -103,6 +104,15 @@ class SubmittedDuringFill(Exception):
     def __init__(self, output: ActOutput) -> None:
         super().__init__("the form was submitted by a non-Submit control")
         self.output = output
+
+
+class AppliesOffsite(Exception):
+    """The job applies on the company's own site, at ``url`` (LinkedIn's "Apply on
+    company website", B1): the engine runs the job again there; nothing was filled."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__("the job applies on the company's website")
+        self.url = url
 
 
 @dataclass(slots=True)

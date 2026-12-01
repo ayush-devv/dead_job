@@ -830,6 +830,9 @@ class JobWorkflow:
             # half-done to re-check. Any other exception is treated like a crash.
             await self._end_apply(member_id, opportunity_id)
             raise
+        if outcome.moved_to is not None:
+            # B1: the job applies on the company's own site; later runs go there directly.
+            await self._s.store.set_apply_route(member_id, opportunity_id, outcome.moved_to)
         if outcome.status is ApplyStatus.FAILED:
             # H7: a run the kill switch (or a pause) cut short is stopped, not a failure
             # of the adapter (R4) or of the job (BF9). FAILED means nothing was submitted.

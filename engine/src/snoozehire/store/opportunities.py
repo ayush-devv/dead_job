@@ -20,6 +20,7 @@ from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.errors import InvalidTransition, NotFound
 from snoozehire.contracts.jobs import (
     SUBMITTED_STATES,
+    ApplyRoute,
     ApplyRouteKind,
     IdentityKey,
     JobPosting,
@@ -465,6 +466,18 @@ class SqlOpportunityStore:
             resume_sha256=resume_sha256,
             fact_bank_version=fact_bank_version,
         )
+
+    async def set_apply_route(
+        self, member_id: str, opportunity_id: str, route: ApplyRoute
+    ) -> Opportunity:
+        """Replace the posting's apply route (B1: the job moved to the company's site)."""
+        async with self._db.transaction() as session:
+            row = await self._require(session, member_id, opportunity_id)
+            posting = JobPosting.model_validate(row.posting)
+            row.posting = posting.model_copy(update={"apply_route": route}).model_dump(mode="json")
+            row.updated_at = utc_now()
+            await session.flush()
+            return _to_opportunity(row)
 
     async def record_signal(
         self,

@@ -28,6 +28,7 @@ from snoozehire.contracts.errors import (
 )
 from snoozehire.contracts.jobs import (
     SUBMITTED_STATES,
+    ApplyRoute,
     IdentityKey,
     JobPosting,
     LifecycleEvent,
@@ -213,6 +214,13 @@ class InMemoryOpportunityStore:
             "fact_bank_version": fact_bank_version,
         }
         return self._save(Opportunity.model_validate({**opp.model_dump(), **update}))
+
+    async def set_apply_route(
+        self, member_id: str, opportunity_id: str, route: ApplyRoute
+    ) -> Opportunity:
+        opp = self._require(member_id, opportunity_id)
+        posting = opp.posting.model_copy(update={"apply_route": route})
+        return self._save(opp.model_copy(update={"posting": posting}))
 
     async def record_signal(
         self,

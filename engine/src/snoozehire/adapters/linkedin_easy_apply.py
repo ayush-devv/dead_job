@@ -6,8 +6,10 @@ application". Every navigation and click happens through the gated session, so e
 one is charged to the member's shared LinkedIn budget and paced (S1); warning pages
 pause every module (S7). The "Follow <company>" box on the review step is unticked.
 
-Jobs whose Apply button leads to an external site are not Easy Apply: they park as
-``unknown_portal`` for the external-portal route (B1).
+Jobs whose Apply button leads to the company's own site are not Easy Apply: when the
+page names that site (the Apply link, or the page's embedded apply data when Apply is a
+plain button), :class:`AppliesOffsite` hands the job to the engine to run there (B1);
+without it the job parks as ``unknown_portal``.
 """
 
 from __future__ import annotations
@@ -16,16 +18,29 @@ import re
 from typing import ClassVar
 
 from snoozehire.browser.confirm import detect_confirmation
-from snoozehire.contracts.adapters import ApplyContext
+from snoozehire.contracts.adapters import ApplyContext, ApplyJob, PostingExtra
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.tools import ActAction, ActInput
+from snoozehire.discovery.sources.linkedin_search import parse_job_page
 
-from .base import MultiStepAdapter, act
+from .base import AppliesOffsite, MultiStepAdapter, act
 from .forms import FormField, find_button, parse_fields, soup_of, text_of
 
 __all__ = ["LinkedInEasyApplyAdapter"]
 
 _EASY_APPLY = re.compile(r"^easy apply\b", re.I)
+_JOB_ID = re.compile(r"/jobs/view/(?:[^/?#]*?-)?(\d{6,})|[?&]currentJobId=(\d{6,})")
+
+
+def _job_id(job: ApplyJob) -> str | None:
+    """The LinkedIn job ID: stored by discovery, else read from the job's URL."""
+    stored = job.posting.extras.get(PostingExtra.LINKEDIN_JOB_ID)
+    if stored:
+        return stored
+    match = _JOB_ID.search(job.apply_url)
+    return (match.group(1) or match.group(2)) if match else None
+
+
 _DIALOG = "div[role=dialog], dialog, .jobs-easy-apply-modal"
 _FOLLOW = "#follow-company-checkbox"
 
@@ -63,6 +78,9 @@ class LinkedInEasyApplyAdapter(MultiStepAdapter):
                 return ParkInfo(
                     reason=ParkReason.OTHER, detail="LinkedIn shows this job as applied"
                 )
+            offsite = parse_job_page(html, _job_id(ctx.job)).apply_url
+            if offsite:
+                raise AppliesOffsite(offsite)
             return ParkInfo(
                 reason=ParkReason.UNKNOWN_PORTAL,
                 detail="no Easy Apply button: the job applies on an external site",

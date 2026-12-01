@@ -214,6 +214,22 @@ def test_parse_late_2026_job_pages() -> None:
     assert easy.description == ""  # not scrolled yet: the fetcher scrolls until it shows
 
 
+def test_company_website_apply_behind_a_button_comes_from_the_embedded_data() -> None:
+    """Late 2026: "Apply on company website" can be a plain button that opens a safety
+    dialog; the URL is only in the page's data, next to the job's ID (B1)."""
+    html = (LI / "job_view_2026_offsite_button.html").read_text()
+    details = parse_job_page(html, "4100000003")
+    assert not details.easy_apply
+    assert details.apply_url == (
+        "https://careers.initech.example/jobview/full-stack-engineer-2026"
+        "?source=linkedin&medium=PremiumJobPosting"
+    )
+    # A similar job's URL on the same page is never taken.
+    assert parse_job_page(html, "4100000099").apply_url == "https://jobs.globex.example/apply/99"
+    assert parse_job_page(html, "4100000042").apply_url is None
+    assert parse_job_page(html).apply_url is None  # two different URLs, no ID: none
+
+
 @pytest.mark.parametrize(
     "button",
     [

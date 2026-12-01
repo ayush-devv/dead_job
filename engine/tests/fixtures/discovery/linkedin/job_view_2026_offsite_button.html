@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- LinkedIn's late-2026 /jobs/view/<id>/ page when the company-website Apply is a button
+     with no link: clicking it opens a "Job search safety reminder" dialog, and the
+     company's URL is only in the page's embedded data, next to the job's ID. A similar
+     job's payload is present too and must be ignored. Synthetic data. -->
+<html><body><main>
+<div componentkey="c-top">
+  <div>
+    <div><a aria-label="Company, Initech Testbed." href="https://www.linkedin.com/company/initech-testbed/life/"><img alt=""></a></div>
+    <div>
+      <div><p><a href="https://www.linkedin.com/company/initech-testbed/life/">Initech Testbed</a></p></div>
+      <p>Full Stack Engineer</p>
+      <p><span>Bengaluru, Karnataka, India</span> · <strong>1 day ago</strong> · <span>Over 100 people clicked apply</span></p>
+      <div>
+        <button type="button" aria-label="Apply on company website"><span>Apply</span></button>
+        <button><span>Save</span></button>
+      </div>
+    </div>
+  </div>
+</div>
+<div componentkey="c-about">
+  <div><div><h2>About the job</h2></div>
+    <div><p>Initech builds React and Node.js services for enterprise customers.</p></div>
+  </div>
+</div>
+<script type="application/json">{"actions":[{"pageKey":"job_details_apply_starters_modal","title":"Job search safety reminder","requestedArguments":{"$type":"proto.sdui.actions.requests.RequestedArguments","requestedStateKeys":[],"payload":{"jobId":"4100000003","companyName":"Initech Testbed","isOnsiteApply":false,"offsiteApplyUrl":"https://careers.initech.example/jobview/full-stack-engineer-2026?source=linkedin&medium=PremiumJobPosting","applyMethod":1}}},{"pageKey":"similar_job_modal","requestedArguments":{"payload":{"jobId":"4100000099","isOnsiteApply":false,"offsiteApplyUrl":"https://jobs.globex.example/apply/99"}}}]}</script>
+</main></body></html>

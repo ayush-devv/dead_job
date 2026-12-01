@@ -32,6 +32,7 @@ by script after the page loads, which is why the browser fetcher waits for
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
@@ -168,6 +169,12 @@ _COMPANY_LINK = re.compile(r"^\s*Company,\s*(.+?)\.?\s*$")
 _APPLY_CONTROL = re.compile(r"^\s*(?:Easy Apply|Apply)\s*$", re.IGNORECASE)
 _ABOUT_HEADING = re.compile(r"^\s*About the job\s*$", re.IGNORECASE)
 _SEPARATOR = re.compile(r"^[\s·•|]*$")
+_EMBEDDED_OFFSITE = re.compile(
+    r'"jobId"\s*:\s*"(\d{6,})"[^{}]{0,600}?"offsiteApplyUrl"\s*:\s*"((?:[^"\\]|\\.){1,2000})"'
+)
+"""The late-2026 page's embedded apply data. When the top card's Apply is a button with
+no link (it opens LinkedIn's "Job search safety reminder" dialog), the company's URL is
+only here, in the same object as the job's ID."""
 
 SEARCH_READY_SELECTOR = ", ".join([_NEW_CARD, *(f"[{name}]" for name in _JOB_ID_ATTRS)])
 """Present once a search page's result cards have rendered (either layout)."""
@@ -479,6 +486,26 @@ def _apply_url(soup: BeautifulSoup) -> str | None:
     return None
 
 
+def _embedded_apply_url(html: str, job_id: str | None) -> str | None:
+    """The company-website URL from the page's embedded data (B1): the one stored with
+    ``job_id``, or, without an ID, the only one on the page. Absolute http(s) links off
+    LinkedIn only; another job's URL (similar jobs) is never taken."""
+    found: dict[str, str] = {}
+    for match in _EMBEDDED_OFFSITE.finditer(html):
+        try:
+            raw = json.loads(f'"{match.group(2)}"')
+        except ValueError:
+            continue
+        url = unwrap_redirect(str(raw).strip())
+        if url.lower().startswith(("http://", "https://")) and not host_matches(
+            host_of(url), "linkedin.com"
+        ):
+            found.setdefault(match.group(1), url)
+    if job_id is not None:
+        return found.get(job_id)
+    return next(iter(found.values())) if len(set(found.values())) == 1 else None
+
+
 def _criteria(soup: BeautifulSoup) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in soup.select("li.description__job-criteria-item"):
@@ -488,8 +515,9 @@ def _criteria(soup: BeautifulSoup) -> dict[str, str]:
     return out
 
 
-def parse_job_page(html: str) -> LinkedInJobDetails:
-    """The JD, apply route and criteria of a LinkedIn job page (A3)."""
+def parse_job_page(html: str, job_id: str | None = None) -> LinkedInJobDetails:
+    """The JD, apply route and criteria of a LinkedIn job page (A3). ``job_id`` picks
+    this job's entry from the page's embedded apply data (late-2026 layout)."""
     soup = BeautifulSoup(html, "lxml")
     description_tag = soup.select_one(_DESCRIPTION)
     description = html_to_text(str(description_tag)) if description_tag is not None else ""
@@ -499,10 +527,13 @@ def parse_job_page(html: str) -> LinkedInJobDetails:
     salary_tag = soup.select_one(".salary, .compensation__salary")
     top = None if description_tag is not None else _new_layout_job(soup)
     if top is not None:
+        apply_url = top.apply_url
+        if apply_url is None and not top.easy_apply:
+            apply_url = _embedded_apply_url(html, job_id)
         return LinkedInJobDetails(
             description=top.description,
             easy_apply=top.easy_apply,
-            apply_url=top.apply_url,
+            apply_url=apply_url,
             closed=top.closed,
             seniority=criteria.get("seniority level"),
             employment_type=criteria.get("employment type"),
@@ -743,7 +774,7 @@ class LinkedInSearchSource:
             fetched = await self._load(url, ctx)
         except FetchError as exc:
             raise AdapterError(self.name, FailureKind.RETRIABLE, str(exc)) from exc
-        details = parse_job_page(fetched.html)
+        details = parse_job_page(fetched.html, job_id)
         problem = classify_page(fetched, has_content=bool(details.description))
         if problem is not None:
             if problem.kind is PageProblemKind.ACCOUNT_WARNING:

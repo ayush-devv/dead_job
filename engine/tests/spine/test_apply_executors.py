@@ -8,6 +8,7 @@ from contextlib import AbstractAsyncContextManager
 import pytest
 
 from snoozehire.adapters.base import needs_answer_question
+from snoozehire.adapters.linkedin_easy_apply import LinkedInEasyApplyAdapter
 from snoozehire.contracts.adapters import (
     ApplyJob,
     ApplyOutcome,
@@ -32,7 +33,7 @@ from snoozehire.contracts.errors import (
     FailureKind,
     Parked,
 )
-from snoozehire.contracts.jobs import JobPosting, ParkReason, PortalKind
+from snoozehire.contracts.jobs import ApplyRouteKind, JobPosting, ParkReason, PortalKind
 from snoozehire.contracts.policy import IdempotencyKey, ModuleName, PauseReason
 from snoozehire.contracts.resume import OutputFormat, ResumeArtifact, ScreeningQuestion
 from snoozehire.contracts.tools import (
@@ -56,9 +57,11 @@ from snoozehire.spine.apply import (
     AgentApplyExecutor,
     allowed_hosts,
     get_job_output,
+    offsite_job,
     outcome_from_run,
 )
 from tests.contracts.fakes import InMemoryPolicy, StaticAnswerProvider
+from tests.discovery.helpers import FIXTURES
 from tests.spine.browser_fakes import (
     FakeAdapter,
     FakeSession,
@@ -657,3 +660,96 @@ async def test_tier1_falls_back_to_tier2_or_parks(
     parked = await alone.apply(job, driver=NO_DRIVER)
     assert parked.park is not None
     assert parked.park.reason is ParkReason.UNKNOWN_PORTAL
+
+
+# --------------------------------------------------------------------------- B1 move
+
+
+_LINKEDIN_JOB = "https://www.linkedin.com/jobs/view/4100000003/"
+_COMPANY_SITE = (
+    "https://careers.initech.example/jobview/full-stack-engineer-2026"
+    "?source=linkedin&medium=PremiumJobPosting"
+)
+
+
+class _LinkedInPage(FakeSession):
+    """A job page with no Easy Apply: "Apply on company website" is a plain button and
+    the company's URL is only in the page's embedded data (late 2026)."""
+
+    def __init__(self, job: ApplyJob) -> None:
+        super().__init__(job.member_id, job.opportunity_id)
+        self.job = job
+
+    async def current_url(self) -> str:
+        return self.job.apply_url
+
+    async def html(self) -> str:
+        if "linkedin.com" not in self.job.apply_url:
+            return "<form></form>"
+        return (FIXTURES / "linkedin" / "job_view_2026_offsite_button.html").read_text()
+
+
+async def test_a_linkedin_job_without_easy_apply_moves_to_the_company_site(job: ApplyJob) -> None:
+    """B1: no Easy Apply button, but the page names the company's site. The job runs
+    there in the same attempt, pinned to that site and with its T7 turn budget, and the
+    new route comes back for the opportunity, instead of parking as unknown_portal."""
+    opened: list[ApplyJob] = []
+
+    def make(opened_job: ApplyJob) -> FakeSession:
+        opened.append(opened_job)
+        return _LinkedInPage(opened_job)
+
+    fallback = ScriptedExecutor()
+    executor = AdapterApplyExecutor(
+        [LinkedInEasyApplyAdapter()],
+        FakeSessions(make),
+        lambda member: StaticAnswerProvider({}),
+        InMemoryPolicy(),
+        fallback=fallback,
+    )
+    linkedin = job.model_copy(
+        update={
+            "apply_url": _LINKEDIN_JOB,
+            "portal": PortalKind.LINKEDIN,
+            "allowed_hosts": allowed_hosts(_LINKEDIN_JOB, PortalKind.LINKEDIN),
+        }
+    )
+    policy = InMemoryPolicy()
+    budgets = ModelBudgetConfig()
+    used = budgets.max_turns_known_portal  # tailoring used the whole LinkedIn budget
+    await policy.record_usage(
+        job.member_id, job.opportunity_id, Usage(turns=used), known_portal=True
+    )
+    metered = MeteredDriver(
+        NO_DRIVER,
+        policy,
+        member_id=job.member_id,
+        opportunity_id=job.opportunity_id,
+        budgets=budgets,
+        known_portal=True,
+    )
+    await metered.sync()
+    assert metered.remaining_turns == 0  # no model step could run on LinkedIn
+
+    outcome = await executor.apply(linkedin, driver=metered)
+
+    assert [j.apply_url for j in opened] == [_LINKEDIN_JOB]  # only the LinkedIn page
+    assert outcome.status is ApplyStatus.SUBMITTED
+    (moved,) = fallback.jobs
+    assert moved.apply_url == _COMPANY_SITE
+    assert moved.portal is PortalKind.UNKNOWN
+    assert moved.allowed_hosts == ["careers.initech.example", "initech.example"]
+    assert moved.posting.apply_route.kind is ApplyRouteKind.EXTERNAL_PORTAL
+    assert outcome.moved_to == moved.posting.apply_route
+    # An unknown site gets the larger turn budget, counting what was already used.
+    assert not metered.known_portal
+    assert metered.refusal is None
+    assert metered.remaining_turns == budgets.max_turns_unknown_portal - used
+
+
+def test_a_move_back_onto_linkedin_is_refused(job: ApplyJob) -> None:
+    assert offsite_job(job, "https://www.linkedin.com/jobs/view/1/") is None
+    assert offsite_job(job, "not a link") is None
+    moved = offsite_job(job, "https://boards.greenhouse.io/acme/jobs/7")
+    assert moved is not None
+    assert moved.portal is PortalKind.GREENHOUSE

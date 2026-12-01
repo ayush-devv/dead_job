@@ -23,7 +23,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from ._base import ContractModel, Identifier, MemberId, OpportunityId, utc_now
 from .errors import FailureKind
-from .jobs import JobPosting, ParkInfo, PortalKind, SourceKind
+from .jobs import ApplyRoute, JobPosting, ParkInfo, PortalKind, SourceKind
 from .policy import IdempotencyKey, PolicyService
 from .resume import AnswerProvider, Level, ResumeArtifact, ScreeningQuestion
 from .tools import (
@@ -206,6 +206,14 @@ class ApplyOutcome(ContractModel):
         description=(
             "The tier-1 adapter that ran (or ``tier2`` for the generic model run), set by "
             "the engine's apply executor for the R4 adapter health and H7 auto-pause."
+        ),
+    )
+    moved_to: ApplyRoute | None = Field(
+        default=None,
+        description=(
+            "Set when the engine found mid-run that the job applies on the company's own "
+            'site (LinkedIn\'s "Apply on company website", B1) and ran it there: the '
+            "route to store on the opportunity."
         ),
     )
 

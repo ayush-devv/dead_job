@@ -443,7 +443,15 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.
     - Accounts are saved before the site confirms them.
     - On a Phenom portal, Next stays inert after step 1.
-    - A LinkedIn job without Easy Apply parks instead of following "Apply on company website".
+    - ~~A LinkedIn job without Easy Apply parks instead of following "Apply on company website".~~ Fixed; see the next entry.
+- **"Apply on company website" behind a button (LinkedIn, late 2026).** The top card's Apply can be a plain button with no link. Clicking it opens a "Job search safety reminder" dialog. The company's URL appears only in the page's embedded data, next to the job's ID (`"offsiteApplyUrl"`).
+  - **Discovery** reads that URL for the job's own ID, never a similar job's. Enrichment stores the external route.
+  - **Jobs already stored with the LinkedIn route:** the Easy Apply adapter finds no Easy Apply but the company URL, and raises `AppliesOffsite`. The executor runs the job again on that site in the same attempt (`offsite_job`):
+    - pinned to that site's hosts;
+    - with that site's T7 turn budget (`MeteredDriver.set_known_portal` reads the policy headroom again);
+    - storing the new route on the opportunity (`ApplyOutcome.moved_to`, `OpportunityStore.set_apply_route`).
+  - **No loops:** a link back onto LinkedIn is refused, and the move happens at most once.
+  - Tests: `test_company_website_apply_behind_a_button_comes_from_the_embedded_data`, `test_a_linkedin_job_without_easy_apply_moves_to_the_company_site`, `test_a_moved_apply_route_is_stored`.
 - **Self-learning site lessons (`spine/lessons.py`).** After every tier-2 run, a tool-less review step keeps at most 8 one-line lessons per site. A site is the employer's domain, the ATS family, or `linkedin`. The next run on that site gets them.
   - **Lessons are hints, never rules.** They reach the run as untrusted data. Code removes links, email addresses and code-like tokens and drops override-like text. Every change is a new version, and `FileLessonStore.rollback` restores the previous one. Instructions, tools, pinned hosts, honesty and the submit gate stay in code, out of the loop's reach.
   - **Reviews after a stuck run.** A stuck run has usually spent its turn budget. `MeteredDriver.run_review` still allows one review step: tool-less, at most 2 turns and 2,000 output tokens. Its usage is recorded. A review failure never changes the outcome.

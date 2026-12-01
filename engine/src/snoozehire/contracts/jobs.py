@@ -745,6 +745,13 @@ class OpportunityStore(Protocol):
         before ``submit_application`` may press Submit (ADR-0005)."""
         ...
 
+    async def set_apply_route(
+        self, member_id: MemberId, opportunity_id: OpportunityId, route: ApplyRoute
+    ) -> Opportunity:
+        """Replace the posting's apply route: the engine found mid-run that the job
+        applies on the company's own site (LinkedIn's "Apply on company website", B1)."""
+        ...
+
     async def record_signal(
         self,
         member_id: MemberId,

@@ -73,6 +73,7 @@ class MeteredDriver:
         self.run_stop: PolicyDecision | None = None
         self.member_id = member_id
         self.opportunity_id = opportunity_id
+        self._budgets = budgets
         self.known_portal = known_portal
         self._max_turns = (
             budgets.max_turns_known_portal if known_portal else budgets.max_turns_unknown_portal
@@ -91,6 +92,24 @@ class MeteredDriver:
     def name(self) -> str:
         """Driver name for run reports."""
         return f"metered:{self._inner.name}"
+
+    async def set_known_portal(self, known_portal: bool) -> None:
+        """The job moved to another site mid-run (LinkedIn's "Apply on company website",
+        B1): its T7 turn budget is the one for that site. The policy layer's headroom is
+        read again under the new limit, so a cap reached under the old one is lifted."""
+        self.known_portal = known_portal
+        self._max_turns = (
+            self._budgets.max_turns_known_portal
+            if known_portal
+            else self._budgets.max_turns_unknown_portal
+        )
+        if not self._synced:
+            return  # the first model step syncs with the new limit
+        decision = await self._policy.record_usage(
+            self.member_id, self.opportunity_id, Usage(), known_portal=known_portal
+        )
+        self._left = dict(decision.remaining)
+        self.refusal = None if decision.allowed else decision
 
     @property
     def exhausted(self) -> bool:
