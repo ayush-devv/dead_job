@@ -197,7 +197,7 @@ COLLECT_JS = (
     let value = null; let checked = null; let options = [];
     if (tag === 'select') {
       value = el.selectedIndex >= 0 ? norm(el.options[el.selectedIndex].text) : null;
-      options = [...el.options].slice(0, 60).map((o) => norm(o.text));
+      options = [...el.options].slice(0, 300).map((o) => norm(o.text));
     } else if (['radio', 'checkbox'].includes(type)) {
       checked = !!el.checked;
     } else if (tag === 'input' || tag === 'textarea') {

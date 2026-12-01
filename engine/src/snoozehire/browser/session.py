@@ -1198,7 +1198,7 @@ class GatedSession:
                     required=raw.required,
                     disabled=raw.disabled,
                     checked=raw.checked,
-                    options=[self._scrub(o) for o in raw.options[:60]],
+                    options=[self._scrub(o) for o in raw.options[:300]],
                     depth=raw.depth,
                     submit_like=verdict.submit_like,
                 )

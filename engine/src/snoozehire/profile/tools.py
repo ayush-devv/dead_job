@@ -19,6 +19,7 @@ from snoozehire.contracts.resume import (
     AnswerProvider,
     AnswerSource,
     AnswerValue,
+    FieldType,
     ScreeningQuestion,
 )
 from snoozehire.contracts.tools import (
@@ -40,6 +41,9 @@ __all__ = [
     "ProviderFactory",
     "register_tools",
 ]
+
+_CUT_OPTIONS = 60
+"""An option list this long may have been cut short by an older page snapshot."""
 
 type ProviderFactory = Callable[[str], Awaitable[AnswerProvider | None]]
 """Returns the answer provider of one member (or None before setup)."""
@@ -80,6 +84,12 @@ class LookupAnswerHandler:
         answer = (
             None if provider is None else await provider.answer(args.question, country=args.country)
         )
+        question = args.question
+        if answer is None and provider is not None and len(question.options) >= _CUT_OPTIONS:
+            # Seen live: a country list the page snapshot cut short has no "India"; the
+            # member's answer, free of the cut list, is chosen by its label on the page.
+            free = question.model_copy(update={"options": [], "field_type": FieldType.TEXT})
+            answer = await provider.answer(free, country=args.country)
         if answer is None and self._found_on is not None:
             # "How did you hear about us?": where the engine found this job (a fact).
             value = source_answer(args.question, self._found_on(ctx))

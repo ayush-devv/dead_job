@@ -277,6 +277,11 @@ class ProfileAnswerProvider:
             days = profile.notice_period_days
             if days is None:
                 return None
+            if days == 0:
+                # Seen live: "0 days" fits no option; "Immediately" is the same answer.
+                now = next((o for o in question.options if _IMMEDIATE.search(o)), None)
+                if now is not None:
+                    return AnswerSource.PROFILE, now
             lowered = text.casefold()
             if "month" in lowered:
                 return AnswerSource.CONVERTED, round(days_to_months(days), 1)
@@ -369,28 +374,42 @@ class ProfileAnswerProvider:
         return float(math.floor(len(months) / 12))
 
     def _skill_years(self, text: str) -> float | None:
-        """Years with a named skill: only when the fact bank records them (ON9)."""
+        """Years with a named skill: only when the fact bank records them (ON9). A
+        versioned skill counts for the skill itself ("Java 21" answers "Java")."""
         if self.fact_bank is None:
             return None
-        known = {
-            canonical_skill(i.text): i.years
-            for i in self.fact_bank.items
-            if i.kind is FactKind.SKILL and i.years is not None
-        }
+        skills = [i for i in self.fact_bank.items if i.kind is FactKind.SKILL]
+        known: dict[str, float] = {}
+        for item in skills:
+            if item.years is not None:
+                key = canonical_skill(_unversioned(item.text))
+                known[key] = max(known.get(key, 0.0), float(item.years))
         if not known:
             return None
-        mentioned = find_terms(
-            text,
-            Vocabulary.from_names(
-                [i.text for i in self.fact_bank.items if i.kind is FactKind.SKILL]
-            ),
-        )
+        names = [n for i in skills for n in dict.fromkeys((i.text, _unversioned(i.text)))]
+        mentioned = {
+            canonical_skill(_unversioned(m)) for m in find_terms(text, Vocabulary.from_names(names))
+        }
         if not mentioned:
             return _family_years(text, known)
         if len(mentioned) != 1:
             return None
         years = known.get(next(iter(mentioned)))
         return None if years is None else float(years)
+
+
+_VERSION = re.compile(r"[\s-]*v?\d+(?:\.\d+)*\+?$", re.IGNORECASE)
+_IMMEDIATE = re.compile(
+    r"\bimmediate(?:ly)?\b|\b0\s*(?:days?|weeks?|months?)\b|\bno notice\b",
+    re.IGNORECASE,
+)
+
+
+def _unversioned(name: str) -> str:
+    """A skill's name without a trailing version: "Java 21" -> "Java", "C++17" ->
+    "C++", "Python 3.11" -> "Python"."""
+    base = _VERSION.sub("", name).strip()
+    return base or name
 
 
 _SKILL_FAMILIES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (

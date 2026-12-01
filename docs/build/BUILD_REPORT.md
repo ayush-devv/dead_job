@@ -621,6 +621,11 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Not yet checked live:** reading a real forwarded text from Messages; it needs Text Message Forwarding and Full Disk Access on the member's Mac.
   - Tests: `engine/tests/phone/`, `engine/tests/browser/test_session_phone_codes.py`, `engine/tests/console/test_phone_codes.py`, plus additions to `test_connector_otp.py` and `test_portal_accounts.py`.
 - **A job moved off LinkedIn ignored the member's allowed sites on its first run.** `offsite_job` takes the company site's approvals. `AdapterApplyExecutor` reads them from the same `FileSiteApprovals` the workflow uses, which `build_engine` now builds once. Test: `test_a_moved_job_uses_the_sites_the_member_allowed_for_the_company_site`.
+- **Answers that the resumed jobs still missed (seen live).**
+  - **Long option lists.** A country list on a SuccessFactors page was cut to 60 options by the page snapshot, so the member's country was not offered. The snapshot and the session now keep 300 options. When no answer is found for a question with 60 or more options, `lookup_answer` asks again without the list, and the browser chooses the answer by its label on the page.
+  - **Versioned skills.** "How many years of experience with Java 21?" now uses the years recorded for Java: a trailing version ("21", "v3", "2.7+") is dropped before matching.
+  - **Notice period 0.** A notice of 0 picks an option such as "Immediately", "0 days" or "No notice" when the question offers one.
+  - Tests: `engine/tests/resume/test_answers.py`.
 
 ### 7.1 Fix before the live checklist
 1. ~~No production switch for `browser.live`.~~ Fixed (§7.0).

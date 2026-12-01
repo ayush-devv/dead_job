@@ -14,6 +14,7 @@ from snoozehire.contracts.resume import (
     AnswerProvider,
     AnswerSource,
     ContactInfo,
+    FactKind,
     FieldType,
     Profile,
     ScreeningQuestion,
@@ -53,7 +54,7 @@ from snoozehire.profile.converters import (
 from snoozehire.profile.country_packs import FieldKey, currency_for, match_field
 from snoozehire.profile.work_auth import AuthQuestion, classify, country_in
 
-from .conftest import rich_bank
+from .conftest import fact, rich_bank
 
 # --------------------------------------------------------------------------- converters
 
@@ -584,3 +585,51 @@ async def test_a_yes_no_citizenship_question_stays_yes_no() -> None:
     answer = await provider().answer(ScreeningQuestion(text="Are you a citizen of India?"))
     assert answer is not None
     assert answer.value is True or answer.value == "Yes"
+
+
+async def test_a_versioned_skill_answers_for_the_skill_itself() -> None:
+    """Seen live: "How many years ... with Java?" for a fact bank that says "Java 21"."""
+    bank = rich_bank()
+    bank = bank.model_copy(
+        update={"items": [*bank.items, fact("skill-java", FactKind.SKILL, "Java 21", years=1.4)]}
+    )
+    answers = ProfileAnswerProvider(profile(), QaBank("asha"), fact_bank=bank)
+    answer = await answers.answer(
+        ScreeningQuestion(text="How many years of work experience do you have with Java?")
+    )
+    assert answer is not None
+    assert float(str(answer.value)) == 1.4
+
+
+async def test_a_zero_notice_period_picks_immediately() -> None:
+    """Seen live: "0 days" fits no option of a notice-period dropdown."""
+    answers = provider(profile(notice_period_days=0))
+    question = ScreeningQuestion(
+        text="Current notice period",
+        field_type=FieldType.SELECT,
+        options=["Immediately", "15 days", "30 days", "60 days", "90 days"],
+    )
+    answer = await answers.answer(question)
+    assert answer is not None
+    assert answer.value == "Immediately"
+
+
+async def test_lookup_answers_a_dropdown_whose_options_were_cut_short() -> None:
+    """Seen live: the AI's page snapshot cut a country list at 60 options, before
+    "India"; the member's answer still comes from the profile, without the cut list."""
+
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return provider()
+
+    handler = LookupAnswerHandler(providers)
+    cut = [f"Country {i}" for i in range(60)]
+    question = ScreeningQuestion(
+        text="Country/Region of Residence", field_type=FieldType.SELECT, options=cut
+    )
+    result = await handler(ctx(), LookupAnswerInput(question=question))
+    assert result.found
+    assert result.answer is not None
+    assert result.answer.value == "India"
+    short = question.model_copy(update={"options": cut[:5]})
+    assert not (await handler(ctx(), LookupAnswerInput(question=short))).found
