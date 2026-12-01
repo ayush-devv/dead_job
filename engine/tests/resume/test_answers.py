@@ -545,3 +545,42 @@ async def test_a_phone_country_code_select_is_answered_from_the_contact_country(
     answer = await provider().answer(question)
     assert answer is not None
     assert answer.value == "India (+91)"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Seen live: "Databases" is a family, not one skill; the most years recorded for
+        # any database in the fact bank answers it.
+        ("How many years of work experience do you have with Databases?", 3.0),
+        ("Years of experience with relational databases", 3.0),
+        # A family with no years recorded for any member skill: ask, never guess.
+        ("How many years of experience with cloud platforms?", None),
+    ],
+)
+async def test_years_with_a_skill_family(text: str, expected: float | None) -> None:
+    answer = await provider().answer(ScreeningQuestion(text=text))
+    years = float(str(answer.value)) if answer is not None else None
+    assert years == expected
+
+
+@pytest.mark.parametrize("text", ["Country/Region of Residence", "Country of residence", "Country"])
+async def test_country_of_residence_with_region_wording(text: str) -> None:
+    """Seen live on SuccessFactors: "Country/Region of Residence" was read as a
+    "region of" question and left unanswered."""
+    answer = await provider().answer(ScreeningQuestion(text=text))
+    assert answer is not None
+    assert answer.value == "India"
+
+
+@pytest.mark.parametrize("text", ["Country/Region of Citizenship", "Nationality"])
+async def test_which_country_of_citizenship_is_a_country_not_yes(text: str) -> None:
+    answer = await provider().answer(ScreeningQuestion(text=text))
+    assert answer is not None
+    assert answer.value == "India"
+
+
+async def test_a_yes_no_citizenship_question_stays_yes_no() -> None:
+    answer = await provider().answer(ScreeningQuestion(text="Are you a citizen of India?"))
+    assert answer is not None
+    assert answer.value is True or answer.value == "Yes"

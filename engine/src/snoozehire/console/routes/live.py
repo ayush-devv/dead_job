@@ -116,11 +116,12 @@ def _label(event: LiveEvent) -> str:
     return text.format(host=event.host or "the site")
 
 
-def _event(event: LiveEvent) -> dict[str, object]:
+def _event(event: LiveEvent, companies: dict[str, str]) -> dict[str, object]:
     return {
         "seq": event.seq,
         "at": event.at.isoformat(),
         "job": event.opportunity_id,
+        "company": companies.get(event.opportunity_id, ""),
         "kind": event.kind,
         "name": event.name,
         "status": event.status,
@@ -165,9 +166,13 @@ async def live_state(request: Request, principal: CurrentUser, after: int = 0) -
     deps = get_console(request).deps
     member = principal.member_id
     board = deps.live
-    events = list(board.events(member, after=max(0, after))) if board is not None else []
+    every = list(board.events(member)) if board is not None else []
+    if every and after > every[-1].seq:
+        after = 0  # a cursor from before an engine restart: start again
+    events = [e for e in every if e.seq > max(0, after)]
     active = board.active(member) if board is not None else None
     opportunities = await deps.store.list_for_member(member, limit=400)
+    companies = {o.id: o.posting.company[:80] for o in opportunities}
     buildings = _buildings(opportunities, active)
     counts = {
         "applied": sum(
@@ -181,10 +186,11 @@ async def live_state(request: Request, principal: CurrentUser, after: int = 0) -
         {
             "active": active,
             "buildings": buildings,
-            "events": [_event(e) for e in events[-60:]],
+            "events": [_event(e, companies) for e in events[-60:]],
             "seq": events[-1].seq if events else max(0, after),
             "counts": counts,
             "live": board is not None,
+            "epoch": board.epoch if board is not None else "",
         },
         headers={"Cache-Control": "no-store"},
     )

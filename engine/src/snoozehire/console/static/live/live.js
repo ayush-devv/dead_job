@@ -70,6 +70,8 @@ const app = {
   level: 0,
   flip: false,
   saved: null,
+  epoch: '', // the engine's live board; a new one means it restarted
+  names: new Map(), // job id -> company, from the events (jobs not drawn as shops too)
 };
 
 // ------------------------------------------------------------------ helpers
@@ -753,7 +755,7 @@ function toast(text, kind = 'good') {
 
 function companyOf(jobId) {
   const b = app.buildings.get(jobId);
-  return b ? b.data.company : '';
+  return b ? b.data.company : app.names.get(jobId) || '';
 }
 
 function renderQuest() {
@@ -780,7 +782,7 @@ function renderQuest() {
 }
 
 function addFeed(ev) {
-  const company = companyOf(ev.job);
+  const company = ev.company || companyOf(ev.job);
   app.feed.unshift({ label: ev.label, company, at: ev.at });
   app.feed = app.feed.slice(0, 8);
   const list = $('feed');
@@ -1027,6 +1029,7 @@ function applyState(state, { first = false } = {}) {
   }
   const now = Date.now();
   for (const ev of state.events || []) {
+    if (ev.company) app.names.set(ev.job, ev.company);
     if (first && now - Date.parse(ev.at) > STALE_MS) {
       app.history.push(ev); // shown in the log, replayable, not animated now
       addFeed(ev);
@@ -1060,6 +1063,18 @@ async function poll() {
     }
     if (!response.ok) throw new Error(String(response.status));
     const state = await response.json();
+    if (app.epoch && state.epoch && state.epoch !== app.epoch) {
+      // The engine restarted: its step numbers start again. Catch up from the start;
+      // steps older than a few minutes go to the log, newer ones play.
+      app.epoch = state.epoch;
+      app.seq = 0;
+      app.queue = [];
+      app.stepLeft = 0;
+      firstPoll = true;
+      await poll();
+      return;
+    }
+    app.epoch = state.epoch || app.epoch;
     app.live = state;
     applyState(state, { first: firstPoll });
     firstPoll = false;

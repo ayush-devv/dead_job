@@ -46,7 +46,7 @@ from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
 
 from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
 from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
-from .derived import contact_answer
+from .derived import asks_which_citizenship, citizenship_answer, contact_answer
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
 
@@ -210,6 +210,11 @@ class ProfileAnswerProvider:
         contact = self._contact_value(key)
         if contact is not None:
             return AnswerSource.PROFILE, contact
+        if asks_which_citizenship(question):
+            # "Country of citizenship" asks for a country, never a yes/no.
+            citizen_of = [w.country for w in self.profile.work_authorization if w.citizen]
+            country_name = citizenship_answer(question, citizen_of)
+            return None if country_name is None else (AnswerSource.PROFILE, country_name)
         if classify(text) is not None:
             auth = answer_authorization(self.profile, text, country)
             return None if auth is None else (AnswerSource.PROFILE, auth)
@@ -380,10 +385,64 @@ class ProfileAnswerProvider:
                 [i.text for i in self.fact_bank.items if i.kind is FactKind.SKILL]
             ),
         )
+        if not mentioned:
+            return _family_years(text, known)
         if len(mentioned) != 1:
             return None
         years = known.get(next(iter(mentioned)))
         return None if years is None else float(years)
+
+
+_SKILL_FAMILIES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (
+        re.compile(r"\b(?:databases?|rdbms|dbms|data\s?stores?|sql databases?)\b", re.I),
+        (
+            "SQL",
+            "MySQL",
+            "PostgreSQL",
+            "Postgres",
+            "Oracle",
+            "SQL Server",
+            "MariaDB",
+            "SQLite",
+            "MongoDB",
+            "Redis",
+            "Cassandra",
+            "DynamoDB",
+            "Elasticsearch",
+            "StarRocks",
+            "ClickHouse",
+            "Snowflake",
+            "CockroachDB",
+            "Neo4j",
+        ),
+    ),
+    (
+        re.compile(r"\bcloud(?:\s+(?:platforms?|computing|services|providers?))?\b", re.I),
+        ("AWS", "GCP", "Google Cloud", "Azure"),
+    ),
+    (
+        re.compile(r"\bcontaineri[sz]ation\b|\bcontainers?\b", re.I),
+        ("Docker", "Kubernetes", "Podman"),
+    ),
+    (
+        re.compile(r"\bmessag(?:ing|e (?:queues?|brokers?))\b|\bevent streaming\b", re.I),
+        ("Kafka", "RabbitMQ", "SQS", "Pub/Sub", "ActiveMQ"),
+    ),
+)
+"""Skill families a question may ask about by name ("years with databases"): the
+answer is the most years the fact bank records for any skill of the family (ON9), never
+more than for one of them."""
+
+
+def _family_years(text: str, known: dict[str, float]) -> float | None:
+    """Years with a skill family named in ``text`` (see :data:`_SKILL_FAMILIES`)."""
+    for pattern, members in _SKILL_FAMILIES:
+        if not pattern.search(text):
+            continue
+        years = [known[c] for m in members if (c := canonical_skill(m)) in known]
+        return float(max(years)) if years else None
+    return None
 
 
 def _currency_in(text: str) -> str | None:

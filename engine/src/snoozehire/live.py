@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import secrets
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -72,6 +73,9 @@ class LiveBoard:
         self._size = size
         self._events: dict[str, deque[LiveEvent]] = {}
         self._seq = itertools.count(1)
+        self.epoch = secrets.token_hex(4)
+        """Changes with every board (an engine restart): a page that saw another epoch
+        starts again from the first event, since sequence numbers restart too."""
 
     def publish(
         self,

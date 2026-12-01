@@ -29,6 +29,8 @@ from snoozehire.contracts.resume import ContactInfo, FieldType, ScreeningQuestio
 __all__ = [
     "COUNTRIES",
     "Country",
+    "asks_which_citizenship",
+    "citizenship_answer",
     "contact_answer",
     "found_on",
     "source_answer",
@@ -77,7 +79,7 @@ COUNTRIES: dict[str, Country] = {
 
 _NOT_RESIDENCE = re.compile(
     r"\b(citizen|nationalit|passport|authori[sz]|visa|sponsor|born|birth|work in|relocat|"
-    r"code|phone|state|province|region of)\b",
+    r"code|phone|state|province)\b",
     re.IGNORECASE,
 )
 _COUNTRY_Q = re.compile(
@@ -172,6 +174,31 @@ def contact_answer(question: ScreeningQuestion, contact: ContactInfo) -> str | N
     if _COUNTRY_Q.search(text) and not _NOT_RESIDENCE.search(text):
         return _offer(question, [country.name, *country.aliases])
     return None
+
+
+_WHICH_CITIZENSHIP = re.compile(
+    r"^\s*(?:country(?:\s*/\s*region)?\s+of\s+)?(?:citizenship|nationality)\s*\*?\s*$|"
+    r"\b(?:country|region)\b[^?]{0,20}\b(?:citizenship|nationality)\b|"
+    r"\bwhat is your (?:citizenship|nationality)\b|\bwhich country are you a citizen\b",
+    re.IGNORECASE,
+)
+
+
+def asks_which_citizenship(question: ScreeningQuestion) -> bool:
+    """True for "Country of citizenship" or "Nationality": a question asking for a
+    country, not a yes/no one ("Are you a citizen of India?")."""
+    return bool(_WHICH_CITIZENSHIP.search(" ".join(question.text.split())))
+
+
+def citizenship_answer(question: ScreeningQuestion, citizen_of: Sequence[str]) -> str | None:
+    """The country the member is a citizen of, for a "which country" question, from the
+    work-authorisation records; None unless exactly one is recorded."""
+    if not asks_which_citizenship(question) or len(set(citizen_of)) != 1:
+        return None
+    country = COUNTRIES.get(next(iter(citizen_of)).upper())
+    if country is None:
+        return None
+    return _offer(question, [country.name, *country.aliases])
 
 
 def found_on(posting: JobPosting) -> str | None:

@@ -119,3 +119,20 @@ def test_the_page_is_csp_friendly_and_its_assets_are_vendored() -> None:
         assert '"data:' not in gltf.read_text(encoding="utf-8"), (
             gltf
         )  # the CSP blocks data: fetches
+
+
+def test_events_carry_the_company_and_a_restart_starts_again(
+    env: Env, laptop_settings: ConsoleSettings
+) -> None:
+    """Seen live: after an engine restart the board's step numbers started again below
+    the page's cursor, so the page saw no new steps. A cursor past the newest step
+    starts again from the first, and the board's epoch tells the page it restarted.
+    Every event names its company, also for a job not drawn as a shop."""
+    closed = seed(env.store, "asha", "SDE", "Closedco", state=_S.SCREENED_SKIPPED)
+    board = LiveBoard()
+    board.publish("asha", closed.id, "done", "job", "closed")
+    with _client(env, laptop_settings, board) as client:
+        stale = client.get("/live/state?after=999").json()
+    assert [e["company"] for e in stale["events"]] == ["Closedco"]
+    assert stale["epoch"] == board.epoch
+    assert LiveBoard().epoch != board.epoch
