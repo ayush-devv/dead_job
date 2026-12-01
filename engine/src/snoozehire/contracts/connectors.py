@@ -128,6 +128,14 @@ class PortalAccount(ContractModel):
     email: EmailStr | None = None
     password_ref: SecretRef
     created_by_engine: bool = False
+    confirmed: bool = Field(
+        default=True,
+        description=(
+            "False for an account the engine made up (B3) until the site confirmed it: a "
+            "code it sent to the member's mailbox was entered, or an application through "
+            "it was confirmed. Until then the run is told to create it, not sign in."
+        ),
+    )
     created_at: AwareDatetime = Field(default_factory=utc_now)
 
 

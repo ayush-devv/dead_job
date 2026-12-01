@@ -51,7 +51,7 @@ def _tables(connection: Connection) -> set[str]:
 
 def test_migration_scripts_are_found() -> None:
     assert (alembic_dir() / "env.py").is_file()
-    assert head_revision() == "0003"
+    assert head_revision() == "0004"
 
 
 async def test_upgrade_matches_the_models_exactly(sqlite_path: Path) -> None:
@@ -103,8 +103,8 @@ _NEXT_REVISION = '''"""a future release adds a column"""
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0004"
-down_revision = "0003"
+revision = "0005"
+down_revision = "0004"
 branch_labels = None
 depends_on = None
 
@@ -131,21 +131,21 @@ async def test_upgrade_backs_up_and_keeps_existing_data(
     without losing data."""
     scripts = tmp_path / "alembic"
     shutil.copytree(alembic_dir(), scripts, ignore=shutil.ignore_patterns("__pycache__"))
-    (scripts / "versions" / "0004_future.py").write_text(_NEXT_REVISION, encoding="utf-8")
+    (scripts / "versions" / "0005_future.py").write_text(_NEXT_REVISION, encoding="utf-8")
     monkeypatch.setenv(ALEMBIC_DIR_ENV, str(scripts))
     backups = tmp_path / "backups"
     db = Database.for_sqlite_file(sqlite_path)
     try:
-        await upgrade(db, revision="0003")
+        await upgrade(db, revision="0004")
         opp = (await SqlOpportunityStore(db).upsert_posting(member_id, sample_posting)).opportunity
         result = await upgrade(db, backup_dir=backups)
-        assert (result.before, result.after) == ("0003", "0004")
+        assert (result.before, result.after) == ("0004", "0005")
         assert await SqlOpportunityStore(db).get(member_id, opp.id) is not None
     finally:
         await db.dispose()
     assert result.backup is not None
     assert result.backup.parent == backups
-    assert "0003" in result.backup.name
+    assert "0004" in result.backup.name
     with closing(sqlite3.connect(result.backup)) as conn:
         (count,) = conn.execute("SELECT count(*) FROM opportunities").fetchone()
         columns = {row[1] for row in conn.execute("PRAGMA table_info(opportunities)")}

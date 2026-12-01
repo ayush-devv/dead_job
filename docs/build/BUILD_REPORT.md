@@ -308,7 +308,7 @@ Total: **2815 run, 24 live**.
 | IN1 | live-only | Plugin marketplace and `uv tool install snoozehire`; the PyPI name is not registered (S6) |
 | IN2 | partial | CI configured for macOS, Windows and Ubuntu; only macOS has run. Windows ACLs on the key file are not checked |
 | IN3 | done | Claude Code CLI plugin; the automation browser is Playwright Chromium (ADR-0005). Desktop app is live (S6) |
-| IN4 | done | Alembic migrations 0001–0003, a backup before migrating, migration tests |
+| IN4 | done | Alembic migrations 0001–0004, a backup before migrating, migration tests |
 | IN5 | done | LaTeX is optional |
 
 ### OS: Project health
@@ -441,7 +441,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - The apply instructions say that each allowed host covers its subdomains, and that credentials and codes go only through `fill_credential` and `fill_otp`.
   - **Still open from these runs:**
     - ~~An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.~~ Fixed; see "Approve once" below.
-    - Accounts are saved before the site confirms them.
+    - ~~Accounts are saved before the site confirms them.~~ Fixed; see "Engine-made accounts wait for the site" below.
     - On a Phenom portal, Next stays inert after step 1.
     - ~~A LinkedIn job without Easy Apply parks instead of following "Apply on company website".~~ Fixed; see the next entry.
 - **"Apply on company website" behind a button (LinkedIn, late 2026).** The top card's Apply can be a plain button with no link. Clicking it opens a "Job search safety reminder" dialog. The company's URL appears only in the page's embedded data, next to the job's ID (`"offsiteApplyUrl"`).
@@ -462,6 +462,13 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Pins:** the workflow adds the approved domains to `allowed_hosts`. The browser pin and the hosts the run is told stay the same list.
   - **Accounts:** a sign-in on an approved domain uses the employer site's portal account (`ApplyJob.approved_hosts`), so one account serves both domains.
   - Tests: `engine/tests/spine/test_approvals.py`, `engine/tests/console/test_site_approvals.py`, `test_a_sign_in_on_an_allowed_site_uses_the_employers_account`.
+- **Engine-made accounts wait for the site (B3).** An account the engine makes up is still stored at once, with its password in the vault, so a site that did create it is never locked out by a new password. It is stored as **not confirmed** (`PortalAccount.confirmed`, migration `0004`).
+  - **Confirmation** happens only on an engine-observed sign:
+    - a code or link the site mailed to the member was entered (`fill_otp`);
+    - or an application through it was confirmed.
+  - **Until then,** `fill_credential` tells the run that the account is new and that it should use the create-account form, signing in only if the site says it exists. A confirmed account is reported as existing. This also tells the run sign-up from sign-in.
+  - The Settings page marks unconfirmed accounts. Accounts stored before the migration count as confirmed.
+  - Tests: `test_an_engine_made_account_waits_for_the_site_to_confirm_it`, `test_a_new_account_is_created_first_and_confirmed_by_the_sites_code`, and the e2e `test_account_creation_is_stored_and_reused`.
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
   - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.

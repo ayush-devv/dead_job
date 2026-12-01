@@ -33,6 +33,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -682,6 +683,10 @@ class PortalAccountRow(Base):
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     password_secret: Mapped[str] = mapped_column(String(_KEY), nullable=False)
     created_by_engine: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    """False for an engine-made account until the site confirmed it (B3, migration 0004)."""
     created_at: Mapped[datetime] = _now()
 
 

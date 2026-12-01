@@ -48,6 +48,7 @@ __all__ = [
     "AccountLookup",
     "ApplyEvents",
     "AtsGate",
+    "ConfirmsAccounts",
     "ObservedSession",
     "ProvenanceAtsGate",
     "RefusedNavigations",
@@ -126,6 +127,17 @@ class AccountLookup(Protocol):
 
     async def account_for(self, member_id: str, host: str) -> PortalAccount | None:
         """Return the member's account for ``host`` (or a parent domain), or None."""
+        ...
+
+
+@runtime_checkable
+class ConfirmsAccounts(Protocol):
+    """An account lookup that records when a site confirmed an engine-made account (B3):
+    the gated session calls it after an engine-observed sign of it (a code the site sent
+    to the member's mailbox was entered, or an application through it was confirmed)."""
+
+    async def confirm(self, member_id: str, host: str) -> bool:
+        """Mark the account kept under ``host`` confirmed; False when none or already."""
         ...
 
 
@@ -262,6 +274,7 @@ class VaultAccountService:
             email=self._email,
             password_ref=ref,
             created_by_engine=True,
+            confirmed=False,  # until the site confirms it (B3): see ConfirmsAccounts
         )
         try:
             await self._secrets.put(ref, SecretStr(_secrets.token_urlsafe(18) + "!A1"))
@@ -279,3 +292,12 @@ class VaultAccountService:
         await self._policy.complete(auth, SideEffectOutcome.DONE)
         self.add(account)
         return account
+
+    async def confirm(self, member_id: str, host: str) -> bool:
+        """See :class:`ConfirmsAccounts` (in memory)."""
+        key = (member_id, host.lower())
+        account = self._accounts.get(key)
+        if account is None or account.confirmed:
+            return False
+        self._accounts[key] = account.model_copy(update={"confirmed": True})
+        return True

@@ -183,3 +183,44 @@ async def test_a_sign_in_on_an_allowed_site_uses_the_employers_account(harness: 
             assert not out.ok
             assert "no portal account" in out.detail
             assert typed == ""
+
+
+class _ConfirmingAccounts(StaticAccounts):
+    """Accounts that record which ones the session confirmed (B3)."""
+
+    def __init__(self, accounts: list[PortalAccount]) -> None:
+        super().__init__(accounts)
+        self.confirmed: list[str] = []
+
+    async def confirm(self, member_id: str, host: str) -> bool:
+        self.confirmed.append(host)
+        return True
+
+
+async def test_a_new_account_is_created_first_and_confirmed_by_the_sites_code(
+    harness: Harness,
+) -> None:
+    """B3: the run is told an engine-made account is new (use the create-account form);
+    the code the site mails to the member confirms it."""
+    ref = SecretRef(member_id=MEMBER, name="portal/127.0.0.1/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER,
+        host="127.0.0.1",
+        email="asha.test@example.com",
+        password_ref=ref,
+        created_by_engine=True,
+        confirmed=False,
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    accounts = _ConfirmingAccounts([account])
+    session = await harness.open("pages/otp.html", deps=harness.deps(accounts=accounts))
+    out = await session.fill_credential(
+        FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+    )
+    assert out.ok
+    assert "create-account form" in out.detail
+    assert accounts.confirmed == []  # typing it proves nothing yet
+    otp = await session.fill_otp(FillOtpInput(target="css=#code"))
+    assert otp.status is FillOtpStatus.FILLED
+    assert accounts.confirmed == ["127.0.0.1"]

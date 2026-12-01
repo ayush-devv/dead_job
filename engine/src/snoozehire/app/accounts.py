@@ -12,7 +12,11 @@ types a credential (BF4, B3, B5, SEC1).
   (autonomy switch, ``account_creations_per_day`` cap, one idempotency key per host)
   with a generated password in the vault and the member's own e-mail address, and
   stored in the same table before the creation counts as done, so the next job on the
-  portal signs in with it.
+  portal uses it. It is stored as **not confirmed** until the site confirms it (a code
+  the site sent to the member's mailbox was entered, or an application through it was
+  confirmed); until then each run is told to create it with these details, not to sign
+  in. Keeping the password (rather than a new one each time) means a site that did
+  create the account after all is never locked out.
 
 Whether the engine may type a credential at all is the ``portal_sign_in`` autonomy
 switch, checked by the session on every ``fill_credential``.
@@ -61,6 +65,10 @@ class EngineAccounts:
         if found is not None:
             return found
         return await self._create(member_id, host)
+
+    async def confirm(self, member_id: str, host: str) -> bool:
+        """The site confirmed the engine-made account kept under ``host`` (B3)."""
+        return await self._book.confirm(member_id, host)
 
     async def _create(self, member_id: str, host: str) -> PortalAccount | None:
         try:

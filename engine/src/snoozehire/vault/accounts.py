@@ -93,6 +93,16 @@ class PortalAccountBook:
         matches = [a for a in await self.list(member_id) if host_covers(a.host, host)]
         return max(matches, key=lambda a: len(a.host), default=None)
 
+    async def confirm(self, member_id: str, host: str) -> bool:
+        """Mark the account kept under ``host`` as confirmed by its site (B3); False when
+        there is none or it already was."""
+        repo = self._repo(member_id)
+        account = await repo.get(account_host(host))
+        if account is None or account.confirmed:
+            return False
+        await repo.save(account.model_copy(update={"confirmed": True}))
+        return True
+
     async def remove(self, member_id: str, host: str) -> bool:
         """Delete the password of the account on ``host``, then forget the account;
         False when there was none. A vault that refuses the delete raises and keeps

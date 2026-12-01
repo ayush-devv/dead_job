@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from snoozehire.config.runtime import Runtime
 from snoozehire.contracts.config import RunMode
-from snoozehire.contracts.connectors import SecretRef
+from snoozehire.contracts.connectors import PortalAccount, SecretRef
 from snoozehire.store.db import Database
 from snoozehire.vault import open_secret_store
 from snoozehire.vault.accounts import PortalAccountBook, account_host, host_covers
@@ -75,6 +75,38 @@ async def test_the_book_stores_finds_and_removes_accounts(db: Database) -> None:
     assert not await secrets.exists(tenant.password_ref)
     assert not await book.remove("asha", "acme.wd5.myworkdayjobs.com")
     assert [a.host for a in await book.list("asha")] == ["myworkdayjobs.com"]
+
+
+async def test_an_engine_made_account_waits_for_the_site_to_confirm_it(db: Database) -> None:
+    """B3: an account the engine made up is kept (never a new password next time) but
+    marked unconfirmed until the site confirms it; the member's own count as confirmed."""
+    secrets = MemorySecretStore()
+    book = PortalAccountBook(db, secrets)
+    mine = await book.add(
+        "asha", "acme.wd5.myworkdayjobs.com", password=SecretStr(PASSWORD), email=EMAIL
+    )
+    assert mine.confirmed
+    ref = SecretRef(member_id="asha", name="portal/careers.globex.example/password")
+    await secrets.put(ref, SecretStr("generated-Pa55!"))
+    made = PortalAccount(
+        member_id="asha",
+        host="careers.globex.example",
+        email=EMAIL,
+        password_ref=ref,
+        created_by_engine=True,
+        confirmed=False,
+    )
+    await book.save(made)
+    stored = await book.find("asha", "careers.globex.example")
+    assert stored is not None
+    assert not stored.confirmed
+    assert await book.confirm("asha", "careers.globex.example")
+    assert not await book.confirm("asha", "careers.globex.example")  # already
+    assert not await book.confirm("asha", "boards.greenhouse.io")  # none
+    again = await book.find("asha", "careers.globex.example")
+    assert again is not None
+    assert again.confirmed
+    assert again.password_ref == ref
 
 
 async def test_the_book_refuses_incomplete_accounts(db: Database) -> None:

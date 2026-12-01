@@ -96,7 +96,7 @@
       <tr>
         <td>{{ account.host }}</td>
         <td>{{ account.username or account.email or "" }}</td>
-        <td>{{ "the engine" if account.created_by_engine else "you" }}</td>
+        <td>{{ "the engine" if account.created_by_engine else "you" }}{% if not account.confirmed %} (not confirmed by the site yet){% endif %}</td>
         <td><form method="post" action="/settings/accounts/remove">
           {% include "_csrf.html" %}
           <input type="hidden" name="host" value="{{ account.host }}">

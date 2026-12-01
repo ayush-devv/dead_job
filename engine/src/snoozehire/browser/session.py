@@ -126,7 +126,7 @@ from .extract import extract_fields
 from .hosts import HostPin, employer_domain, host_matches, host_of, pins_for_job, tenant_of
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
-from .services import AccountLookup, ApplyEvents, AtsGate
+from .services import AccountLookup, ApplyEvents, AtsGate, ConfirmsAccounts
 from .settings import BrowserMode, BrowserSettings
 from .snapshot import (
     CLICK_POINT_JS,
@@ -320,6 +320,7 @@ class GatedSession:
         self._refs: dict[str, _Ref] = {}
         self._gate_open = False
         self._blocked_navigations: list[str] = []
+        self._account_in_use: PortalAccount | None = None
         self._blocked_submissions: list[str] = []
         self._blocked_writes: list[str] = []
         self._write_window: str | None = None
@@ -1610,6 +1611,7 @@ class GatedSession:
             raise
         if conf is not None:
             self._status = ApplyStatus.SUBMITTED
+            await self._confirm_account()  # an application through it went out (B3)
             self._trace("submit_application", target=target, facts=facts, detail=conf.summary)
             for kind in (EvidenceKind.CONFIRMATION, EvidenceKind.SCREENSHOT):
                 ref = await self._safe_evidence(kind, "confirmation")
@@ -1758,10 +1760,34 @@ class GatedSession:
             finally:
                 self._write_window = None
             await self._deps.policy.complete(auth, SideEffectOutcome.DONE)
+            self._account_in_use = account
             self._trace(
                 "fill_credential", target=request.target, facts=facts, value_hint="[secret]"
             )
-            return ToolOk(ok=True, detail=f"{request.field.value} typed")
+            if account.confirmed:
+                return ToolOk(ok=True, detail=f"{request.field.value} typed (an existing account)")
+            return ToolOk(
+                ok=True,
+                detail=(
+                    f"{request.field.value} typed (a new account the site has not confirmed "
+                    "yet: use its create-account form with these details; sign in only if "
+                    "the site says the account already exists)"
+                ),
+            )
+
+    async def _confirm_account(self) -> None:
+        """B3: the site confirmed the engine-made account this run typed (a code it sent
+        to the member's mailbox was entered, or an application through it went out)."""
+        account = self._account_in_use
+        accounts = self._deps.accounts
+        if account is None or account.confirmed or not isinstance(accounts, ConfirmsAccounts):
+            return
+        try:
+            await accounts.confirm(self.member_id, account.host)
+        except Exception:  # the run goes on; the next run is told to create it again
+            _log.warning("could not mark the account on %s confirmed", account.host)
+            return
+        self._account_in_use = account.model_copy(update={"confirmed": True})
 
     async def _credential_value(
         self, field_kind: CredentialField, account: PortalAccount
@@ -1910,6 +1936,7 @@ class GatedSession:
             finally:
                 self._write_window = None
             self._trace("fill_otp", target=request.target or "", facts=facts, value_hint="[secret]")
+            await self._confirm_account()  # the site mailed the member a code (B3)
             return FillOtpOutput(
                 status=FillOtpStatus.FILLED, reads_used=total, detail="code entered"
             )
@@ -1926,6 +1953,7 @@ class GatedSession:
             )
         await self._page.goto(url, wait_until="domcontentloaded")
         self._trace("fill_otp", value_hint="[secret link]", url=host_of(url))
+        await self._confirm_account()  # the site mailed the member a link (B3)
         return FillOtpOutput(
             status=FillOtpStatus.LINK_OPENED, reads_used=total, detail="link opened"
         )

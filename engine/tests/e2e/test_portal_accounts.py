@@ -251,6 +251,7 @@ async def test_account_creation_is_stored_and_reused(tmp_path: Path, site: Fixtu
             EMAIL,
             True,
         )
+        assert account.confirmed  # the confirmed application confirmed the account (B3)
         generated = (await secrets.get(account.password_ref)).get_secret_value()
         assert typed == generated
         assert generated not in _evidence_text(engine, job.opportunity_id)

@@ -530,6 +530,7 @@ def _to_portal_account(row: PortalAccountRow) -> PortalAccount:
         email=row.email,
         password_ref=SecretRef(member_id=row.member_id, name=row.password_secret),
         created_by_engine=row.created_by_engine,
+        confirmed=row.confirmed,
         created_at=row.created_at,
     )
 
@@ -556,6 +557,7 @@ class PortalAccountRepository(_Scoped):
                 account.password_ref.name,
                 account.created_by_engine,
             )
+            row.confirmed = account.confirmed
             row.created_at = account.created_at
         return account.model_copy(update={"host": host})
 
