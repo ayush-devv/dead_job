@@ -4,6 +4,7 @@ detect -> fill -> submit -> verify (ADR-0005, BF2, BF5, BF9, X2, S3, S7, TM9).""
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +63,7 @@ from snoozehire.spine.apply import (
     outcome_from_run,
     parked_outcome,
 )
+from snoozehire.spine.approvals import FileSiteApprovals, approval_site
 from tests.contracts.fakes import InMemoryPolicy, StaticAnswerProvider
 from tests.discovery.helpers import FIXTURES
 from tests.spine.browser_fakes import (
@@ -937,3 +939,34 @@ async def test_a_closed_notice_never_replaces_a_question_for_the_member(job: App
     assert outcome.status is ApplyStatus.PARKED
     assert outcome.park is not None
     assert outcome.park.reason is ParkReason.NEEDS_ANSWER
+
+
+async def test_a_moved_job_uses_the_sites_the_member_allowed_for_the_company_site(
+    job: ApplyJob, tmp_path: Path
+) -> None:
+    """ADR-0005: the move's first run is pinned to the company site's hosts plus the
+    domains the member already allowed for that site, as every later run is."""
+    approvals = FileSiteApprovals(tmp_path)
+    site = approval_site(_COMPANY_SITE)
+    assert site is not None
+    allowed = await approvals.approve(job.member_id, site, "login.initech-hr.example")
+    fallback = ScriptedExecutor()
+    executor = AdapterApplyExecutor(
+        [LinkedInEasyApplyAdapter()],
+        FakeSessions(lambda j: _LinkedInPage(j)),
+        lambda member: StaticAnswerProvider({}),
+        InMemoryPolicy(),
+        fallback=fallback,
+        approvals=approvals,
+    )
+    linkedin = job.model_copy(
+        update={
+            "apply_url": _LINKEDIN_JOB,
+            "portal": PortalKind.LINKEDIN,
+            "allowed_hosts": allowed_hosts(_LINKEDIN_JOB, PortalKind.LINKEDIN),
+        }
+    )
+    await executor.apply(linkedin, driver=NO_DRIVER)
+    (moved,) = fallback.jobs
+    assert moved.approved_hosts == [allowed]
+    assert moved.allowed_hosts == ["careers.initech.example", "initech.example", allowed]

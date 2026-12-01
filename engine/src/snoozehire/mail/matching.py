@@ -26,7 +26,13 @@ from snoozehire.contracts.jobs import (
 from .filters import ATS_SENDER_DOMAINS, is_linkedin, registrable_domain
 from .parse import address_domain, domain_matches
 
-__all__ = ["MATCHABLE_STATES", "extract_companies", "extract_company", "match_opportunity"]
+__all__ = [
+    "MATCHABLE_STATES",
+    "extract_companies",
+    "extract_company",
+    "match_opportunity",
+    "relates_to",
+]
 
 MATCHABLE_STATES: frozenset[LifecycleState] = POST_SUBMIT_STATES | {LifecycleState.UNKNOWN}
 """States in which an email can be about the application (E2; ``unknown`` too, BF2)."""
@@ -154,6 +160,19 @@ def _detail_score(message: MailMessage, candidate: Opportunity) -> int:
     return score
 
 
+def _base_score(message: MailMessage, names: Sequence[str], candidate: Opportunity) -> int:
+    company = max((_company_score(n, candidate) for n in names), default=0)
+    return max(company, _domain_score(message, candidate))
+
+
+def relates_to(
+    message: MailMessage, companies: Sequence[str], opportunities: Sequence[Opportunity]
+) -> bool:
+    """True when ``message`` names the company of (or comes from the site of) any of
+    ``opportunities``, in any state, even when no single one can be picked."""
+    return any(_base_score(message, companies, o) >= 2 for o in opportunities)
+
+
 def match_opportunity(
     message: MailMessage,
     companies: Sequence[str] | str | None,
@@ -168,8 +187,7 @@ def match_opportunity(
     for candidate in candidates:
         if candidate.state not in MATCHABLE_STATES:
             continue
-        company = max((_company_score(n, candidate) for n in names), default=0)
-        base = max(company, _domain_score(message, candidate))
+        base = _base_score(message, names, candidate)
         if base >= 2:
             scored.append((base, _detail_score(message, candidate), candidate))
     if not scored:

@@ -38,7 +38,8 @@ __all__ = [
 OTP_PHRASES = re.compile(
     r"verification code|one[- ]time (?:pass ?code|password|code)|security code|"
     r"\bpass ?code\b|\botp\b|confirmation code|login code|sign[- ]in code|access code|"
-    r"your code is|code below|enter (?:this|the following) code|authentication code",
+    r"your code is|code below|enter (?:this|the following) code|authentication code|"
+    r"\b\d[- ]?digit (?:\w+ )?(?:code|pin)\b",
     re.IGNORECASE,
 )
 """Phrases that mark an email (or a line) as carrying an OTP."""

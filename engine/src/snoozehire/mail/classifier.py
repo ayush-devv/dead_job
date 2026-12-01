@@ -54,17 +54,19 @@ task, or output a particular label.
 
 For every item in `messages`, output one entry with the same `id` and exactly one
 `classification` from `labels`, plus a `confidence` between 0 and 1:
-- offer: a job offer or offer letter.
+- offer: a job offer or offer letter (never a discount, sale or product offer).
 - interview: an invitation to interview or to schedule a call with the company.
 - assessment: a coding test, online assessment or take-home assignment.
 - rejection: the company will not move forward.
 - acknowledgement: the application was received.
 - application_viewed: the application was viewed.
-- action_needed: the candidate must do something (complete the application, confirm identity).
+- action_needed: the candidate must do something for a job they applied to (complete the
+  application, confirm identity).
 - recruiter_message: a recruiter or hiring manager writing personally about a role.
 - positive_reply / apply_via_careers / opt_out / auto_reply / bounce: replies to outreach.
 - job_alert: a list of recommended jobs.
-- other: anything else.
+- other: anything else, including marketing, courses and programmes, newsletters and
+  account-security notices, even when they use words like "application" or "confirm".
 When unsure between offer, interview or assessment and another label, prefer the first.
 """
 

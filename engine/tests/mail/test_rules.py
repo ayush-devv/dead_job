@@ -271,3 +271,97 @@ def test_real_offer_subjects_are_still_offers() -> None:
     ):
         verdict = classify_by_rules(_m(subject, "We are pleased to extend an offer."))
         assert verdict.classification is MessageClass.OFFER, subject
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Asha, please verify your new device",
+        "Asha, your password was successfully reset",
+        "New sign-in to your account",
+        "Security alert: unusual activity",
+        "Reset your password",
+    ],
+)
+def test_account_security_notices_are_noise(subject: str) -> None:
+    verdict = classify_by_rules(
+        _m(
+            subject,
+            "If this was you, no action is needed.",
+            sender="security-noreply@social.example",
+        )
+    )
+    assert verdict.classification is MessageClass.OTHER
+    assert verdict.noise
+    assert verdict.rule == "account_notice"
+
+
+def test_forgot_password_footer_does_not_hide_a_real_to_do() -> None:
+    verdict = classify_by_rules(
+        _m(
+            "Action required: complete your application",
+            "Please finish your Globex Labs application. Forgot your password? Reset it here.",
+            sender="globex@myworkday.com",
+        )
+    )
+    assert verdict.classification is MessageClass.ACTION_NEEDED
+
+
+def test_cyber_monday_offer_is_a_promotion() -> None:
+    verdict = classify_by_rules(
+        _m(
+            "Check out your Cyber Monday offer",
+            "Our biggest sale of the year.",
+            sender="mail@mail.software.example",
+            headers={"Precedence": "bulk", "List-Unsubscribe": "<https://software.example/u>"},
+        )
+    )
+    assert verdict.classification is not MessageClass.OFFER
+    assert verdict.noise
+
+
+def test_digit_code_subject_is_otp() -> None:
+    verdict = classify_by_rules(
+        _m(
+            "6-digit Code for your application to Initech - 482913",
+            "Use this code to continue your application.",
+            sender="no-reply@hire.example",
+        )
+    )
+    assert verdict.classification is MessageClass.OTP
+    assert verdict.noise
+
+
+@pytest.mark.parametrize(
+    ("sender", "headers", "bulk"),
+    [
+        ("hello@learn.example", {"List-Unsubscribe": "<https://learn.example/u>"}, True),
+        ("mail@mail.software.example", {"Precedence": "bulk"}, True),
+        ("priya@globex-labs.example", {}, False),
+        ("jobs-noreply@linkedin.com", {"List-Unsubscribe": "<https://linkedin.com/u>"}, False),
+        ("globex@myworkday.com", {"List-Unsubscribe": "<https://myworkday.com/u>"}, False),
+    ],
+)
+def test_bulk_mail_flag(sender: str, headers: dict[str, str], bulk: bool) -> None:
+    verdict = classify_by_rules(
+        _m(
+            "Update: confirm your application to our data programme",
+            "Seats are filling fast.",
+            sender=sender,
+            headers=headers,
+        )
+    )
+    assert verdict.bulk is bulk
+
+
+def test_noise_is_never_flagged_bulk() -> None:
+    verdict = classify_by_rules(
+        _m(
+            "Dev Weekly newsletter #212",
+            "Read more.",
+            sender="news@devweekly.example",
+            headers={"List-Unsubscribe": "<https://devweekly.example/u>"},
+        )
+    )
+    assert verdict.noise
+    assert not verdict.bulk

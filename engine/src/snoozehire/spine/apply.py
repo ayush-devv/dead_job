@@ -97,7 +97,7 @@ from snoozehire.mcp.access import EngineToolAccess
 from snoozehire.mcp.runs import RunRecord
 from snoozehire.profile.derived import found_on
 
-from .approvals import approvable_domain
+from .approvals import FileSiteApprovals, approvable_domain, approval_site
 from .lessons import (
     FileLessonStore,
     LessonReview,
@@ -256,23 +256,26 @@ def get_job_output(job: ApplyJob, playbook: str | None = None) -> GetJobOutput:
     )
 
 
-def offsite_job(job: ApplyJob, url: str) -> ApplyJob | None:
+def offsite_job(job: ApplyJob, url: str, approved: Sequence[str] = ()) -> ApplyJob | None:
     """``job`` moved to the company's own apply page at ``url`` (B1): a new route, the
-    portal its URL names and that site's pinned hosts. None for a link back onto LinkedIn
-    or one without a host."""
+    portal its URL names and that site's pinned hosts, plus ``approved``, the hosts the
+    member allowed for that site (approvals are per employer site, not the old one's).
+    None for a link back onto LinkedIn or one without a host."""
     host = host_of(url)
     if not host or host_matches(host, "linkedin.com"):
         return None
     portal = detect_portal(url)
     route = ApplyRoute(kind=ApplyRouteKind.EXTERNAL_PORTAL, url=url, portal=portal)
     posting = job.posting.model_copy(update={"apply_route": route})
+    hosts = allowed_hosts(url, portal)
+    hosts += [h for h in approved if h not in hosts]
     return job.model_copy(
         update={
             "posting": posting,
             "apply_url": url,
             "portal": portal,
-            "allowed_hosts": allowed_hosts(url, portal),
-            "approved_hosts": [],  # approvals are per employer site; this is a new one
+            "allowed_hosts": hosts,
+            "approved_hosts": list(approved),
         }
     )
 
@@ -917,6 +920,7 @@ class AdapterApplyExecutor:
         *,
         fallback: ApplyExecutor | None = None,
         min_confidence: float = 0.5,
+        approvals: FileSiteApprovals | None = None,
     ) -> None:
         self._adapters = list(adapters)
         self._sessions = sessions
@@ -924,6 +928,7 @@ class AdapterApplyExecutor:
         self._policy = policy
         self._fallback = fallback
         self._min = min_confidence
+        self._approvals = approvals
 
     @property
     def fallback(self) -> ApplyExecutor | None:
@@ -963,13 +968,19 @@ class AdapterApplyExecutor:
         that ran (``tier2`` for the fallback) for the R4 health count.
 
         A LinkedIn job that turns out to apply on the company's own site (B1) runs again
-        there, once, pinned to that site's hosts and with that site's T7 turn budget;
-        the outcome's ``moved_to`` carries the new route for the opportunity."""
+        there, once, pinned to that site's hosts (plus the ones the member allowed for
+        it) and with that site's T7 turn budget; the outcome's ``moved_to`` carries the
+        new route for the opportunity."""
         try:
             return await self._apply_once(job, driver=driver)
         except AppliesOffsite as exc:
             offsite_url = exc.url
-        moved = offsite_job(job, offsite_url)
+        approved = (
+            await self._approvals.for_site(job.member_id, approval_site(offsite_url))
+            if self._approvals is not None
+            else []
+        )
+        moved = offsite_job(job, offsite_url, approved)
         if moved is None:
             return parked_outcome(
                 ParkReason.UNKNOWN_PORTAL,

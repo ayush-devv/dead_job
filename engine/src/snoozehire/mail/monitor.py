@@ -6,6 +6,12 @@ at once when the kill switch is on or the ``monitor`` module is paused (H7), rea
 read-only (M4), never stores OTP mail, job alerts or marketing, masks code-like tokens
 in stored snippets (SEC1) and deduplicates by Message-ID, so an outage only delays
 events (no data loss, no duplicates).
+
+Mail is weighed against the member's own jobs (any state): bulk mail (a mailing list,
+not an ATS or LinkedIn) about none of them is marketing and is kept as ``other`` unless
+it is an offer, interview, assessment or a recruiter writing; and "action needed" is
+only kept for a job of the member's, or from an ATS or LinkedIn, so a course's "confirm
+your application" never becomes a to-do or an alert.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from snoozehire.contracts.connectors import (
     InboxEvent,
     InboxEventStore,
     MailConnector,
+    MessageClass,
 )
 from snoozehire.contracts.driver import Usage
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
@@ -32,9 +39,10 @@ from .actions import extract_action_items
 from .classifier import Classified, MailClassifier
 from .filters import build_job_mail_filter, is_linkedin
 from .lifecycle import DEFAULT_RULES, LifecycleRules, apply_event, suggested_state
-from .matching import MATCHABLE_STATES, extract_companies, match_opportunity
+from .matching import MATCHABLE_STATES, extract_companies, match_opportunity, relates_to
 from .otp import readable_snippet, scrub_text
 from .parse import address_domain
+from .rules import HIGH_RECALL_CLASSES, from_ats_or_linkedin
 
 __all__ = [
     "SNIPPET_CHARS",
@@ -46,6 +54,26 @@ __all__ = [
 
 SNIPPET_CHARS = 400
 """The start of a mail kept with its event and shown in the member's alert."""
+
+_BULK_KEPT: frozenset[MessageClass] = HIGH_RECALL_CLASSES | {MessageClass.RECRUITER_MESSAGE}
+"""Labels bulk mail keeps even when it is about none of the member's jobs: an offer,
+interview or assessment (QA3 recall) or a recruiter can come through a mailing tool."""
+
+
+def _weighed(item: Classified, *, mine: bool) -> MessageClass:
+    """The label an event keeps once weighed against the member's jobs. Mail about none
+    of them is stored as ``other`` (no alert, no lifecycle move) when it is bulk mail
+    with a lesser label (marketing: a course, a newsletter, a shop) or an "action
+    needed" that no ATS or LinkedIn sent (a to-do for a job the member never went for).
+    It is still stored, so it is never classified again on the next tick."""
+    label = item.classification
+    if mine:
+        return label
+    if item.rule.bulk and label not in _BULK_KEPT:
+        return MessageClass.OTHER
+    if label is MessageClass.ACTION_NEEDED and not from_ats_or_linkedin(item.message):
+        return MessageClass.OTHER
+    return label
 
 
 InboxEventSink = InboxEventStore
@@ -116,13 +144,12 @@ class JobMailMonitor:
         if reason is not None:
             raise ModulePaused(ModuleName.MONITOR.value, reason.value)
 
-    async def _candidates(self, member_id: MemberId) -> list[Opportunity]:
+    async def _known(self, member_id: MemberId) -> list[Opportunity]:
+        """All of the member's opportunities, in any state."""
         out: list[Opportunity] = []
         offset = 0
         while True:
-            page = await self._store.list_for_member(
-                member_id, states=MATCHABLE_STATES, limit=500, offset=offset
-            )
+            page = await self._store.list_for_member(member_id, limit=500, offset=offset)
             out.extend(page)
             if len(page) < 500:
                 return out
@@ -138,7 +165,8 @@ class JobMailMonitor:
     ) -> MonitorReport:
         """One monitor pass over mail received since ``since``."""
         await self._guard(member_id)
-        candidates = await self._candidates(member_id)
+        known = await self._known(member_id)
+        candidates = [o for o in known if o.state in MATCHABLE_STATES]
         mail_filter = build_job_mail_filter(
             since,
             candidates,
@@ -162,22 +190,27 @@ class JobMailMonitor:
             if item.noise:
                 report.skipped += 1
                 continue
-            await self._record(member_id, item, candidates, report)
+            companies = extract_companies(item.message)
+            opportunity = match_opportunity(item.message, companies, candidates)
+            mine = opportunity is not None or relates_to(item.message, companies, known)
+            await self._record(member_id, item, opportunity, report, mine=mine)
         return report
 
     async def _record(
         self,
         member_id: MemberId,
         item: Classified,
-        candidates: Sequence[Opportunity],
+        opportunity: Opportunity | None,
         report: MonitorReport,
+        *,
+        mine: bool,
     ) -> None:
         message = item.message
-        opportunity = match_opportunity(message, extract_companies(message), candidates)
+        classification = _weighed(item, mine=mine)
         opp_id = opportunity.id if opportunity else None
         actions = [
             a.model_copy(update={"opportunity_id": opp_id})
-            for a in extract_action_items(message, item.classification, zone=self._zone)
+            for a in extract_action_items(message, classification, zone=self._zone)
         ]
         channel = (
             InboxChannel.LINKEDIN_NOTIFICATION
@@ -193,10 +226,10 @@ class JobMailMonitor:
             subject=scrub_text(message.subject)[:300],
             snippet=readable_snippet(message.text, SNIPPET_CHARS),
             received_at=message.received_at,
-            classification=item.classification,
+            classification=classification,
             confidence=item.confidence,
             opportunity_id=opp_id,
-            suggested_state=suggested_state(item.classification),
+            suggested_state=suggested_state(classification),
             action_items=actions,
         )
         stored = await self._sink.add(event)

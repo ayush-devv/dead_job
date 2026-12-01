@@ -8,17 +8,22 @@ decide). A *decisive* verdict is final and the message never reaches a model run
   known assessment platform appears,
 * OTP and verification mail, which must never enter a model's context (B4, SEC1),
 * bounces, auto-replies, opt-outs, job alerts and marketing noise,
+* account-security notices (new device, password reset, sign-in alert), read in the
+  subject only: they are about the member's account, never an application,
 * SnoozeHire's own alerts and digests (``[SnoozeHire]`` in the subject), which land in
   the member's inbox and would otherwise be alerted again on every tick.
 
 Everything else gets a weak verdict that the tool-less classifier run may override.
+Every verdict also says whether the mail is **bulk** (:func:`is_bulk_mail`): the
+monitor drops bulk mail that is about none of the member's applications unless it is
+an offer, interview, assessment or a recruiter writing.
 The rules are generic: no names, addresses or companies from anyone's job search.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from snoozehire.contracts.connectors import MailMessage, MessageClass, is_own_notice
 
@@ -26,7 +31,15 @@ from .filters import ATS_SENDER_DOMAINS, is_linkedin
 from .otp import extract_code, extract_link, has_verification_link, looks_like_otp_mail
 from .parse import address_domain, domain_matches
 
-__all__ = ["HEAD_CHARS", "HIGH_RECALL_CLASSES", "RuleVerdict", "classify_by_rules", "message_head"]
+__all__ = [
+    "HEAD_CHARS",
+    "HIGH_RECALL_CLASSES",
+    "RuleVerdict",
+    "classify_by_rules",
+    "from_ats_or_linkedin",
+    "is_bulk_mail",
+    "message_head",
+]
 
 HEAD_CHARS = 900
 """How much of the body the rules read (subject + first 900 characters)."""
@@ -47,6 +60,8 @@ class RuleVerdict:
     rule: str
     noise: bool = False
     """Not about the member's applications: never stored as an inbox event."""
+    bulk: bool = False
+    """Bulk mail from a sender that is neither an ATS nor LinkedIn (:func:`is_bulk_mail`)."""
 
 
 def _rx(pattern: str) -> re.Pattern[str]:
@@ -126,10 +141,20 @@ _NOISE = _rx(
 _PROMO = _rx(
     r"save up to|\bsave (₹|\$|€|£|rs\.?) ?\d|\d ?% off\b|cash ?back|coupon|"
     r"promo(tion(al)?)? code|voucher|limited[- ]time|free trial|flash sale|"
-    r"(special|exclusive) (offer|deal)"
+    r"(special|exclusive) (offer|deal)|black friday|cyber monday"
 )
 """Shop and app-store promotions, read in the subject only. Checked before the decision
 rules, since their subjects borrow job words ("your offer from ...")."""
+_ACCOUNT_NOTICE = _rx(
+    r"new (device|sign[- ]?in|log[- ]?in)|verify (your|this) device|"
+    r"(sign[- ]?in|log[- ]?in) (attempt|alert)|unusual (activity|sign[- ]?in|log[- ]?in)|"
+    r"password (was |has been )?(successfully )?(reset|changed|updated)|"
+    r"reset (your )?password|password reset|forgot (your )?password|"
+    r"recover (your )?account|account recovery|security alert|was this you"
+)
+"""Account-security notices, read in the subject only: a body can carry "forgot your
+password?" in the footer of real application mail."""
+_BULK_PRECEDENCE = frozenset({"bulk", "list", "junk"})
 _RECRUITER = _rx(
     r"\brole\b|position|opportunit|interview|candidate|hiring|\bjob\b|recruit|"
     r"your (profile|background|experience)|new message|inmail|sent you a message"
@@ -147,6 +172,23 @@ _AUTOMATED_SENDER = _rx(
 def message_head(message: MailMessage) -> str:
     """Subject plus the start of the body, lower-cased: what the rules read."""
     return f"{message.subject}\n{message.text[:HEAD_CHARS]}".lower()
+
+
+def from_ats_or_linkedin(message: MailMessage) -> bool:
+    """True when an ATS or LinkedIn sent ``message`` (mail on a company's behalf)."""
+    domain = address_domain(message.from_address)
+    return is_linkedin(domain) or any(domain_matches(domain, d) for d in ATS_SENDER_DOMAINS)
+
+
+def is_bulk_mail(message: MailMessage) -> bool:
+    """True for mail sent in bulk (a ``List-Unsubscribe`` header or ``Precedence:
+    bulk``) by a sender that is neither an ATS nor LinkedIn, whose application mail
+    carries the same headers. Marketing, courses and newsletters look like this; a
+    recruiter or hiring team writing to the member does not."""
+    if from_ats_or_linkedin(message):
+        return False
+    precedence = message.headers.get("Precedence", "").strip().lower()
+    return "List-Unsubscribe" in message.headers or precedence in _BULK_PRECEDENCE
 
 
 def _auto_replied(message: MailMessage) -> bool:
@@ -216,6 +258,13 @@ def _fallback(message: MailMessage) -> RuleVerdict:
 def classify_by_rules(message: MailMessage) -> RuleVerdict:
     """Classify one message by rules (first match wins). Untrusted text is only matched
     against fixed patterns; nothing in it is executed or followed (S3)."""
+    verdict = _classify(message)
+    if not verdict.noise and is_bulk_mail(message):
+        return replace(verdict, bulk=True)
+    return verdict
+
+
+def _classify(message: MailMessage) -> RuleVerdict:
     if is_own_notice(message.subject):
         # SnoozeHire's own alert or digest in the member's inbox: reading it back as job
         # mail would alert it again, every tick.
@@ -232,6 +281,8 @@ def classify_by_rules(message: MailMessage) -> RuleVerdict:
             return _decisive(cls, confidence, cls.value)
     if _is_otp(message):
         return _decisive(MessageClass.OTP, 0.95, "otp", noise=True)
+    if _ACCOUNT_NOTICE.search(message.subject):
+        return _decisive(MessageClass.OTHER, 0.85, "account_notice", noise=True)
     if _OPT_OUT.search(head):
         return _decisive(MessageClass.OPT_OUT, 0.85, "opt_out")
     for cls, pattern, confidence in _STATUS_RULES:

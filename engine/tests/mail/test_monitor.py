@@ -11,7 +11,7 @@ from pydantic import JsonValue
 from snoozehire.contracts.connectors import ActionItemKind, InboxChannel, MessageClass
 from snoozehire.contracts.driver import FakeDriver, StepKind, StepResult
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
-from snoozehire.contracts.jobs import LifecycleState
+from snoozehire.contracts.jobs import LifecycleState, PortalKind
 from snoozehire.contracts.policy import ModuleName, PauseReason
 from snoozehire.mail.classifier import MailClassifier
 from snoozehire.mail.monitor import InMemoryInboxEventSink, JobMailMonitor
@@ -23,8 +23,16 @@ from tests.mail.helpers import posting, submitted
 SINCE = NOW - timedelta(hours=1)
 
 
-def _deliver(gmail: FakeGmail, minutes_ago: int, *, sender: str, subject: str, text: str) -> None:
-    message = make_email(sender=sender, subject=subject, text=text)
+def _deliver(
+    gmail: FakeGmail,
+    minutes_ago: int,
+    *,
+    sender: str,
+    subject: str,
+    text: str,
+    headers: dict[str, str] | None = None,
+) -> None:
+    message = make_email(sender=sender, subject=subject, text=text, headers=headers)
     gmail.deliver(message, received_at=NOW - timedelta(minutes=minutes_ago))
 
 
@@ -291,3 +299,116 @@ async def test_links_and_tokens_never_reach_the_model_or_the_store(
     assert all(token not in e.snippet for e in sink.events.values())
     assert all(token not in e.subject for e in sink.events.values())
     assert [e.classification for e in report.events] == [MessageClass.RECRUITER_MESSAGE]
+
+
+_UNSUBSCRIBE = {"List-Unsubscribe": "<https://mailing.example/unsubscribe>"}
+
+
+def _model_says(*labels: tuple[str, str]) -> FakeDriver:
+    driver = FakeDriver()
+    items: list[JsonValue] = [
+        {"id": item_id, "classification": label, "confidence": 0.9} for item_id, label in labels
+    ]
+    driver.queue(StepResult.ok({"items": items}), kind=StepKind.CLASSIFY_MAIL)
+    return driver
+
+
+async def test_bulk_mail_about_no_job_of_mine_is_kept_as_other(
+    gmail: FakeGmail,
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    """A course's "confirm your application" is not a to-do: stored as other (no alert,
+    no move) and, being stored, never sent to the model again on the next tick."""
+    await submitted(store, "asha", posting("Globex Labs"))
+    _deliver(
+        gmail,
+        30,
+        sender="hello@learn.example",
+        subject="Update: Confirm your application to learn how data drives decisions",
+        text="Our data programme starts soon. Seats are limited.",
+        headers=_UNSUBSCRIBE,
+    )
+    driver = _model_says(("m0", "action_needed"))
+    monitor = _monitor(make_connector, store, sink, policy, driver)
+    report = await monitor.run("asha", since=SINCE)
+    (event,) = report.events
+    assert event.classification is MessageClass.OTHER
+    assert event.action_items == []
+    assert event.suggested_state is None
+    again = await monitor.run("asha", since=SINCE)
+    assert again.duplicates == 1
+    assert again.model_steps == 0
+
+
+async def test_bulk_mail_is_kept_for_an_interview_or_my_own_job(
+    gmail: FakeGmail,
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    mine = await submitted(
+        store,
+        "asha",
+        posting(
+            "Initech",
+            url="https://careers.initech.example/jobs/7",
+            portal=PortalKind.UNKNOWN,
+        ),
+    )
+    _deliver(
+        gmail,
+        40,
+        sender="talent@sequencer.example",
+        subject="Quick chat about a Backend opportunity?",
+        text="Hi Asha, would you be open to a conversation next week?",
+        headers=_UNSUBSCRIBE,
+    )
+    _deliver(
+        gmail,
+        30,
+        sender="no-reply@initech.example",
+        subject="Next steps for your application",
+        text="Please upload your transcripts to continue.",
+        headers=_UNSUBSCRIBE,
+    )
+    driver = _model_says(("m0", "interview"), ("m1", "action_needed"))
+    report = await _monitor(make_connector, store, sink, policy, driver).run("asha", since=SINCE)
+    assert [e.classification for e in report.events] == [
+        MessageClass.INTERVIEW,
+        MessageClass.ACTION_NEEDED,
+    ]
+    assert report.events[1].opportunity_id == mine.id
+
+
+async def test_action_needed_for_no_job_of_mine_is_not_a_to_do(
+    gmail: FakeGmail,
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    _deliver(
+        gmail,
+        30,
+        sender="noreply@portal.example",
+        subject="Please confirm your details for your application",
+        text="Confirm your details to continue.",
+    )
+    _deliver(
+        gmail,
+        20,
+        sender="no-reply@hire.lever.co",
+        subject="Additional information required for your application",
+        text="Additional information is required to continue.",
+    )
+    driver = _model_says(("m0", "action_needed"))
+    report = await _monitor(make_connector, store, sink, policy, driver).run("asha", since=SINCE)
+    assert [e.classification for e in report.events] == [
+        MessageClass.OTHER,  # nothing of the member's: not a to-do
+        MessageClass.ACTION_NEEDED,  # an ATS writes on a company's behalf: kept
+    ]
+    assert report.events[0].action_items == []

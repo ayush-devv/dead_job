@@ -76,6 +76,7 @@ from snoozehire.server.skills import playbook_for as skill_playbook_for
 from snoozehire.server.skills import skills_root as find_skills_root
 from snoozehire.server.workers import load_workers
 from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
+from snoozehire.spine.approvals import FileSiteApprovals
 from snoozehire.spine.ats_loop import AtsLoopParts
 from snoozehire.spine.lessons import FileLessonStore
 from snoozehire.spine.provenance import FileProvenanceStore
@@ -467,12 +468,16 @@ def build_engine(
         # same site (hints only, versioned; spine/lessons.py).
         lessons=FileLessonStore(members_root),
     )
+    # One approvals store for the workflow and the executor (a job moved off LinkedIn
+    # uses the new site's approvals on its first run).
+    approvals = FileSiteApprovals(members_root)
     executor = AdapterApplyExecutor(
         list(adapters) if adapters is not None else default_adapters(),
         sessions,
         answers.for_member,
         policy,
         fallback=agent,
+        approvals=approvals,
     )
     services = JobServices(
         store=store,
@@ -493,6 +498,7 @@ def build_engine(
         provenance=provenance,
         driver=driver,
         data_root=members_root,
+        approvals=approvals,
         audit=audit,
         notifier=notifier,
         clock=clock,
