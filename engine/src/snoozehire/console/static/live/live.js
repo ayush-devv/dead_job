@@ -1348,6 +1348,10 @@ async function start() {
   window.requestAnimationFrame(frame);
   await poll();
   window.setInterval(poll, POLL_MS);
+  // /live?demo=1 starts the demo at once (a link that "plays").
+  if (new URLSearchParams(window.location.search).get('demo') === '1') {
+    window.setTimeout(playDemo, 1200);
+  }
 }
 
 start();
