@@ -150,6 +150,8 @@ class AnswerSource(StrEnum):
     FACT_BANK = "fact_bank"
     CONVERTED = "converted"
     DEFAULT = "default"
+    JOB = "job"
+    """A fact of the job itself, e.g. where the engine found it ("How did you hear...")."""
 
 
 class FabricationViolationKind(StrEnum):

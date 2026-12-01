@@ -442,7 +442,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Still open from these runs:**
     - ~~An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.~~ Fixed; see "Approve once" below.
     - ~~Accounts are saved before the site confirms them.~~ Fixed; see "Engine-made accounts wait for the site" below.
-    - On a Phenom portal, Next stays inert after step 1.
+    - ~~On a Phenom portal, Next stays inert after step 1.~~ Diagnosed and fixed; see "Forms that stall on routine questions" below.
     - ~~A LinkedIn job without Easy Apply parks instead of following "Apply on company website".~~ Fixed; see the next entry.
 - **"Apply on company website" behind a button (LinkedIn, late 2026).** The top card's Apply can be a plain button with no link. Clicking it opens a "Job search safety reminder" dialog. The company's URL appears only in the page's embedded data, next to the job's ID (`"offsiteApplyUrl"`).
   - **Discovery** reads that URL for the job's own ID, never a similar job's. Enrichment stores the external route.
@@ -470,6 +470,28 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Until then,** `fill_credential` tells the run that the account is new and that it should use the create-account form, signing in only if the site says it exists. A confirmed account is reported as existing. This also tells the run sign-up from sign-in.
   - The Settings page marks unconfirmed accounts. Accounts stored before the migration count as confirmed.
   - Tests: `test_an_engine_made_account_waits_for_the_site_to_confirm_it`, `test_a_new_account_is_created_first_and_confirmed_by_the_sites_code`, and the e2e `test_account_creation_is_stored_and_reused`.
+- **Forms that stall on routine questions (Phenom, 1 December 2026).** A capture of the live page explains the stall. With "Next" pressed on an empty step 1, the page lists nine required fields. Four of them are routine questions with no saved answer:
+  - "How did you hear about us?"
+  - "Device Type"
+  - "Country Phone Code"
+  - "Country"
+
+  The run may only enter values traced to the member's data (QA1), so it could not fill these, and Next stayed on step 1. The run was not a dry run (checked in the stored plan).
+  - **Derived answers (`profile/derived.py`).** These are used only when nothing saved answers the question, and only when exactly one option matches:
+    - country and phone country code, from the contact country;
+    - "Mobile" for a number that is a mobile number by the country's numbering plan (India: 10 digits starting 6-9);
+    - "How did you hear about us?", from where the engine first found the job (`lookup_answer`, `GetJobOutput.found_on`, `AnswerSource.JOB`).
+  - **Blockers.** A click on Next or Continue that leaves the form on the same step returns `ActOutput.blockers`: the labels the page marks missing or invalid, with its messages. These are read without side effects and never include values. On the captured page it lists all nine fields.
+  - **Custom dropdowns.** `select` now drives ARIA comboboxes and buttons that open a listbox in one step. It opens the list, types the filter when the field takes text, clicks the one option naming the value, and checks the dropdown shows it. Every click goes through the gate's own click, and the option must be traced. With several matches it refuses (no closest guess).
+  - **Fewer turns.** The apply instructions now:
+    - batch independent fields into one message;
+    - look up routine questions too;
+    - use `blockers`;
+    - park at once when a needed navigation is refused.
+  - **Runs stop at engine parks.** Once the engine parked a run (a wall, a CAPTCHA, a stuck page), every further tool call is refused at once, so the run stops instead of spending its turn budget.
+  - **Evidence of every unfinished run (BF3).** Each tier-1 and tier-2 run that ends without a confirmed submit keeps the masked step trace, a screenshot and the page. Before, these were kept only around a submit, so the Phenom stall could not be read back.
+  - **Shared sign-in services are never widened.** Okta, Auth0, Azure B2C, Microsoft Entra, OneLogin, Cognito and Salesforce, ServiceNow and SharePoint sites stay at the exact host for the pin, approve-once and OTP senders (`SHARED_HOST_DOMAINS`).
+  - Tests: `engine/tests/resume/test_derived_answers.py`, `test_lookup_answer_says_where_the_engine_found_the_job`, `test_a_step_that_does_not_move_on_says_what_blocks_it`, `test_select_drives_custom_dropdowns_in_one_step`, `test_select_never_picks_among_several_matches`, `test_after_an_engine_park_every_further_step_is_refused_at_once`.
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
   - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.

@@ -9,7 +9,9 @@
 4. country-pack fields: notice period, current and expected pay (converted between
    lakhs, intervals and currencies, BF12), relocation, years of experience (from the
    fact bank, never estimated), current city;
-5. the Q&A bank (BF10).
+5. the Q&A bank (BF10);
+6. housekeeping answers that follow from the contact details: country, phone country
+   code, a mobile number's type (:mod:`.derived`).
 
 Every answer is then fitted to the field: a select or radio answer must match one of
 the offered options, a number must be numeric, a text must fit ``max_length``. If
@@ -44,6 +46,7 @@ from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
 
 from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
 from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
+from .derived import contact_answer
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
 
@@ -224,9 +227,12 @@ class ProfileAnswerProvider:
             if value is not None:
                 return value
         entry = self.qa_bank.find(text, country=country)
-        if entry is None:
-            return None
-        return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
+        if entry is not None:
+            return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
+        # Last: housekeeping answers that follow from the contact details (country,
+        # phone country code, a mobile number's type); never over the member's own.
+        derived = contact_answer(question, self.profile.contact)
+        return None if derived is None else (AnswerSource.PROFILE, derived)
 
     def _contact_value(self, key: str) -> str | None:
         """Identity fields from the profile's contact details (ON3), by the canonical

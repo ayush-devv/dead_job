@@ -1,0 +1,207 @@
+"""Routine form answers the engine already knows as facts (ON3, BF11).
+
+Many application forms ask the same housekeeping questions before anything about the
+job: the country you live in, your phone's country code and type, and how you heard
+about the job. A run may only enter values it can trace to the member's data (QA1), so
+without these a form stalls on step 1 (seen live on a Phenom portal, 1 December 2026).
+Each answer here is derived from a fact, never guessed:
+
+* **country** and **phone country code**: from the profile's contact country;
+* **phone type**: "Mobile" only when the number is a mobile number by the country's
+  numbering plan (India: 10 digits starting 6-9); anything else is asked once;
+* **how you heard about the job**: where the engine actually found it (LinkedIn,
+  Indeed, the company's own site), from the posting's first sighting.
+
+An answer is offered only when exactly one of the field's options means it (or the
+field is free text); otherwise None, and the job asks the member once as before.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from snoozehire.contracts.jobs import JobPosting, SourceKind
+from snoozehire.contracts.resume import ContactInfo, FieldType, ScreeningQuestion
+
+__all__ = [
+    "COUNTRIES",
+    "Country",
+    "contact_answer",
+    "found_on",
+    "source_answer",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Country:
+    """A country's names and international calling code."""
+
+    name: str
+    calling_code: str
+    aliases: tuple[str, ...] = ()
+
+
+COUNTRIES: dict[str, Country] = {
+    "IN": Country("India", "+91", ("Bharat",)),
+    "US": Country("United States", "+1", ("United States of America", "USA", "US")),
+    "GB": Country("United Kingdom", "+44", ("UK", "Great Britain", "England")),
+    "CA": Country("Canada", "+1"),
+    "AU": Country("Australia", "+61"),
+    "NZ": Country("New Zealand", "+64"),
+    "SG": Country("Singapore", "+65"),
+    "AE": Country("United Arab Emirates", "+971", ("UAE",)),
+    "DE": Country("Germany", "+49", ("Deutschland",)),
+    "NL": Country("Netherlands", "+31", ("The Netherlands", "Holland")),
+    "IE": Country("Ireland", "+353"),
+    "FR": Country("France", "+33"),
+    "ES": Country("Spain", "+34"),
+    "IT": Country("Italy", "+39"),
+    "PT": Country("Portugal", "+351"),
+    "BE": Country("Belgium", "+32"),
+    "AT": Country("Austria", "+43"),
+    "CH": Country("Switzerland", "+41"),
+    "SE": Country("Sweden", "+46"),
+    "DK": Country("Denmark", "+45"),
+    "NO": Country("Norway", "+47"),
+    "FI": Country("Finland", "+358"),
+    "PL": Country("Poland", "+48"),
+    "JP": Country("Japan", "+81"),
+    "HK": Country("Hong Kong", "+852"),
+    "MY": Country("Malaysia", "+60"),
+    "PH": Country("Philippines", "+63"),
+    "IL": Country("Israel", "+972"),
+}
+
+_NOT_RESIDENCE = re.compile(
+    r"\b(citizen|nationalit|passport|authori[sz]|visa|sponsor|born|birth|work in|relocat|"
+    r"code|phone|state|province|region of)\b",
+    re.IGNORECASE,
+)
+_COUNTRY_Q = re.compile(
+    r"^\s*(?:current\s+|home\s+)?country(?:\s*/\s*region)?(?:\s+of\s+residence)?\s*\*?\s*$|"
+    r"\bcountry\s+(?:of|you)\s+(?:residence|live)\b|\bwhich country do you live\b",
+    re.IGNORECASE,
+)
+_PHONE_CODE_Q = re.compile(
+    r"\b(?:country|dial(?:l)?ing|calling|phone|mobile)\s+(?:phone\s+)?(?:country\s+)?code\b|"
+    r"\bcountry\s+code\b|\bdial(?:l)?ing\s+code\b",
+    re.IGNORECASE,
+)
+_PHONE_TYPE_Q = re.compile(
+    r"\b(?:device|phone|number|contact)\s+type\b|\btype\s+of\s+(?:phone|number|device)\b",
+    re.IGNORECASE,
+)
+_SOURCE_Q = re.compile(
+    r"\bhow\s+did\s+you\s+(?:hear|find|learn|come\s+across)\b|\bwhere\s+did\s+you\s+"
+    r"(?:hear|find|see|learn)\b|\b(?:applicant|candidate|referral|job|application)\s+source\b|"
+    r"^\s*source\s*\*?\s*$",
+    re.IGNORECASE,
+)
+_REFERRED = re.compile(r"\b(?:referr|employee|recruiter|agency)\b", re.IGNORECASE)
+_IN_MOBILE = re.compile(r"^(?:\+?91|0)?[6-9]\d{9}$")
+_COMPANY_SITE = ("company website", "career site", "careers site", "careers page", "website")
+_BOARDS = {
+    "linkedin.com": "LinkedIn",
+    "indeed.com": "Indeed",
+    "indeed.co.in": "Indeed",
+    "naukri.com": "Naukri",
+    "glassdoor.com": "Glassdoor",
+    "glassdoor.co.in": "Glassdoor",
+    "monster.com": "Monster",
+    "foundit.in": "Foundit",
+    "ziprecruiter.com": "ZipRecruiter",
+    "wellfound.com": "Wellfound",
+    "instahyre.com": "Instahyre",
+}
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9+]+", " ", text.casefold()).strip()
+
+
+def _pick(options: Sequence[str], wanted: Sequence[str]) -> str | None:
+    """The one option that names any of ``wanted``: an exact match first, then an option
+    containing it as whole words. None when none or several do (BF11)."""
+    keys = [_norm(w) for w in wanted if w.strip()]
+    exact = {o for o in options if _norm(o) in keys}
+    if len(exact) == 1:
+        return exact.pop()
+    if exact:
+        return None
+    contains = {
+        o for o in options for k in keys if re.search(rf"(?:^|\s){re.escape(k)}(?:\s|$)", _norm(o))
+    }
+    return contains.pop() if len(contains) == 1 else None
+
+
+def _offer(question: ScreeningQuestion, wanted: Sequence[str]) -> str | None:
+    """``wanted[0]`` for a free-text field, else the one option that means it."""
+    if question.field_type in {FieldType.SELECT, FieldType.RADIO} and question.options:
+        return _pick(question.options, wanted)
+    if question.field_type in {FieldType.TEXT, FieldType.TEXTAREA}:
+        return wanted[0]
+    return None
+
+
+def contact_answer(question: ScreeningQuestion, contact: ContactInfo) -> str | None:
+    """Country, phone country code or phone type, from the member's contact details."""
+    text = " ".join(question.text.split())
+    country = COUNTRIES.get((contact.country or "").upper())
+    if country is None:
+        return None
+    if _PHONE_CODE_Q.search(text):
+        digits = country.calling_code.lstrip("+")
+        return _offer(
+            question,
+            [
+                country.calling_code,
+                f"{country.name} ({country.calling_code})",
+                f"{country.name} {country.calling_code}",
+                f"{country.name} (+{digits})",
+                f"{country.calling_code} {country.name}",
+            ],
+        )
+    if _PHONE_TYPE_Q.search(text):
+        phone = re.sub(r"[\s()-]", "", contact.phone or "")
+        if (contact.country or "").upper() == "IN" and _IN_MOBILE.match(phone):
+            return _offer(question, ["Mobile", "Mobile phone", "Cell", "Cell phone", "Cellular"])
+        return None
+    if _COUNTRY_Q.search(text) and not _NOT_RESIDENCE.search(text):
+        return _offer(question, [country.name, *country.aliases])
+    return None
+
+
+def found_on(posting: JobPosting) -> str | None:
+    """Where the engine first found ``posting``: a job board's name, ``"company
+    website"`` for the employer's own pages, or None when it cannot say."""
+    if not posting.source_refs:
+        return None
+    first = min(posting.source_refs, key=lambda r: r.seen_at)
+    if first.source in {
+        SourceKind.LINKEDIN_SEARCH,
+        SourceKind.LINKEDIN_POST,
+        SourceKind.JOB_ALERT_EMAIL,
+    }:
+        return "LinkedIn"
+    if first.source in {SourceKind.ATS_BOARD_API, SourceKind.COMPANY_PAGE}:
+        return "company website"
+    if first.source is SourceKind.JOBSPY and first.url:
+        host = (urlsplit(first.url).hostname or "").lower()
+        for domain, name in _BOARDS.items():
+            if host == domain or host.endswith("." + domain):
+                return name
+    return None
+
+
+def source_answer(question: ScreeningQuestion, source: str | None) -> str | None:
+    """The truthful answer to "How did you hear about us?" for a job found on
+    ``source`` (see :func:`found_on`); None for a referral question or no source."""
+    text = " ".join(question.text.split())
+    if source is None or not _SOURCE_Q.search(text) or _REFERRED.search(text):
+        return None
+    if source == "company website":
+        return _offer(question, list(_COMPANY_SITE))
+    return _offer(question, [source])

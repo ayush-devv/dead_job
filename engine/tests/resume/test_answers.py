@@ -500,3 +500,28 @@ def test_register_tools() -> None:
     registry = _Registry()
     register_tools(registry, providers)  # type: ignore[arg-type]
     assert set(registry.handlers) == {ToolName.LOOKUP_ANSWER}
+
+
+async def test_lookup_answer_says_where_the_engine_found_the_job() -> None:
+    """A member with no saved answer: "How did you hear about us?" is answered with where
+    the engine found this job (a fact), never another member's or a guess."""
+
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return None  # nothing saved for anyone
+
+    seen: list[str] = []
+
+    def found_on(context: ToolContext) -> str | None:
+        seen.append(context.claims.member_id)
+        return "LinkedIn"
+
+    handler = LookupAnswerHandler(providers, found_on=found_on)
+    heard = await handler(ctx(), LookupAnswerInput(question=q("How did you hear about us?")))
+    assert heard.found
+    assert heard.answer is not None
+    assert heard.answer.value == "LinkedIn"
+    assert heard.answer.source is AnswerSource.JOB
+    other = await handler(ctx(), LookupAnswerInput(question=q("Do you own a boat?")))
+    assert not other.found
+    assert seen == ["asha", "asha"]

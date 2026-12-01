@@ -363,3 +363,62 @@ async def test_a_site_that_drops_the_headless_browser_parks_as_a_bot_wall(
     else:
         with pytest.raises(AdapterError):
             await session.goto(url)
+
+
+async def test_a_step_that_does_not_move_on_says_what_blocks_it(harness: Harness) -> None:
+    """Seen live on a Phenom portal: Next stayed on step 1 and the run could not tell
+    why. The act output now lists the fields the page marks missing and its messages;
+    once they are filled, Next moves on and nothing is listed."""
+    session = await harness.open("pages/phenom_step.html")
+    stuck = await session.act(_click("css=#next"))
+    assert stuck.ok
+    assert not stuck.navigated
+    joined = " | ".join(stuck.blockers)
+    assert "How did you hear about us?" in joined
+    assert "Given Name(s)" in joined
+    assert "Device Type" in joined  # required and empty, even without a page message
+    assert "Please select the how did you hear about us?" in joined
+
+    await session.act(
+        ActInput(target="css=#applicantSource", action=ActAction.SELECT, value="LinkedIn")
+    )
+    await session.act(ActInput(target="css=#firstName", action=ActAction.TYPE, value="Asha"))
+    await session.act(ActInput(target="css=#deviceType", action=ActAction.SELECT, value="Mobile"))
+    moved = await session.act(_click("css=#next"))
+    assert moved.ok
+    assert moved.blockers == []  # the next step's empty fields are not blockers
+    assert "My experience" in await session.html()
+
+
+async def test_only_step_buttons_report_blockers(harness: Harness) -> None:
+    session = await harness.open("pages/phenom_step.html")
+    typed = await session.act(ActInput(target="css=#firstName", action=ActAction.TYPE, value="A"))
+    assert typed.blockers == []
+
+
+def _select(target: str, value: str) -> ActInput:
+    return ActInput(target=target, action=ActAction.SELECT, value=value)
+
+
+async def test_select_drives_custom_dropdowns_in_one_step(harness: Harness) -> None:
+    """A button that opens a listbox and a type-to-filter combobox are set with one
+    ``select`` each: open, filter, click the one matching option, check it shows."""
+    session = await harness.open("pages/custom_dropdown.html")
+    code = await session.act(_select("css=#code", "India (+91)"))
+    assert code.ok, code.detail
+    assert (await session.page.inner_text("#code")).strip() == "India (+91)"
+    # A unique partial name is enough ("India" is only in "India (+91)").
+    source = await session.act(_select("css=#source", "LinkedIn"))
+    assert source.ok, source.detail  # the exact name wins over "LinkedIn Learning"
+    assert await session.page.input_value("#source") == "LinkedIn"
+
+
+async def test_select_never_picks_among_several_matches(harness: Harness) -> None:
+    session = await harness.open("pages/custom_dropdown.html")
+    twin = await session.act(_select("css=#twin", "Pune"))
+    assert not twin.ok
+    assert "2 options match" in twin.detail
+    assert (await session.page.inner_text("#twin")).strip() == "Please Select"
+    missing = await session.act(_select("css=#code", "Atlantis (+00)"))
+    assert not missing.ok
+    assert "no option" in missing.detail

@@ -274,10 +274,20 @@ async def test_tier2_captcha_inside_observe_keeps_the_engine_park_reason(
     result = await world.run(opp.id)
 
     assert len(driver.apply_specs) == 1  # tier 2 ran (no tier-1 adapter); no escalation
-    name, last = driver.replies[-1]
-    assert name is ToolName.OBSERVE
-    assert isinstance(last, dict), driver.replies
-    assert last.get("error") == "blocked", driver.replies
+    replies = [reply for _, reply in driver.replies if isinstance(reply, dict)]
+    # The CAPTCHA is reported where the browser met it (an act's "stop" or the
+    # observe's error) ...
+    assert any(
+        "captcha" in str(reply.get("detail", "")) or reply.get("error") == "blocked"
+        for reply in replies
+    ), driver.replies
+    # ... and every later step is refused at once, so the run stops (T7).
+    errors = [
+        reply.get("error")
+        for name, reply in driver.replies
+        if name is ToolName.OBSERVE and isinstance(reply, dict) and "error" in reply
+    ]
+    assert all(error in {"blocked", "parked"} for error in errors), driver.replies
     assert result.status is JobRunStatus.PARKED, result.model_dump_json()
     assert result.park_reason is ParkReason.CAPTCHA
     stored = await world.engine.store.get(MEMBER, opp.id)

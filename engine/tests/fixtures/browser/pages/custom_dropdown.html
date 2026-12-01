@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- Custom dropdowns as ATS forms build them (no native select): a button that opens a
+     listbox (Workday, PrimeVue style) and a type-to-filter combobox (React-select style).
+     Options render only when the list is open. Synthetic data. -->
+<html><head><title>Apply - custom dropdowns</title></head>
+<body>
+<form id="f" onsubmit="return false">
+  <label id="code-label">Country Phone Code*</label>
+  <button type="button" id="code" aria-haspopup="listbox" aria-labelledby="code-label">Please Select</button>
+  <ul role="listbox" id="code-list" hidden>
+    <li role="option">Hungary (+36)</li>
+    <li role="option">India (+91)</li>
+    <li role="option">Indonesia (+62)</li>
+  </ul>
+
+  <label for="source">How did you hear about us?</label>
+  <div class="combo">
+    <input id="source" role="combobox" aria-expanded="false" aria-controls="source-list" autocomplete="off">
+    <ul role="listbox" id="source-list" hidden></ul>
+    <span id="source-shown"></span>
+  </div>
+
+  <label id="twin-label">Office</label>
+  <button type="button" id="twin" aria-haspopup="listbox" aria-labelledby="twin-label">Please Select</button>
+  <ul role="listbox" id="twin-list" hidden>
+    <li role="option">Pune North</li>
+    <li role="option">Pune South</li>
+  </ul>
+</form>
+<script>
+  function wireButton(buttonId, listId) {
+    const button = document.getElementById(buttonId);
+    const list = document.getElementById(listId);
+    button.addEventListener('click', () => { list.hidden = !list.hidden; });
+    for (const li of list.querySelectorAll('[role=option]')) {
+      li.addEventListener('click', () => { button.textContent = li.textContent; list.hidden = true; });
+    }
+  }
+  wireButton('code', 'code-list');
+  wireButton('twin', 'twin-list');
+
+  const sources = ['Globex Career Site', 'LinkedIn', 'Indeed', 'LinkedIn Learning'];
+  const input = document.getElementById('source');
+  const list = document.getElementById('source-list');
+  function render() {
+    const q = input.value.toLowerCase();
+    list.innerHTML = '';
+    for (const s of sources.filter((s) => s.toLowerCase().includes(q))) {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.textContent = s;
+      li.addEventListener('click', () => {
+        input.value = s; document.getElementById('source-shown').textContent = s;
+        list.hidden = true; input.setAttribute('aria-expanded', 'false');
+      });
+      list.appendChild(li);
+    }
+    list.hidden = false; input.setAttribute('aria-expanded', 'true');
+  }
+  input.addEventListener('click', render);
+  input.addEventListener('input', render);
+</script>
+</body></html>

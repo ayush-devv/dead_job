@@ -119,6 +119,8 @@ from .classify import (
     GateVerdict,
     classify_control,
     is_review_step,
+    is_step_name,
+    normalise_name,
 )
 from .confirm import Confirmation, ConfirmationTracker, detect_confirmation
 from .evidence import EvidenceStore, TraceEntry
@@ -147,6 +149,77 @@ __all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
 _log = logging.getLogger(__name__)
 
 _REF = re.compile(r"^e\d+$")
+_FORM_PROBE_JS = r"""
+() => {
+  const visible = (e) => {
+    const r = e.getBoundingClientRect();
+    const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  };
+  const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
+  const labelOf = (e) => {
+    let t = e.labels && e.labels[0] ? e.labels[0].innerText : '';
+    const by = e.getAttribute('aria-labelledby');
+    if (!t && by) {
+      t = by.split(/\s+/).map((i) => (document.getElementById(i) || {}).innerText || '').join(' ');
+    }
+    if (!t) t = e.getAttribute('aria-label') || e.getAttribute('placeholder') || '';
+    if (!t) t = e.getAttribute('name') || e.id || '';
+    return clean(t).slice(0, 80);
+  };
+  const controls = [...document.querySelectorAll(
+    'input:not([type=hidden]), select, textarea, [role=combobox], [role=radiogroup]'
+  )].filter(visible);
+  const fields = controls.map((e) => e.id || e.getAttribute('name') || labelOf(e));
+  const blockers = [];
+  for (const e of controls) {
+    const missing = e.validity ? !e.validity.valid : false;
+    if (!missing && e.getAttribute('aria-invalid') !== 'true') continue;
+    const message = clean(e.validationMessage) || 'missing or invalid';
+    blockers.push(labelOf(e) + ': ' + message);
+  }
+  const notes = document.querySelectorAll(
+    '[role=alert], [aria-live=assertive], [class*="error" i], [class*="invalid" i]'
+  );
+  for (const n of notes) {
+    if (n.children.length || !visible(n)) continue;
+    const t = clean(n.innerText);
+    if (t && t.length < 200) blockers.push(t);
+  }
+  return {fields, blockers: [...new Set(blockers)].slice(0, 12)};
+}
+"""
+"""What blocks a form step, read without side effects (no ``checkValidity`` event):
+the step's visible fields (to tell "same step" from "next step") and the fields the
+page marks missing or invalid plus its error notes."""
+
+
+_DROPDOWN_ROLES = frozenset({"combobox", "listbox"})
+_SHOWN_VALUE_JS = """(e) => {
+  const own = (e.value || e.innerText || e.getAttribute('aria-label') || '').trim();
+  const box = e.closest('[role=combobox]') || e.parentElement || e;
+  return own + ' ' + (box.innerText || '').trim();
+}"""
+"""What a custom dropdown shows after a choice: its own value or text, and its box's."""
+
+
+def _is_dropdown(facts: ElementFacts) -> bool:
+    """A custom dropdown ``select`` may drive: an ARIA combobox or listbox, or a button
+    (Workday, PrimeVue and React-select open their option lists from one)."""
+    return facts.role in _DROPDOWN_ROLES or (facts.is_button_like and not facts.is_link)
+
+
+def _option_key(text: str) -> str:
+    return " ".join(re.sub(r"[^\w+]+", " ", text.casefold()).split())
+
+
+def _strings(value: object) -> list[str]:
+    """``value`` as a list of strings (a JS array from ``evaluate``), else empty."""
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in cast("list[object]", value)]
+
+
 _REFUSES_HEADLESS = re.compile(r"net::ERR_HTTP2_PROTOCOL_ERROR")
 """How a site that drops headless browsers shows up (seen live on a careers site, 1 December
 2026: a plain client gets the page, the background browser this error)."""
@@ -1034,6 +1107,12 @@ class GatedSession:
         nav_before = len(self._blocked_navigations)
         sub_before = len(self._blocked_submissions)
         writes_before = len(self._blocked_writes)
+        step_click = (
+            request.action is ActAction.CLICK
+            and facts.is_button_like
+            and is_step_name(normalise_name(facts.name))
+        )
+        fields_before = (await self._form_probe())[0] if step_click else None
         self._write_window = self._window_for(request, facts)
         try:
             error = await self._perform(request, handle, facts, upload_path, review)
@@ -1085,6 +1164,12 @@ class GatedSession:
         if not unplanned:
             await self._check_walls(after)
         self._note_form(after.url)
+        navigated = switched or after.url != before.url
+        blockers: list[str] = []
+        if fields_before is not None and error is None and not unplanned and not navigated:
+            fields_after, found = await self._form_probe()
+            if fields_after == fields_before:  # still the same step: say what blocks it
+                blockers = [self._scrub(b)[:200] for b in found]
         return ActOutput(
             ok=error is None,
             detail=self._scrub(
@@ -1092,11 +1177,24 @@ class GatedSession:
                 or ("BF2 backstop: the form was submitted by this action" if unplanned else "")
             ),
             url=self._scrub(after.url),
-            navigated=switched or after.url != before.url,
+            navigated=navigated,
             page_changed=changed,
             confirmation_detected=conf_after,
             submitted_unplanned=unplanned,
+            blockers=blockers,
         )
+
+    async def _form_probe(self) -> tuple[list[str], list[str]]:
+        """The step's visible fields and what the page marks missing or invalid (labels
+        and its messages, never values); empty on any error."""
+        try:
+            raw: object = await self._page.evaluate(_FORM_PROBE_JS)
+        except PlaywrightError:
+            return [], []
+        if not isinstance(raw, dict):
+            return [], []
+        data = cast("dict[str, object]", raw)
+        return _strings(data.get("fields")), _strings(data.get("blockers"))
 
     def _blocked_since(
         self, nav_before: int, sub_before: int, writes_before: int
@@ -1191,8 +1289,10 @@ class GatedSession:
                 raise _Refused(
                     GateRefusalCode.ENTER_IN_FIELD, "Enter is never sent in a form field"
                 )
-        if action is ActAction.SELECT and facts.tag != "select":
-            raise _Refused(GateRefusalCode.UNKNOWN_TARGET, "not a native select; click the option")
+        if action is ActAction.SELECT and facts.tag != "select" and not _is_dropdown(facts):
+            raise _Refused(
+                GateRefusalCode.UNKNOWN_TARGET, "not a select or dropdown; click the option"
+            )
         self._answer_check(request, facts)
         return verdict
 
@@ -1264,8 +1364,12 @@ class GatedSession:
                     await self._click(handle, facts, review)
                 case ActAction.TYPE:
                     await handle.fill(request.value or "", timeout=limit)
-                case ActAction.SELECT:
+                case ActAction.SELECT if facts.tag == "select":
                     await self._select(handle, request.value or "")
+                case ActAction.SELECT:
+                    problem = await self._choose(handle, facts, request.value or "", review)
+                    if problem is not None:
+                        return problem
                 case ActAction.CHECK | ActAction.UNCHECK:
                     await self._set_checked(
                         handle, facts, request.action is ActAction.CHECK, review
@@ -1345,6 +1449,60 @@ class GatedSession:
             await handle.select_option(label=value, timeout=limit)
         except PlaywrightError:
             await handle.select_option(value=value, timeout=limit)
+
+    async def _choose(
+        self, handle: ElementHandle, facts: ElementFacts, value: str, review: bool
+    ) -> str | None:
+        """``select`` on a custom dropdown (an ARIA combobox or a button that opens a
+        listbox): open it, type ``value`` to filter when it takes text, click the one
+        option that names ``value`` and check the dropdown now shows it. Every click goes
+        through the gate's own click (never Submit; the option must be traced, QA1); no
+        key is ever pressed. Returns a problem for the run, or None."""
+        if not value.strip():
+            return "select failed: no value"
+        await self._safe_click(handle, review)
+        if facts.editable:
+            await handle.fill(value, timeout=self._settings.action_timeout_ms)
+        option, name = await self._find_option(value)
+        if option is None:
+            return f"select failed: {name}"
+        await self._safe_click(option, review)
+        await self._settle()
+        try:
+            shown: object = await handle.evaluate(_SHOWN_VALUE_JS)
+        except PlaywrightError:
+            shown = ""
+        if _option_key(name) not in _option_key(str(shown)):
+            return f"select failed: the dropdown does not show {name[:80]!r} after the click"
+        return None
+
+    async def _find_option(self, value: str) -> tuple[ElementHandle | None, str]:
+        """The one visible option naming ``value`` (an exact name first, then the one
+        name containing it), waiting briefly for the list to render. ``(None, why)``
+        when there is none or several: never the closest guess (QA1)."""
+        wanted = _option_key(value)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._settings.action_timeout_ms / 1000
+        while True:
+            named: list[tuple[ElementHandle, str]] = []
+            for option in await self._page.query_selector_all("[role=option]"):
+                try:
+                    if not await option.is_visible():
+                        continue
+                    label = await option.get_attribute("aria-label") or await option.inner_text()
+                except PlaywrightError:
+                    continue
+                named.append((option, " ".join(label.split())))
+            exact = [(h, n) for h, n in named if _option_key(n) == wanted]
+            partial = [(h, n) for h, n in named if wanted and wanted in _option_key(n)]
+            for found in (exact, partial):
+                if len(found) == 1:
+                    return found[0]
+                if len(found) > 1:
+                    return None, f"{len(found)} options match {value[:80]!r}; observe and click one"
+            if loop.time() >= deadline:
+                return None, f"no option {value[:80]!r} in the list"
+            await asyncio.sleep(0.2)
 
     async def _set_checked(
         self, handle: ElementHandle, facts: ElementFacts, checked: bool, review: bool

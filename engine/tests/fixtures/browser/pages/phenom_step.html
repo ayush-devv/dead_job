@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Shaped like a live Phenom apply step 1 (1 December 2026): native required selects
+     that start on "Please Select", a Next button that, with a field missing, shows the
+     page's own messages and stays on the step; with everything filled it moves on to
+     step 2. Synthetic data. -->
+<html><head><title>Apply - My information</title>
+<style>.error-message{color:#b00}</style></head>
+<body>
+<h1>My information</h1>
+<form id="step1" novalidate onsubmit="return false">
+  <label for="applicantSource">How did you hear about us?*</label>
+  <select id="applicantSource" required>
+    <option value="">Please Select</option>
+    <option>Globex Career Site</option>
+    <option>LinkedIn</option>
+    <option>Indeed</option>
+  </select>
+  <span class="error-message" id="err-source" hidden>Please select the how did you hear about us?</span>
+  <label for="firstName">Given Name(s)*</label>
+  <input id="firstName" type="text" required>
+  <span class="error-message" id="err-first" hidden>This field is required.</span>
+  <label for="deviceType">Device Type*</label>
+  <select id="deviceType" required>
+    <option value="">Please Select</option>
+    <option>Home</option>
+    <option>Mobile</option>
+  </select>
+  <button type="submit" id="next">Next</button>
+</form>
+<script>
+  document.getElementById('next').addEventListener('click', () => {
+    const form = document.getElementById('step1');
+    let ok = true;
+    for (const [id, err] of [['applicantSource', 'err-source'], ['firstName', 'err-first']]) {
+      const field = document.getElementById(id);
+      const bad = !field.value;
+      field.setAttribute('aria-invalid', bad ? 'true' : 'false');
+      if (document.getElementById(err)) document.getElementById(err).hidden = !bad;
+      ok = ok && !bad;
+    }
+    if (!document.getElementById('deviceType').value) ok = false;
+    if (ok) {
+      form.outerHTML = '<h2>My experience</h2><form id="step2"><label for="title">Job title</label>' +
+        '<input id="title" type="text" required></form>';
+    }
+  });
+</script>
+</body></html>

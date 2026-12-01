@@ -14,7 +14,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from snoozehire.contracts.errors import ToolAuthError
-from snoozehire.contracts.resume import AnswerProvider, AnswerValue, ScreeningQuestion
+from snoozehire.contracts.resume import (
+    Answer,
+    AnswerProvider,
+    AnswerSource,
+    AnswerValue,
+    ScreeningQuestion,
+)
 from snoozehire.contracts.tools import (
     LookupAnswerInput,
     LookupAnswerOutput,
@@ -23,8 +29,12 @@ from snoozehire.contracts.tools import (
     ToolRegistry,
 )
 
+from .derived import source_answer
+from .qa_bank import question_key
+
 __all__ = [
     "AnswerRecorder",
+    "JobSourceLookup",
     "LookupAnswerHandler",
     "MissRecorder",
     "ProviderFactory",
@@ -40,6 +50,9 @@ type MissRecorder = Callable[[str, ScreeningQuestion, str | None], Awaitable[Non
 type AnswerRecorder = Callable[[ToolContext, str, AnswerValue], Awaitable[None]]
 """Records an answer handed to a run: ``(ctx, question text, value)`` (QA1)."""
 
+type JobSourceLookup = Callable[[ToolContext], str | None]
+"""Where the engine found the calling run's job (``derived.found_on``), or None."""
+
 
 class LookupAnswerHandler:
     """Handler for :data:`~snoozehire.contracts.tools.ToolName.LOOKUP_ANSWER`."""
@@ -50,10 +63,12 @@ class LookupAnswerHandler:
         *,
         on_miss: MissRecorder | None = None,
         on_answer: AnswerRecorder | None = None,
+        found_on: JobSourceLookup | None = None,
     ) -> None:
         self._providers = providers
         self._on_miss = on_miss
         self._on_answer = on_answer
+        self._found_on = found_on
 
     async def __call__(self, ctx: ToolContext, args: LookupAnswerInput, /) -> LookupAnswerOutput:
         """Answer ``args.question`` for the token's member only (TM2)."""
@@ -65,6 +80,15 @@ class LookupAnswerHandler:
         answer = (
             None if provider is None else await provider.answer(args.question, country=args.country)
         )
+        if answer is None and self._found_on is not None:
+            # "How did you hear about us?": where the engine found this job (a fact).
+            value = source_answer(args.question, self._found_on(ctx))
+            if value is not None:
+                answer = Answer(
+                    value=value,
+                    source=AnswerSource.JOB,
+                    question_key=args.question.key or question_key(args.question.text),
+                )
         if answer is None:
             if self._on_miss is not None:
                 await self._on_miss(member_id, args.question, args.country)
@@ -80,9 +104,10 @@ def register_tools(
     *,
     on_miss: MissRecorder | None = None,
     on_answer: AnswerRecorder | None = None,
+    found_on: JobSourceLookup | None = None,
 ) -> None:
     """Register the resume module's tool handlers (``lookup_answer``) with the spine."""
     registry.register(
         ToolName.LOOKUP_ANSWER,
-        LookupAnswerHandler(providers, on_miss=on_miss, on_answer=on_answer),
+        LookupAnswerHandler(providers, on_miss=on_miss, on_answer=on_answer, found_on=found_on),
     )

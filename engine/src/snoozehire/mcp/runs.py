@@ -107,6 +107,14 @@ class ActiveRuns:
         with self._lock:
             return self._runs.pop(token_id, None)
 
+    def found_on(self, ctx: ToolContext) -> str | None:
+        """Where the engine found the caller's job (``get_job``), or None."""
+        try:
+            job = self.get(ctx).job
+        except ToolAuthError:
+            return None
+        return job.found_on if job is not None else None
+
     def get(self, ctx: ToolContext) -> ActiveRun:
         """Return the caller's run or raise :class:`ToolAuthError` (TM9)."""
         claims = ctx.claims

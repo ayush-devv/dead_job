@@ -39,6 +39,7 @@ from snoozehire.contracts.resume import OutputFormat, ResumeArtifact, ScreeningQ
 from snoozehire.contracts.tools import (
     ActInput,
     ActOutput,
+    EvidenceKind,
     ObserveInput,
     ObserveOutput,
     ParkJobInput,
@@ -790,3 +791,35 @@ async def test_a_move_holds_when_the_company_site_does_not_load(
     assert outcome.status is status
     assert outcome.moved_to is not None
     assert outcome.moved_to.url == _COMPANY_SITE
+
+
+async def test_after_an_engine_park_every_further_step_is_refused_at_once(job: ApplyJob) -> None:
+    """T7, BF5: once the engine parked the run (here a CAPTCHA), the model's further
+    steps are refused before they reach the browser, so it stops instead of spending its
+    turn budget around the wall; the run's evidence is kept for the member (BF3)."""
+    captcha = Blocked(ParkReason.CAPTCHA, "hCaptcha on the form")
+    sessions = FakeSessions(lambda j: RaisingSession(j, observe=captcha))
+    t2 = Tier2(sessions)
+    driver = t2.driver(GET_JOB, OBSERVE, CLICK, CLICK)
+
+    outcome = await t2.executor.apply(job, driver=driver)
+
+    (session,) = sessions.opened
+    assert not any(a.startswith("act:") for a in session.actions)  # never reached
+    for reply in driver.replies[2:]:
+        assert isinstance(reply, str)
+        assert "stop" in reply
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.CAPTCHA
+    assert {e.kind for e in outcome.evidence} >= {
+        EvidenceKind.STEP_TRACE,
+        EvidenceKind.SCREENSHOT,
+        EvidenceKind.PAGE_HTML,
+    }
+
+
+async def test_a_submitted_run_keeps_no_extra_end_of_run_evidence(job: ApplyJob) -> None:
+    t2 = Tier2(FakeSessions())
+    outcome = await t2.executor.apply(job, driver=t2.driver(GET_JOB, SUBMIT))
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert not any("end-of-run" in e.path for e in outcome.evidence)

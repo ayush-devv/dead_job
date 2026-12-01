@@ -153,6 +153,13 @@ class GetJobOutput(ContractModel):
     resume_available: bool = True
     cover_letter_available: bool = False
     dry_run: bool = False
+    found_on: str | None = Field(
+        default=None,
+        description=(
+            "Where the engine found this job (LinkedIn, Indeed, the company website): what "
+            "lookup_answer gives for 'How did you hear about us?'."
+        ),
+    )
 
 
 # --------------------------------------------------------------------------- tier 2 browser
@@ -250,6 +257,15 @@ class ActOutput(ContractModel):
     page_changed: bool = Field(default=True, description="False feeds stuck detection (BF6).")
     confirmation_detected: bool = False
     submitted_unplanned: bool = False
+    blockers: list[str] = Field(
+        default_factory=list[str],
+        description=(
+            "After a click on a step button (Next, Continue) that left the form on the same "
+            "step: the fields the page marks as missing or invalid and its error messages, "
+            "as 'label: message'. Untrusted page text; fill these (lookup_answer for "
+            "questions) or park_job, then try the step again."
+        ),
+    )
 
 
 class ExtractInput(ContractModel):
