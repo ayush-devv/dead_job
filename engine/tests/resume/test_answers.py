@@ -574,6 +574,58 @@ async def test_country_of_residence_with_region_wording(text: str) -> None:
     assert answer.value == "India"
 
 
+@pytest.mark.parametrize(
+    "text", ["Country/Region of Residence:", "Country/Region of Residence:*", "* Country:"]
+)
+async def test_a_label_with_a_colon_is_read_by_its_words(text: str) -> None:
+    """Seen live on SuccessFactors: every label ends in a colon ("Country/Region of
+    Residence:"), and the rules, which end at the words, answered none of them."""
+    question = ScreeningQuestion(
+        text=text, field_type=FieldType.SELECT, options=["- Select -", "Iceland", "India"]
+    )
+    answer = await provider().answer(question)
+    assert answer is not None
+    assert answer.value == "India"
+
+
+async def test_successfactors_country_region_code_is_the_phone_calling_code() -> None:
+    """Seen live: "Country/Region Code:" next to "Phone Number:" on a SuccessFactors
+    account form. It is answered only from options that offer the calling code."""
+    codes = ["- Select -", "Iceland (+354)", "India (+91)", "Indonesia (+62)"]
+    question = ScreeningQuestion(
+        text="Country/Region Code:", field_type=FieldType.SELECT, options=codes
+    )
+    answer = await provider().answer(question)
+    assert answer is not None
+    assert answer.value == "India (+91)"
+    # A list of country codes like "IN" offers no calling code: ask, never guess.
+    isos = question.model_copy(update={"options": ["- Select -", "IN", "IS"]})
+    assert await provider().answer(isos) is None
+    # As free text the label could mean "IN" or "+91": ask.
+    assert await provider().answer(ScreeningQuestion(text="Country/Region Code")) is None
+
+
+async def test_lookup_reads_a_colon_label_for_how_you_heard() -> None:
+    """The job-source answer is read through the same plain label as the others."""
+
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return provider()
+
+    def found_on(context: ToolContext) -> str | None:
+        del context
+        return "LinkedIn"
+
+    handler = LookupAnswerHandler(providers, found_on=found_on)
+    question = ScreeningQuestion(
+        text="Source:", field_type=FieldType.SELECT, options=["Indeed", "LinkedIn", "Other"]
+    )
+    result = await handler(ctx(), LookupAnswerInput(question=question))
+    assert result.found
+    assert result.answer is not None
+    assert result.answer.value == "LinkedIn"
+
+
 @pytest.mark.parametrize("text", ["Country/Region of Citizenship", "Nationality"])
 async def test_which_country_of_citizenship_is_a_country_not_yes(text: str) -> None:
     answer = await provider().answer(ScreeningQuestion(text=text))

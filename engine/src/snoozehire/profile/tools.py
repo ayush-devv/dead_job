@@ -30,7 +30,7 @@ from snoozehire.contracts.tools import (
     ToolRegistry,
 )
 
-from .derived import source_answer
+from .derived import plain_question, source_answer
 from .qa_bank import question_key
 
 __all__ = [
@@ -81,10 +81,8 @@ class LookupAnswerHandler:
             raise ToolAuthError(msg)
         member_id = ctx.claims.member_id
         provider = await self._providers(member_id)
-        answer = (
-            None if provider is None else await provider.answer(args.question, country=args.country)
-        )
-        question = args.question
+        question = plain_question(args.question)
+        answer = None if provider is None else await provider.answer(question, country=args.country)
         if answer is None and provider is not None and len(question.options) >= _CUT_OPTIONS:
             # Seen live: a country list the page snapshot cut short has no "India"; the
             # member's answer, free of the cut list, is chosen by its label on the page.
@@ -92,12 +90,12 @@ class LookupAnswerHandler:
             answer = await provider.answer(free, country=args.country)
         if answer is None and self._found_on is not None:
             # "How did you hear about us?": where the engine found this job (a fact).
-            value = source_answer(args.question, self._found_on(ctx))
+            value = source_answer(question, self._found_on(ctx))
             if value is not None:
                 answer = Answer(
                     value=value,
                     source=AnswerSource.JOB,
-                    question_key=args.question.key or question_key(args.question.text),
+                    question_key=question.key or question_key(question.text),
                 )
         if answer is None:
             if self._on_miss is not None:

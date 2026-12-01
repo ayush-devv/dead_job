@@ -33,8 +33,21 @@ __all__ = [
     "citizenship_answer",
     "contact_answer",
     "found_on",
+    "plain_question",
     "source_answer",
 ]
+
+_LABEL_MARKS = re.compile(r"^[\s*]+|[\s:*]+$")
+
+
+def plain_question(question: ScreeningQuestion) -> ScreeningQuestion:
+    """The question without a form label's marks: "Country/Region of Residence:*" is
+    asked as "Country/Region of Residence" (seen live on SuccessFactors, whose labels
+    all end in a colon). The rules below read the words, not the punctuation."""
+    text = _LABEL_MARKS.sub("", question.text)
+    if not text or text == question.text:
+        return question
+    return question.model_copy(update={"text": text})
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +105,10 @@ _PHONE_CODE_Q = re.compile(
     r"\bcountry\s+code\b|\bdial(?:l)?ing\s+code\b",
     re.IGNORECASE,
 )
+# SuccessFactors labels the phone's code "Country/Region Code". On its own the label
+# could also mean a code like "IN", so it is answered only from a list of options that
+# offers the calling code ("India (+91)"), never typed as free text.
+_REGION_CODE_Q = re.compile(r"^\s*country\s*/\s*region\s+code\s*$", re.IGNORECASE)
 _PHONE_TYPE_Q = re.compile(
     r"\b(?:device|phone|number|contact)\s+type\b|\btype\s+of\s+(?:phone|number|device)\b",
     re.IGNORECASE,
@@ -154,7 +171,10 @@ def contact_answer(question: ScreeningQuestion, contact: ContactInfo) -> str | N
     country = COUNTRIES.get((contact.country or "").upper())
     if country is None:
         return None
-    if _PHONE_CODE_Q.search(text):
+    region_code = bool(_REGION_CODE_Q.search(text))
+    if _PHONE_CODE_Q.search(text) or region_code:
+        if region_code and question.field_type not in {FieldType.SELECT, FieldType.RADIO}:
+            return None
         digits = country.calling_code.lstrip("+")
         return _offer(
             question,

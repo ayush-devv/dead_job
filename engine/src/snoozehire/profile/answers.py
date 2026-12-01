@@ -46,7 +46,7 @@ from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
 
 from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
 from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
-from .derived import asks_which_citizenship, citizenship_answer, contact_answer
+from .derived import asks_which_citizenship, citizenship_answer, contact_answer, plain_question
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
 
@@ -175,6 +175,7 @@ class ProfileAnswerProvider:
         self, question: ScreeningQuestion, *, country: str | None = None
     ) -> Answer | None:
         """Return the answer, or None to park as ``needs_answer`` (BF11)."""
+        question = plain_question(question)
         key = question.key or question_key(question.text)
         country = (country or self.profile.contact.country or "").upper() or None
         candidate = self._candidate(question, key, country)
