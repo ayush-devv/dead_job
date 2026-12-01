@@ -43,6 +43,7 @@
     <div class="buttons">
       {% if offer %}<button type="submit" name="action" value="allow_site">Allow {{ offer[0] }} for {{ offer[1] }} and continue</button>{% endif %}
       {% if fresh_budget and o.id in fresh_budget %}<button type="submit" name="action" value="fresh_budget">Try again with a fresh AI budget</button>{% endif %}
+      {% if o.parked and o.parked.reason.value == "needs_answer" %}<button type="submit" name="action" value="retry" class="secondary">Try again</button>{% endif %}
       {% if o.parked %}<button type="submit" name="action" value="resume"{% if offer %} class="secondary"{% endif %}>Resolved, continue</button>{% endif %}
       {% if o.state.value == "unknown" %}<button type="submit" name="action" value="confirm_submitted">It was submitted</button>
       <button type="submit" name="action" value="not_submitted" class="secondary">It did not go out</button>{% endif %}

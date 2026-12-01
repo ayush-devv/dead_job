@@ -308,3 +308,33 @@ async def test_a_failed_alert_never_breaks_an_automatic_allow(
 
     assert report.status is JobRunStatus.SUBMITTED  # the apply step went on
     assert await services.site_approvals().for_site("asha", "example.jobs") == ["example.dev"]
+
+
+@pytest.mark.parametrize(
+    ("host", "apply_url", "allowed"),
+    [
+        # The employer's tenant on a hiring platform: that exact host, never the platform.
+        ("career2.sapsf.com", "https://careers.acme.example/jobs/1", "career2.sapsf.com"),
+        ("acme.taleo.net", "https://careers.globex.example/job/2", "acme.taleo.net"),
+        (
+            "acme.wd5.myworkdayjobs.com",
+            "https://acme.example/careers",
+            "acme.wd5.myworkdayjobs.com",
+        ),
+        # The platform itself, its www or an unrelated site: never without asking.
+        ("sapsf.com", "https://careers.acme.example/jobs/1", None),
+        ("www.taleo.net", "https://careers.globex.example/job/2", None),
+        ("privacy.onetrust.example", "https://careers.globex.example/job/2", None),
+        ("accounts.google.com", "https://careers.globex.example/job/2", None),
+    ],
+)
+def test_an_employers_tenant_on_a_hiring_platform_is_allowed_without_asking(
+    host: str, apply_url: str, allowed: str | None
+) -> None:
+    assert auto_allowable(host, apply_url) == allowed
+
+
+def test_approving_a_platform_tenant_keeps_the_exact_host() -> None:
+    assert approvable_domain("career2.sapsf.com") == "career2.sapsf.com"
+    assert approvable_domain("acme.taleo.net") == "acme.taleo.net"
+    assert approvable_domain("login.example.dev") == "example.dev"  # one owner's domain

@@ -59,6 +59,7 @@ class ResolveAction(StrEnum):
     """What the member chose for a parked or unconfirmed job."""
 
     RESUME = "resume"
+    RETRY = "retry"
     ALLOW_SITE = "allow_site"
     FRESH_BUDGET = "fresh_budget"
     SKIP = "skip"
@@ -240,13 +241,25 @@ async def _apply(
     if action is ResolveAction.RESUME:
         await _resume(request, principal, opportunity, note, answer)
         return f"Resumed {label}."
+    if action is ResolveAction.RETRY:
+        # A job that waited on a question the engine may answer by now (a fixed bug, an
+        # updated profile): run it again; if it still cannot, it asks again.
+        await _resume(request, principal, opportunity, note or "try again", "", retry=True)
+        return f"Trying {label} again."
     return await _settle(request, principal, opportunity, action, label, note)
 
 
 async def _resume(
-    request: Request, principal: Principal, opportunity: Opportunity, note: str, answer: str
+    request: Request,
+    principal: Principal,
+    opportunity: Opportunity,
+    note: str,
+    answer: str,
+    *,
+    retry: bool = False,
 ) -> None:
-    """Unpark the job and hand it back to the spine at the step it stopped at (H9)."""
+    """Unpark the job and hand it back to the spine at the step it stopped at (H9).
+    ``retry`` runs a job that waited on a question again without an answer."""
     deps = get_console(request).deps
     member = principal.member_id
     parked = opportunity.parked
@@ -256,7 +269,7 @@ async def _resume(
     if await deps.policy.kill_switch.is_engaged(member):
         msg = "The kill switch is on. Release it on the Run controls page first."
         raise _Refused(msg)
-    if parked.reason is ParkReason.NEEDS_ANSWER and not answer:
+    if parked.reason is ParkReason.NEEDS_ANSWER and not answer and not retry:
         msg = "This job needs your answer before it can continue."
         raise _Refused(msg)
     await deps.store.unpark(member, opportunity.id, resolution=note or "resolved in console")

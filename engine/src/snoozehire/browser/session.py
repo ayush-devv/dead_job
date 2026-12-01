@@ -147,7 +147,9 @@ from .hosts import (
     employer_domain,
     host_matches,
     host_of,
+    on_job_platform,
     pins_for_job,
+    same_owner,
     tenant_of,
 )
 from .interception import is_submission_request
@@ -479,6 +481,7 @@ class GatedSession:
         self._refs: dict[str, _Ref] = {}
         self._gate_open = False
         self._blocked_navigations: list[str] = []
+        self._refused_links: list[str] = []
         self._account_in_use: PortalAccount | None = None
         self._blocked_submissions: list[str] = []
         self._blocked_writes: list[str] = []
@@ -596,14 +599,25 @@ class GatedSession:
 
     @property
     def refused_hosts(self) -> list[str]:
-        """Each host a top-level navigation or redirect was refused for, oldest first
-        (the browser's own record; the ``site_not_allowed`` park names one, ADR-0005)."""
+        """Each host a top-level navigation or redirect was refused for, oldest first,
+        then each host a link click was refused for when that host is where an apply
+        flow goes (the employer's tenant on a hiring platform, or a domain with the
+        employer's name). The browser's own record; the ``site_not_allowed`` park names
+        one (ADR-0005)."""
         hosts: list[str] = []
-        for url in self._blocked_navigations:
+        for url in [*self._blocked_navigations, *self._refused_links]:
             host = host_of(url)
             if host and host not in hosts:
                 hosts.append(host)
         return hosts
+
+    def _note_refused_link(self, href: str) -> None:
+        """Keep a refused link's host when an apply flow would go there (see
+        :attr:`refused_hosts`); any other link (a policy page, social media) is not
+        a reason the job stopped."""
+        host = host_of(href)
+        if host and (on_job_platform(host) or same_owner(host, host_of(self._job.apply_url))):
+            self._refused_links.append(href[:300])
 
     def _account_host(self, host: str) -> str:
         """Where the account for a sign-in on ``host`` is kept. An employer with a whole
@@ -1419,6 +1433,7 @@ class GatedSession:
                 )
             href = facts.href or ""
             if href.lower().startswith(("http://", "https://")) and not self._pin.allows_url(href):
+                self._note_refused_link(href)
                 raise _Refused(
                     GateRefusalCode.OFF_DOMAIN_NAVIGATION, f"link to {host_of(href)} is not pinned"
                 )
@@ -1578,6 +1593,7 @@ class GatedSession:
             self._refuse_untraced(hit.name)
         href = (hit.href or "") if hit is not None else ""
         if href.lower().startswith(("http://", "https://")) and not self._pin.allows_url(href):
+            self._note_refused_link(href)
             raise _Refused(
                 GateRefusalCode.OFF_DOMAIN_NAVIGATION, f"link to {host_of(href)} is not pinned"
             )

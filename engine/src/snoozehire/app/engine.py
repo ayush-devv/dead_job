@@ -542,6 +542,8 @@ def build_engine(
         data_root=members_root,
         approvals=approvals,
         live=live,
+        # A job that waited on a question the member's answers now give runs again.
+        answers=answers.for_member,
         audit=audit,
         notifier=notifier,
         clock=clock,

@@ -21,7 +21,13 @@ from pathlib import Path
 
 from pydantic import AwareDatetime, Field
 
-from snoozehire.browser.hosts import employer_domain, host_matches, host_of, is_loopback_host
+from snoozehire.browser.hosts import (
+    employer_domain,
+    host_matches,
+    host_of,
+    is_loopback_host,
+    on_job_platform,
+)
 from snoozehire.contracts._base import ContractModel, MemberId, utc_now
 from snoozehire.mail.domains import registrable_domain
 from snoozehire.profile.store import VersionedJsonStore
@@ -77,6 +83,8 @@ def approvable_domain(host: str) -> str | None:
         return None  # an IP address, or a public suffix on its own
     if any(host_matches(host, never) for never in _NEVER):
         return None
+    if on_job_platform(host):
+        return host  # one employer's tenant on a hiring platform, never the platform
     return employer_domain(host) or host
 
 
@@ -99,16 +107,23 @@ def _owner_label(domain: str) -> str:
 
 def auto_allowable(host: str, apply_url: str) -> str | None:
     """The domain approve-once may allow **without asking** (the opt-in
-    ``autonomy.allow_employer_domains``), or None. Every condition must hold:
+    ``autonomy.allow_employer_domains``), or None. Either:
 
-    * the employer's apply host has a whole domain of its own (not a tenant on an ATS or
-      a platform), and so does the refused host (not a shared sign-in service);
-    * both domains carry the same name (``example.jobs`` and ``example.dev``), at least 4
-      letters long and not a generic word (``jobs``, ``login``, ``careers``...);
-    * it is not the employer's own domain again (that one is pinned already).
+    * **the employer's own other domain.** The employer's apply host has a whole domain
+      of its own (not a tenant on an ATS or a platform), and so does the refused host
+      (not a shared sign-in service). Both domains carry the same name (``example.jobs``
+      and ``example.dev``), at least 4 letters long and not a generic word (``jobs``,
+      ``login``, ``careers``...), and the refused domain is not the employer's own
+      domain again (that one is pinned already);
+    * **the employer's tenant on a hiring platform** (``acme.taleo.net``,
+      ``career2.sapsf.com``: :func:`~snoozehire.browser.hosts.on_job_platform`), where an
+      employer's apply flow normally goes. Only that exact host is allowed, never the
+      platform.
 
-    The host itself comes from the browser's record of refused navigations, never from
-    a model's words (S3)."""
+    The host itself comes from the browser's record of refused navigations and links,
+    never from a model's words (S3)."""
+    if on_job_platform(host.strip().strip(".").lower()):
+        return approvable_domain(host)
     domain = approvable_domain(host)
     widened = employer_domain(host.strip().strip(".").lower())
     apply_host = host_of(apply_url)

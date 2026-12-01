@@ -26,6 +26,7 @@ from snoozehire.contracts.driver import BrainDriver
 from snoozehire.contracts.jobs import JobPosting, OpportunityStore
 from snoozehire.contracts.policy import AuditSink, PolicyService
 from snoozehire.contracts.resume import (
+    AnswerProvider,
     FactBankProvider,
     JdExtractor,
     OutputFormat,
@@ -158,6 +159,10 @@ class JobServices:
 
     live: LiveBoard | None = None
     """The console's live view of each job's steps (in memory); None: not published."""
+
+    answers: Callable[[MemberId], AnswerProvider] | None = None
+    """Each member's answers (the same the form filling uses): a job that waited on a
+    question they now answer runs again on its own (:mod:`.revive`); None: never."""
 
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""

@@ -434,3 +434,20 @@ async def test_select_never_presses_a_step_button(harness: Harness) -> None:
     # Still on step 1: Next was never pressed.
     assert await session.page.locator("#step1").count() == 1
     assert await session.page.locator("#step2").count() == 0
+
+
+async def test_a_refused_link_to_a_hiring_platform_is_offered_for_allowing(
+    harness: Harness,
+) -> None:
+    """Seen live: the Apply link of an employer's job page pointed to its tenant on a
+    hiring platform (``acme.taleo.net``); the browser refused the click before any
+    navigation, so the job parked as "low confidence" with nothing to allow. The host is
+    kept now, so the park can name it (and approve-once may allow it on its own). A
+    refused link to anywhere else (a policy page) is not a reason the job stopped."""
+    session = await harness.open("pages/offsite_links.html")
+    privacy = await session.act(_click("css=#privacy"))
+    assert privacy.refused is GateRefusalCode.OFF_DOMAIN_NAVIGATION, privacy
+    assert session.refused_hosts == []
+    apply = await session.act(_click("css=#apply"))
+    assert apply.refused is GateRefusalCode.OFF_DOMAIN_NAVIGATION, apply
+    assert session.refused_hosts == ["acme.taleo.net"]

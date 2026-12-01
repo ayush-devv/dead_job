@@ -34,6 +34,7 @@ from snoozehire.contracts.jobs import LifecycleState, Opportunity
 from snoozehire.contracts.policy import ModuleName
 
 from .lanes import Lane
+from .revive import revive_answerable
 from .services import JobServices
 from .windows import window_open
 from .workflow import JobRunReport
@@ -334,6 +335,7 @@ class Ticker:
     async def _apply_tick(
         self, member_id: MemberId, config: SnoozeHireConfig, run_id: str
     ) -> ModuleTickReport:
+        await revive_answerable(self._s, member_id)  # questions answerable by now
         due = await due_opportunities(self._s, member_id, config.caps.applications_per_day)
         await self.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         enqueued: list[str] = []

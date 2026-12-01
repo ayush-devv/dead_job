@@ -233,15 +233,32 @@ of its domains (An employer's Apply goes from `example.jobs` to a sign-in servic
 example.jobs and continue". The approval holds for that employer's jobs only and is
 listed on the **Settings** page, where you can remove it.
 
-With `allow_employer_domains: true` the engine allows such a domain itself, tells you,
-and continues the job, but only when all of these hold:
+With `allow_employer_domains: true` the engine allows such a site itself, tells you, and
+continues the job, in two cases:
 
-- the employer's apply site is a domain of its own (not a tenant on a job platform);
-- the new domain carries the same name (`example.jobs` and `example.dev`);
-- the name has at least 4 letters and is not a generic word (`jobs`, `login`, `careers`);
-- the new domain is not a shared sign-in service (Okta, Auth0, Microsoft, Google...).
+- **The employer's own other domain.** All of these must hold:
+  - the employer's apply site is a domain of its own (not a tenant on a job platform);
+  - the new domain carries the same name (`example.jobs` and `example.dev`);
+  - the name has at least 4 letters and is not a generic word (`jobs`, `login`, `careers`);
+  - the new domain is not a shared sign-in service (Okta, Auth0, Microsoft, Google...).
+- **The employer's own tenant on a hiring platform**, where apply flows normally go:
+  SuccessFactors (`career2.sapsf.com`), Taleo (`acme.taleo.net`), Workday, iCIMS,
+  Greenhouse, Lever, Oracle Cloud and similar. Only that exact host is allowed, never
+  the whole platform, and also when the browser stopped a click on the Apply link
+  before the page changed.
 
-Anything else still waits for your click.
+Anything else still waits for your click. Approving a hiring-platform site by hand also
+allows only that exact host.
+
+### Jobs that wait on a question
+
+A job stops as "needs answer" when a required field has no answer in your profile or
+saved answers. Answer it once in **Needs attention** and it is saved for every later
+job. Some of these jobs also clear without you: before each apply run, the engine checks
+every such job, and if your answers now give the question (because you answered it for
+another job, edited your profile, or a fix taught the engine to read it from your
+details), the job runs again by itself. Each job gets one such try per day. **Try again**
+reruns a job without saving an answer.
 
 ### Portal accounts (BF4, B3, B5)
 

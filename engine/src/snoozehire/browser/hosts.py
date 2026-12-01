@@ -28,6 +28,7 @@ from snoozehire.mail.domains import registrable_domain
 from snoozehire.mail.otp import SHARED_HOST_DOMAINS
 
 __all__ = [
+    "JOB_PLATFORM_DOMAINS",
     "KNOWN_ATS_HOSTS",
     "PATH_TENANT_HOSTS",
     "HostPin",
@@ -37,7 +38,9 @@ __all__ = [
     "host_matches",
     "host_of",
     "is_loopback_host",
+    "on_job_platform",
     "pins_for_job",
+    "same_owner",
     "tenant_of",
 ]
 
@@ -76,6 +79,52 @@ _SUBDOMAIN_TENANTS: dict[str, str] = {
     "workable.com": "workable",
 }
 """Multi-tenant ATS domains whose first host label names the company (suffix -> family)."""
+
+JOB_PLATFORM_DOMAINS: tuple[str, ...] = (
+    "sapsf.com",
+    "sapsf.eu",
+    "successfactors.com",
+    "successfactors.eu",
+    "oraclecloud.com",
+    "taleo.net",
+    "myworkdayjobs.com",
+    "myworkday.com",
+    "myworkdaysite.com",
+    "icims.com",
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "smartrecruiters.com",
+    "workable.com",
+    "jobvite.com",
+    "avature.net",
+    "brassring.com",
+    "phenompeople.com",
+    "eightfold.ai",
+    "darwinbox.in",
+    "darwinbox.com",
+    "zohorecruit.com",
+    "zohorecruit.in",
+    "freshteam.com",
+    "turbohire.co",
+    "bamboohr.com",
+    "recruitee.com",
+    "teamtailor.com",
+    "breezy.hr",
+    "personio.de",
+    "personio.com",
+    "keka.com",
+    "pinpointhq.com",
+    "comeet.com",
+    "applytojob.com",
+    "dayforcehcm.com",
+    "csod.com",
+    "ultipro.com",
+)
+"""Hiring platforms that host many employers' application sites, one tenant host each
+(``career2.sapsf.com``, ``acme.taleo.net``). An employer's apply flow moving to one of
+them is ordinary; approve-once keeps the exact tenant host, never the whole platform
+(see :func:`on_job_platform`)."""
 
 _NOT_A_TENANT = frozenset({"", "api", "embed", "j", "oneclick-ui", "static", "assets"})
 _GENERIC_LABELS = frozenset({"www", "apply", "jobs", "careers"})
@@ -211,6 +260,28 @@ def employer_domain(apply_host: str) -> str | None:
     if any(host_matches(domain, d) or host_matches(d, domain) for d in ats_domains):
         return None
     return domain
+
+
+def on_job_platform(host: str) -> bool:
+    """True for one employer's tenant host on a hiring platform (``acme.taleo.net``,
+    ``career2.sapsf.com``): a subdomain of :data:`JOB_PLATFORM_DOMAINS`, never the
+    platform's own bare domain or ``www``."""
+    host = host.strip().strip(".").lower()
+    for domain in JOB_PLATFORM_DOMAINS:
+        if host.endswith("." + domain):
+            tenant = host[: -len(domain) - 1]
+            return bool(tenant) and tenant != "www"
+    return False
+
+
+def same_owner(host: str, apply_host: str) -> bool:
+    """True when ``host``'s registrable domain carries the name of the employer's own
+    domain (``example.dev`` for ``www.example.jobs``); False without an employer domain."""
+    site = employer_domain(apply_host) if apply_host else None
+    domain = registrable_domain(host) if host else None
+    if site is None or domain is None:
+        return False
+    return domain.split(".", 1)[0] == site.split(".", 1)[0]
 
 
 def pins_for_job(

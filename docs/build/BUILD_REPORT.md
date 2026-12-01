@@ -545,6 +545,14 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Proposals unchanged.** The X6 adapter and playbook proposals stay review-only.
   - Tests: `engine/tests/spine/test_lessons.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
+- **Fewer jobs wait on the member.**
+  - **Hiring-platform tenants are allowed without asking.** Seen live: one employer's apply flow went to `career2.sapsf.com`, and another employer's Apply link pointed to `acme.taleo.net`. `on_job_platform` (SuccessFactors, Taleo, Workday, iCIMS, Greenhouse, Lever, Oracle Cloud and about 30 others, subdomains only, never `www`) feeds two rules:
+    - `approvable_domain` keeps such a host exact, where it used to widen to e.g. `sapsf.com`;
+    - `auto_allowable` allows it under `allow_employer_domains`, and the workflow reruns the job at once.
+  - **A refused link is a reason too.** That click was refused before any navigation, so the park said "low confidence" with nothing to allow. `GatedSession` now also records refused links, but only to a hiring-platform tenant or to a domain carrying the employer's name, never a policy or social page. `refused_hosts` lists them, so the park names the site and approve-once can allow it.
+  - **Questions answerable by now (`spine/revive.py`).** Before each apply run (scheduled and Run now), every `needs_answer` job whose question the member's answers now give is unparked: the same provider the form filling uses, once per job, question and day, kept in memory. `JobServices.answers` carries the provider.
+  - **Try again** in Needs attention reruns a `needs_answer` job without saving an answer.
+  - Tests: `engine/tests/spine/test_approvals.py`, `engine/tests/spine/test_revive.py`, `engine/tests/console/test_try_again.py`, and one in `engine/tests/browser/test_session_round2.py`.
 - **A 60-option cap on questions made a LinkedIn country-code select unanswerable.** Seen live: the required "Phone country code" select on LinkedIn Easy Apply lists about 250 countries, and "India (+91)" comes around the 100th. `FormField.question()` cut options at 60, so the answer provider never saw it, and the job parked as `needs_answer`. Questions now keep up to 500 options. Checked on the saved page with the member's profile: the provider answers "India (+91)".
 - **The live view (`/live`): the engine at work as an isometric 3D city.**
   - **The page:**

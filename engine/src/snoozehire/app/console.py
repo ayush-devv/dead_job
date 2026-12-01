@@ -94,6 +94,7 @@ from snoozehire.profile.ai_import import AiProposal, RejectedFact, add_ai_facts
 from snoozehire.profile.importer import ImportResult
 from snoozehire.profile.readers import SourceLine
 from snoozehire.server.keepawake import KeepAwakeController
+from snoozehire.spine.revive import revive_answerable
 from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
@@ -407,6 +408,7 @@ class EngineRunController:
 
     async def _apply_all(self, member_id: MemberId, run_id: str) -> bool:
         store = self._engine.store
+        await revive_answerable(self._engine.services, member_id)  # answerable by now
         due = await store.list_for_member(member_id, states=_APPLY_STATES, parked=False)
         await self._ticker.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         for opp in due:
