@@ -32,6 +32,7 @@ from snoozehire.adapters.base import (
 )
 from snoozehire.browser.hosts import employer_domain, host_matches, host_of
 from snoozehire.browser.learning import ProposalWriter, TracedSession
+from snoozehire.browser.posting import closed_notice
 from snoozehire.browser.services import ObservedSession, RefusedNavigations
 from snoozehire.browser.values import KnownValues, TracesAnswers
 from snoozehire.contracts._base import MemberId
@@ -354,6 +355,15 @@ class RecordingSession:
         except Parked as exc:
             self.record.engine_parks.append(exc.info)
             raise
+
+    async def closed_notice(self, portal: PortalKind) -> str | None:
+        """BF1: the "no longer accepting applications" phrase the current page shows,
+        read straight from the gated session (never refused, never raises)."""
+        try:
+            html = await self._inner.html()
+        except Exception:  # a check must never change an outcome by failing
+            return None
+        return closed_notice(html, portal)
 
     async def keep_evidence(self, label: str) -> list[EvidenceRef]:
         """BF3: the masked step trace, a screenshot and the page of a run that ended
@@ -746,7 +756,7 @@ class AgentApplyExecutor:
         went into the site's lessons for the next run. Skipped after a clean submit on a
         site that already has lessons. Never changes the outcome: any failure here is
         logged and dropped."""
-        if self._lessons is None or site is None or traced is None:
+        if self._lessons is None or site is None or traced is None or _closed(outcome):
             return
         steps = trace_lines(list(traced.trace))
         if outcome.status is ApplyStatus.SUBMITTED and current:
@@ -823,6 +833,7 @@ class AgentApplyExecutor:
                         if found not in record.engine_parks:
                             record.engine_parks.append(found)
                 kept: list[EvidenceRef] = []
+                closed: str | None = None
                 submitted = (
                     recorder.submit_status in _SUBMIT_SEEN
                     or bool(record.unplanned)
@@ -830,7 +841,16 @@ class AgentApplyExecutor:
                 )
                 if not submitted:
                     kept = await recorder.keep_evidence(f"end-of-run-{tier.value}")
+                    closed = await recorder.closed_notice(job.portal)
             outcome = outcome_from_run(record, result, recorder)
+            if closed is not None and outcome.status in {ApplyStatus.PARKED, ApplyStatus.FAILED}:
+                # BF1: the page itself says the posting is closed (seen live: a careers
+                # site drew "no longer accepting applications" with JavaScript, which the
+                # posting check's plain fetch never saw). Closed, not a park.
+                outcome = ApplyOutcome(
+                    status=ApplyStatus.CLOSED,
+                    reason=f"the posting page says {closed!r} (BF1)",
+                )
             if kept:
                 outcome = outcome.model_copy(update={"evidence": [*outcome.evidence, *kept]})
         except Parked as exc:
@@ -1071,3 +1091,8 @@ class AdapterApplyExecutor:
         # a real confirmation, so it never upgrades the outcome. The job is parked for
         # a re-check and the member confirms it.
         return await adapter.submit(ctx)
+
+
+def _closed(outcome: ApplyOutcome) -> bool:
+    """A closed posting teaches nothing about how the site works."""
+    return outcome.status is ApplyStatus.CLOSED

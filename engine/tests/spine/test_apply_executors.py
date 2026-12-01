@@ -823,3 +823,21 @@ async def test_a_submitted_run_keeps_no_extra_end_of_run_evidence(job: ApplyJob)
     outcome = await t2.executor.apply(job, driver=t2.driver(GET_JOB, SUBMIT))
     assert outcome.status is ApplyStatus.SUBMITTED
     assert not any("end-of-run" in e.path for e in outcome.evidence)
+
+
+class _ClosedPage(FakeSession):
+    """A careers page that drew "no longer accepting applications" with JavaScript."""
+
+    async def html(self) -> str:
+        return "<main><p>This job is no longer accepting applications.</p></main>"
+
+
+async def test_a_page_that_says_the_job_is_closed_ends_the_run_closed(job: ApplyJob) -> None:
+    """BF1, seen live: the model parked a job whose page said it was closed (the posting
+    check's plain fetch could not see the notice). The engine reads it at the end."""
+    sessions = FakeSessions(lambda j: _ClosedPage(j.member_id, j.opportunity_id))
+    t2 = Tier2(sessions)
+    park = ToolCall(ToolName.PARK_JOB, {"reason": "low_confidence", "detail": "no form"})
+    outcome = await t2.executor.apply(job, driver=t2.driver(GET_JOB, OBSERVE, park))
+    assert outcome.status is ApplyStatus.CLOSED
+    assert "no longer accepting applications" in outcome.reason

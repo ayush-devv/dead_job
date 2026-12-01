@@ -34,6 +34,7 @@ __all__ = [
     "PostingCheck",
     "PostingStatus",
     "check_posting_open",
+    "closed_notice",
     "closed_signs_for",
 ]
 
@@ -97,6 +98,18 @@ def _text_of(html: str) -> str:
     text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     return " ".join(text.split())
+
+
+def closed_notice(html: str, portal: PortalKind) -> str | None:
+    """The "no longer accepting applications" phrase a rendered page shows (BF1), or
+    None. For a page the browser rendered: some careers sites draw the notice with
+    JavaScript, so a plain fetch of the page never sees it."""
+    text = _text_of(html)[:50_000]
+    for sign in closed_signs_for(portal):
+        match = sign.search(text)
+        if match is not None:
+            return match.group(0)
+    return None
 
 
 async def check_posting_open(

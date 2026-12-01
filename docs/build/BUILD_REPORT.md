@@ -507,6 +507,8 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - The site is remembered for later jobs.
     - The browser goes back to the background when idle.
     - The profile allows one browser, so the mode only changes while no session or tab is open. When the browser is busy, the job parks as before.
+    - **Checked live.** The refusing site's job opened in the visible window. Its page then said "This job is no longer accepting applications": the job had closed after discovery, and the end-of-run screenshot showed it.
+    - **Closed notices on rendered pages.** The site drew that notice with JavaScript, so the posting check's plain fetch never saw it. An AI run that ends without a submit now reads the closed-job phrases on the page itself (`browser.posting.closed_notice`) and ends `closed`, not parked. No site lesson is written for it.
   - Checked: the same page loads (HTTP 200) in a headed Chromium.
 - **Self-learning site lessons (`spine/lessons.py`).** After every tier-2 run, a tool-less review step keeps at most 8 one-line lessons per site. A site is the employer's domain, the ATS family, or `linkedin`. The next run on that site gets them.
   - **Lessons are hints, never rules.** They reach the run as untrusted data. Code removes links, email addresses and code-like tokens and drops override-like text. Every change is a new version, and `FileLessonStore.rollback` restores the previous one. Instructions, tools, pinned hosts, honesty and the submit gate stay in code, out of the loop's reach.
