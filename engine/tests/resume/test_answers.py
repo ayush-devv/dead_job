@@ -3,6 +3,7 @@ provider (ON3, ON8, BF10, BF11), plus the lookup_answer tool handler (TM2)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -624,6 +625,69 @@ async def test_lookup_reads_a_colon_label_for_how_you_heard() -> None:
     assert result.found
     assert result.answer is not None
     assert result.answer.value == "LinkedIn"
+
+
+# Two lookup_answer calls a live run sent on a SuccessFactors account form, recovered
+# from their audit digests: dropdowns named by ref, without their options, one of them
+# reworded by the model ("Country/Region Code (phone)" for "Country/Region Code:").
+_RESIDENCE_CALL = {
+    "text": "Country/Region of Residence",
+    "field_type": "select",
+    "target": "e18",
+    "required": True,
+    "key": "country",
+}
+_PHONE_CODE_CALL = {
+    "text": "Country/Region Code (phone)",
+    "field_type": "select",
+    "target": "e16",
+    "required": True,
+    "key": "phone_country_code",
+}
+_SHOWN = {
+    "e16": ("Country/Region Code:", ["- Select -", "Iceland (+354)", "India (+91)", "Iran (+98)"]),
+    "e18": ("Country/Region of Residence:", ["- Select -", "Iceland", "India", "Indonesia"]),
+    "e20": ("Notification:", ["- Select -"]),
+}
+
+
+def _lookup_handler(*, page: bool) -> LookupAnswerHandler:
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return provider()
+
+    def field_choices(context: ToolContext, ref: str) -> tuple[str, list[str]] | None:
+        del context
+        return _SHOWN.get(ref)
+
+    return LookupAnswerHandler(providers, field_choices=field_choices if page else None)
+
+
+async def _value(handler: LookupAnswerHandler, call: Mapping[str, object]) -> object:
+    question = ScreeningQuestion.model_validate(call)
+    result = await handler(ctx(), LookupAnswerInput(question=question))
+    return result.answer.value if result.answer is not None else None
+
+
+async def test_a_dropdown_asked_by_ref_gets_its_options_from_the_page() -> None:
+    """Seen live: both dropdowns parked the job although the member's country answers
+    them; the options the page showed now come from the run's own snapshot."""
+    handler = _lookup_handler(page=True)
+    assert await _value(handler, _RESIDENCE_CALL) == "India"
+    assert await _value(handler, _PHONE_CODE_CALL) == "India (+91)"
+
+
+async def test_a_dropdown_without_options_from_the_page_keeps_the_safe_answers() -> None:
+    """No page snapshot, an unknown ref, or a list of placeholders only: the country is
+    still given as free text (chosen by its label on the page), and the ambiguous
+    "Country/Region Code" is still asked, never typed as "+91"."""
+    for handler in (_lookup_handler(page=False), _lookup_handler(page=True)):
+        unknown = {**_PHONE_CODE_CALL, "target": "e99"}
+        placeholders = {**_PHONE_CODE_CALL, "target": "e20"}
+        assert await _value(handler, {**_RESIDENCE_CALL, "target": "e99"}) == "India"
+        assert await _value(handler, unknown) is None
+        assert await _value(handler, placeholders) is None
+    assert await _value(_lookup_handler(page=False), _PHONE_CODE_CALL) is None
 
 
 @pytest.mark.parametrize("text", ["Country/Region of Citizenship", "Nationality"])

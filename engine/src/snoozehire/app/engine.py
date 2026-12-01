@@ -472,9 +472,14 @@ def build_engine(
     register_spine_tools(registry, runs)
     register_browser_tools(registry, RunSessionProvider(runs))
     # QA1/S2: every answer lookup_answer gives a run is recorded on it, so the gated
-    # session can refuse a value the model typed that no answer gave.
+    # session can refuse a value the model typed that no answer gave. A dropdown asked
+    # about by its ref gets its options from the run's own last observe (TM9).
     register_profile_tools(
-        registry, answers.lookup, on_answer=runs.record_answer, found_on=runs.found_on
+        registry,
+        answers.lookup,
+        on_answer=runs.record_answer,
+        found_on=runs.found_on,
+        field_choices=runs.field_choices,
     )
     tool_server = EngineToolServer(
         registry,

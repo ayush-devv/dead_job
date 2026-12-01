@@ -6,12 +6,15 @@ cannot make a run read another member's answers. No answer means
 ``found=False``: the run parks the job as ``needs_answer``; it never guesses. An
 optional ``on_miss`` callback records the question so the member is asked once (ON8);
 an optional ``on_answer`` callback records every answer given, so the browser can refuse
-values a run types that no answer gave (QA1, S2).
+values a run types that no answer gave (QA1, S2). An optional ``field_choices``
+callback hands over a dropdown's options from the run's own page snapshot when the
+question names the dropdown by its ref but leaves its options out.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Iterator
 
 from snoozehire.contracts.errors import ToolAuthError
 from snoozehire.contracts.resume import (
@@ -35,6 +38,7 @@ from .qa_bank import question_key
 
 __all__ = [
     "AnswerRecorder",
+    "FieldChoices",
     "JobSourceLookup",
     "LookupAnswerHandler",
     "MissRecorder",
@@ -44,6 +48,10 @@ __all__ = [
 
 _CUT_OPTIONS = 60
 """An option list this long may have been cut short by an older page snapshot."""
+
+_CHOICE_FIELDS = frozenset({FieldType.SELECT, FieldType.RADIO, FieldType.MULTISELECT})
+_PLACEHOLDER = re.compile(r"^[\W_]*(?:(?:please\s+)?(?:select|choose)\b.*)?$", re.IGNORECASE)
+"""An option that only asks for a choice: "- Select -", "Please select", "--"."""
 
 type ProviderFactory = Callable[[str], Awaitable[AnswerProvider | None]]
 """Returns the answer provider of one member (or None before setup)."""
@@ -57,6 +65,13 @@ type AnswerRecorder = Callable[[ToolContext, str, AnswerValue], Awaitable[None]]
 type JobSourceLookup = Callable[[ToolContext], str | None]
 """Where the engine found the calling run's job (``derived.found_on``), or None."""
 
+type FieldChoices = Callable[[ToolContext, str], tuple[str, list[str]] | None]
+"""The label and options the calling run's page last showed for an element ref."""
+
+
+def _has_choices(question: ScreeningQuestion) -> bool:
+    return any(not _PLACEHOLDER.match(o.strip()) for o in question.options)
+
 
 class LookupAnswerHandler:
     """Handler for :data:`~snoozehire.contracts.tools.ToolName.LOOKUP_ANSWER`."""
@@ -68,11 +83,13 @@ class LookupAnswerHandler:
         on_miss: MissRecorder | None = None,
         on_answer: AnswerRecorder | None = None,
         found_on: JobSourceLookup | None = None,
+        field_choices: FieldChoices | None = None,
     ) -> None:
         self._providers = providers
         self._on_miss = on_miss
         self._on_answer = on_answer
         self._found_on = found_on
+        self._field_choices = field_choices
 
     async def __call__(self, ctx: ToolContext, args: LookupAnswerInput, /) -> LookupAnswerOutput:
         """Answer ``args.question`` for the token's member only (TM2)."""
@@ -82,12 +99,12 @@ class LookupAnswerHandler:
         member_id = ctx.claims.member_id
         provider = await self._providers(member_id)
         question = plain_question(args.question)
-        answer = None if provider is None else await provider.answer(question, country=args.country)
-        if answer is None and provider is not None and len(question.options) >= _CUT_OPTIONS:
-            # Seen live: a country list the page snapshot cut short has no "India"; the
-            # member's answer, free of the cut list, is chosen by its label on the page.
-            free = question.model_copy(update={"options": [], "field_type": FieldType.TEXT})
-            answer = await provider.answer(free, country=args.country)
+        answer: Answer | None = None
+        if provider is not None:
+            for attempt in self._attempts(ctx, question):
+                answer = await provider.answer(attempt, country=args.country)
+                if answer is not None:
+                    break
         if answer is None and self._found_on is not None:
             # "How did you hear about us?": where the engine found this job (a fact).
             value = source_answer(question, self._found_on(ctx))
@@ -105,6 +122,41 @@ class LookupAnswerHandler:
             await self._on_answer(ctx, args.question.text, answer.value)
         return LookupAnswerOutput(found=True, answer=answer)
 
+    def _attempts(
+        self, ctx: ToolContext, question: ScreeningQuestion
+    ) -> Iterator[ScreeningQuestion]:
+        """The question as asked, then (each only when the one before found nothing):
+
+        * a dropdown asked about by its ref without its options (seen live: the model
+          sent "Country/Region of Residence" as a select with ``target`` and no options):
+          with the options the run's page showed, under the model's wording and then
+          under the page's own label;
+        * a dropdown whose options are still unknown (a custom list that renders only
+          when opened) or long enough to have been cut short: as free text, so the
+          member's answer is chosen by its label on the page or refused there.
+        """
+        yield question
+        if question.field_type in _CHOICE_FIELDS and not _has_choices(question):
+            shown = self._shown(ctx, question.target)
+            if shown is not None:
+                label, options = shown
+                question = question.model_copy(update={"options": options})
+                yield question
+                relabelled = plain_question(question.model_copy(update={"text": label}))
+                if label.strip() and relabelled.text != question.text:
+                    yield relabelled
+        unknown = question.field_type in _CHOICE_FIELDS and not _has_choices(question)
+        if unknown or len(question.options) >= _CUT_OPTIONS:
+            yield question.model_copy(update={"options": [], "field_type": FieldType.TEXT})
+
+    def _shown(self, ctx: ToolContext, target: str | None) -> tuple[str, list[str]] | None:
+        if self._field_choices is None or not target:
+            return None
+        shown = self._field_choices(ctx, target)
+        if shown is None or not any(not _PLACEHOLDER.match(o.strip()) for o in shown[1]):
+            return None
+        return shown
+
 
 def register_tools(
     registry: ToolRegistry,
@@ -113,9 +165,16 @@ def register_tools(
     on_miss: MissRecorder | None = None,
     on_answer: AnswerRecorder | None = None,
     found_on: JobSourceLookup | None = None,
+    field_choices: FieldChoices | None = None,
 ) -> None:
     """Register the resume module's tool handlers (``lookup_answer``) with the spine."""
     registry.register(
         ToolName.LOOKUP_ANSWER,
-        LookupAnswerHandler(providers, on_miss=on_miss, on_answer=on_answer, found_on=found_on),
+        LookupAnswerHandler(
+            providers,
+            on_miss=on_miss,
+            on_answer=on_answer,
+            found_on=found_on,
+            field_choices=field_choices,
+        ),
     )

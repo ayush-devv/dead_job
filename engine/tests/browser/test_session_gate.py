@@ -39,6 +39,25 @@ async def test_observe_marks_submit_controls(harness: Harness) -> None:
     assert snapshot.url.startswith("http://127.0.0.1")
 
 
+async def test_observe_keeps_each_dropdowns_options_by_ref(harness: Harness) -> None:
+    """``lookup_answer`` reads a dropdown's options by ref when the model leaves them
+    out; they are what this observe showed, and a new observe replaces them."""
+    from snoozehire.browser.session import GatedSession
+
+    session = await harness.open("pages/form.html")
+    assert isinstance(session, GatedSession)
+    snapshot = await session.observe(ObserveInput())
+    notice = next(n for n in snapshot.nodes if n.name == "Notice period")
+    first = next(n for n in snapshot.nodes if n.name == "First name *")
+    assert session.field_choices(notice.ref) == ("Notice period", notice.options)
+    assert session.field_choices(first.ref) is None  # a text box has no options
+    assert session.field_choices("e999") is None
+    again = await session.observe(ObserveInput(max_nodes=1))
+    assert all(session.field_choices(n.ref) is None for n in again.nodes if not n.options)
+    if notice.ref not in {n.ref for n in again.nodes}:
+        assert session.field_choices(notice.ref) is None
+
+
 async def test_act_refuses_submit_and_never_posts(harness: Harness) -> None:
     session = await harness.open("pages/form.html")
     ref = await _ref(session, "Submit application")

@@ -32,6 +32,7 @@ from snoozehire.mcp import (
     register_spine_tools,
 )
 from tests.contracts.fakes import InMemoryAuditSink
+from tests.spine.browser_fakes import FakeSession
 
 
 class Clock:
@@ -375,6 +376,34 @@ async def test_other_members_token_cannot_reach_a_run() -> None:
     forged = asha.model_copy(update={"member_id": "ravi"})
     with pytest.raises(ToolAuthError):
         runs.get(ToolContext(claims=forged))
+
+
+class _ChoiceSession(FakeSession):
+    """A session that kept the options of one dropdown from its last observe."""
+
+    def field_choices(self, ref: str) -> tuple[str, list[str]] | None:
+        return ("Country/Region Code:", ["India (+91)"]) if ref == "e16" else None
+
+
+def test_field_choices_come_only_from_the_callers_own_session() -> None:
+    tokens = JobTokenService()
+    runs = ActiveRuns()
+    asha = tokens.issue("asha", "opp-1", [ToolName.LOOKUP_ANSWER]).claims
+    runs.open(asha, session=_ChoiceSession("asha", "opp-1"))
+    assert runs.field_choices(ToolContext(claims=asha), "e16") == (
+        "Country/Region Code:",
+        ["India (+91)"],
+    )
+    assert runs.field_choices(ToolContext(claims=asha), "e99") is None
+    # Another member's token, a session that keeps no snapshot, no session: nothing.
+    ravi = tokens.issue("ravi", "opp-1", [ToolName.LOOKUP_ANSWER]).claims
+    assert runs.field_choices(ToolContext(claims=ravi), "e16") is None
+    plain = tokens.issue("asha", "opp-2", [ToolName.LOOKUP_ANSWER]).claims
+    runs.open(plain, session=FakeSession("asha", "opp-2"))
+    assert runs.field_choices(ToolContext(claims=plain), "e16") is None
+    bare = tokens.issue("asha", "opp-3", [ToolName.LOOKUP_ANSWER]).claims
+    runs.open(bare)
+    assert runs.field_choices(ToolContext(claims=bare), "e16") is None
 
 
 def test_run_must_match_its_token() -> None:

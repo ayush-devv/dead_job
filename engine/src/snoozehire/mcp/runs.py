@@ -34,7 +34,7 @@ from snoozehire.contracts.tools import (
     ToolContext,
 )
 
-__all__ = ["ActiveRun", "ActiveRuns", "AnswerSink", "RunRecord"]
+__all__ = ["ActiveRun", "ActiveRuns", "AnswerSink", "ChoiceFields", "RunRecord"]
 
 
 @runtime_checkable
@@ -43,6 +43,15 @@ class AnswerSink(Protocol):
 
     def add_answer(self, question: str, value: AnswerValue) -> None:
         """Allow every form text of ``value``, the answer to ``question``."""
+        ...
+
+
+@runtime_checkable
+class ChoiceFields(Protocol):
+    """A session that remembers the dropdowns it last showed (``GatedSession``)."""
+
+    def field_choices(self, ref: str) -> tuple[str, list[str]] | None:
+        """The label and options the last ``observe`` showed for ``ref``, or None."""
         ...
 
 
@@ -132,6 +141,15 @@ class ActiveRuns:
             msg = "this run has no browser session"
             raise ToolAuthError(msg)
         return run.session
+
+    def field_choices(self, ctx: ToolContext, ref: str) -> tuple[str, list[str]] | None:
+        """The label and options of a dropdown the caller's own session last showed, or
+        None (no run for this token, no session, or no such dropdown; TM9)."""
+        try:
+            session = self.session(ctx)
+        except ToolAuthError:
+            return None
+        return session.field_choices(ref) if isinstance(session, ChoiceFields) else None
 
     async def record_answer(self, ctx: ToolContext, question: str, value: AnswerValue) -> None:
         """Add an answer ``lookup_answer`` returned to the caller's run (QA1); a call

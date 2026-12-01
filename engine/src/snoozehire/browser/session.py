@@ -479,6 +479,8 @@ class GatedSession:
         self._pages: set[Page] = {page}
         self._popups: list[Page] = []
         self._refs: dict[str, _Ref] = {}
+        self._choices: dict[str, tuple[str, list[str]]] = {}
+        """Label and options of each choice field in the last ``observe``, by ref."""
         self._gate_open = False
         self._blocked_navigations: list[str] = []
         self._refused_links: list[str] = []
@@ -1134,6 +1136,7 @@ class GatedSession:
                 with contextlib.suppress(PlaywrightError):
                     await ref.handle.dispose()
             self._refs.clear()
+            self._choices.clear()
             nodes: list[SnapshotNode] = []
             truncated = False
             for frame in self._page.frames:
@@ -1189,21 +1192,30 @@ class GatedSession:
             )
             if value and masked:
                 value = _MASK
-            nodes.append(
-                SnapshotNode(
-                    ref=ref,
-                    role=raw.role[:50],
-                    name=self._scrub(raw.name[:200]),
-                    value=self._scrub(value) if value else value,
-                    required=raw.required,
-                    disabled=raw.disabled,
-                    checked=raw.checked,
-                    options=[self._scrub(o) for o in raw.options[:300]],
-                    depth=raw.depth,
-                    submit_like=verdict.submit_like,
-                )
+            node = SnapshotNode(
+                ref=ref,
+                role=raw.role[:50],
+                name=self._scrub(raw.name[:200]),
+                value=self._scrub(value) if value else value,
+                required=raw.required,
+                disabled=raw.disabled,
+                checked=raw.checked,
+                options=[self._scrub(o) for o in raw.options[:300]],
+                depth=raw.depth,
+                submit_like=verdict.submit_like,
             )
+            nodes.append(node)
+            if node.options:
+                self._choices[ref] = (node.name, list(node.options))
         return nodes, truncated
+
+    def field_choices(self, ref: str) -> tuple[str, list[str]] | None:
+        """The label and options the last ``observe`` showed for ``ref``, or None.
+
+        Seen live: a model asks ``lookup_answer`` about a dropdown by its ref without
+        copying its options, so the member's answer cannot be matched to one. The engine
+        hands them over from its own snapshot (the same scrubbed text the model saw)."""
+        return self._choices.get(ref)
 
     async def extract(self, request: ExtractInput) -> ExtractOutput:
         """Structured fields from the page, deterministically (no model)."""

@@ -627,7 +627,13 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Notice period 0.** A notice of 0 picks an option such as "Immediately", "0 days" or "No notice" when the question offers one.
   - **Labels ending in a colon.** SuccessFactors ends every label with a colon ("Country/Region of Residence:"). The rules end at the label's words, so none of them matched: even "Country:" got no answer, while "Country" got the profile's country. `plain_question` removes a label's leading and trailing marks (`*`, `:`) once, where the answer provider and `lookup_answer` start, so every rule reads the words.
   - **"Country/Region Code".** On SuccessFactors this label sits next to "Phone Number:" and means the phone's calling code. It is answered only from options that offer the calling code ("India (+91)"). As free text, or with options like "IN", it could mean either kind of code, so the member is asked.
-  - Tests: `engine/tests/resume/test_answers.py`.
+  - **Dropdowns asked about without their options.** The audit digests of a live run showed the model sends a dropdown to `lookup_answer` by its ref (`target: "e18"`) with `field_type: select` and no options. It also reworded one label ("Country/Region Code (phone)"). No option could be matched, so the job parked on two questions the profile answers, twice. Now:
+    - the gated session keeps each choice field's label and options from its last `observe`, by ref (`field_choices`);
+    - `ActiveRuns.field_choices` reaches only the caller's own session (TM9), through a local protocol, so the `ApplySession` contract is unchanged;
+    - `lookup_answer` tries the question as asked, then with the options the page showed, then under the page's own label. A dropdown whose options are still unknown, or a long list, is asked as free text last, and the browser chooses the answer by its label or refuses it.
+
+    The one-option rule is unchanged: "Country/Region Code" is never typed as "+91".
+  - Tests: `engine/tests/resume/test_answers.py` (with the two calls recovered from the audit digests), `engine/tests/spine/test_mcp_tokens_registry.py`, `engine/tests/browser/test_session_gate.py`.
 - **Tests run in parallel.** `pytest` now runs on one worker per CPU core (pytest-xdist, `--dist worksteal`). The full offline suite (about 3,100 tests) went from about 6.5 minutes to about 1 minute on the maintainer's Mac. Every test already used `tmp_path` and port 0, so no test needed changing. `-m live` and `--pdb` still run in one process. `-n0` turns parallel runs off.
 
 ### 7.1 Fix before the live checklist
