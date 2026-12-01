@@ -1,0 +1,140 @@
+"""A site that drops the background (headless) browser opens in the standard, visible
+window instead (BrowserSessionFactory, headed_fallback). The browser is never disguised;
+the site is remembered, and the browser goes back to the background when idle."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+from snoozehire.app import sessions as sessions_module
+from snoozehire.app.sessions import BrowserSessionFactory, SessionServices
+from snoozehire.browser.settings import BrowserMode, BrowserSettings
+from snoozehire.contracts.adapters import ApplyJob
+from snoozehire.contracts.errors import HeadlessRefused
+from snoozehire.contracts.jobs import ParkReason
+from tests.browser.helpers import make_job
+from tests.contracts.fakes import InMemoryOpportunityStore, InMemoryPolicy
+
+REFUSING = "careers.globex.example"
+
+
+class FakeSession:
+    def __init__(self, runtime: FakeRuntime, job: ApplyJob) -> None:
+        self.runtime = runtime
+        self.job = job
+        self.closed = False
+
+    async def goto(self, url: str) -> None:
+        if self.runtime.headless and REFUSING in url:
+            raise HeadlessRefused(ParkReason.BOT_WALL, "refused the headless browser")
+        self.runtime.visited.append(url)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeRuntime:
+    started: ClassVar[list[FakeRuntime]] = []
+
+    def __init__(self, settings: BrowserSettings, **kwargs: Any) -> None:
+        self.settings = settings
+        self.visited: list[str] = []
+        self.stopped = False
+        self.busy = False
+
+    @property
+    def headless(self) -> bool:
+        return self.settings.headless
+
+    def idle(self) -> bool:
+        return not self.busy
+
+    async def start(self) -> None:
+        FakeRuntime.started.append(self)
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+    async def open_session(self, job: ApplyJob, deps: object) -> FakeSession:
+        return FakeSession(self, job)
+
+
+@pytest.fixture
+def factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BrowserSessionFactory:
+    FakeRuntime.started = []
+    monkeypatch.setattr(sessions_module, "BrowserRuntime", FakeRuntime)
+    settings = BrowserSettings(mode=BrowserMode.EPHEMERAL, headless=True, live=True)
+    services = SessionServices(
+        policy=InMemoryPolicy(),
+        store=InMemoryOpportunityStore(),
+        evidence_root=tmp_path / "evidence",
+        settings=settings,
+    )
+    return BrowserSessionFactory(services, data_dir=tmp_path)
+
+
+def _job(tmp_path: Path, host: str, opp: str) -> ApplyJob:
+    return make_job(f"https://{host}/apply/1", tmp_path, opportunity_id=opp, allowed_hosts=[host])
+
+
+async def test_a_refusing_site_opens_in_the_visible_browser(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    async with factory.open(_job(tmp_path, REFUSING, "opp-1")) as session:
+        assert isinstance(session, FakeSession)
+        assert not session.runtime.headless  # the standard, visible browser
+    first, visible = FakeRuntime.started
+    assert first.headless
+    assert first.stopped
+    assert visible.visited == [f"https://{REFUSING}/apply/1"]
+
+    # Remembered: the next job there opens visible at once (no headless attempt first).
+    async with factory.open(_job(tmp_path, REFUSING, "opp-2")) as again:
+        assert isinstance(again, FakeSession)
+        assert not again.runtime.headless
+    assert len(FakeRuntime.started) == 2
+
+    # Any other site goes back to the background once the browser is idle.
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-3")) as other:
+        assert isinstance(other, FakeSession)
+        assert other.runtime.headless
+    assert visible.stopped
+
+
+async def test_a_busy_browser_is_never_swapped_and_the_job_parks(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    runtime = await factory.runtime("asha")
+    assert isinstance(runtime, FakeRuntime)
+    runtime.busy = True  # another tab (a LinkedIn read) is in use
+    with pytest.raises(HeadlessRefused):
+        async with factory.open(_job(tmp_path, REFUSING, "opp-1")):
+            pass
+    assert FakeRuntime.started == [runtime]
+    assert not runtime.stopped
+
+
+async def test_the_member_can_turn_the_visible_fallback_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeRuntime.started = []
+    monkeypatch.setattr(sessions_module, "BrowserRuntime", FakeRuntime)
+    settings = BrowserSettings(
+        mode=BrowserMode.EPHEMERAL, headless=True, live=True, headed_fallback=False
+    )
+    factory = BrowserSessionFactory(
+        SessionServices(
+            policy=InMemoryPolicy(),
+            store=InMemoryOpportunityStore(),
+            evidence_root=tmp_path / "evidence",
+            settings=settings,
+        ),
+        data_dir=tmp_path,
+    )
+    with pytest.raises(HeadlessRefused):
+        async with factory.open(_job(tmp_path, REFUSING, "opp-1")):
+            pass
+    assert all(r.headless for r in FakeRuntime.started)

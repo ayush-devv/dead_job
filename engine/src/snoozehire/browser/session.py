@@ -64,11 +64,11 @@ from snoozehire.contracts.connectors import MailConnector, OtpRequest, PortalAcc
 from snoozehire.contracts.errors import (
     AdapterError,
     AutonomyDisabled,
-    Blocked,
     BudgetExceeded,
     DomainNotAllowed,
     FailureKind,
     GateRefusalCode,
+    HeadlessRefused,
     IdempotencyConflict,
     KillSwitchEngaged,
     ModulePaused,
@@ -941,10 +941,11 @@ class GatedSession:
                 if len(self._blocked_navigations) > before:
                     raise DomainNotAllowed(host_of(self._blocked_navigations[-1])) from exc
                 if self._settings.headless and _REFUSES_HEADLESS.search(exc.message):
-                    # BF5, §5.3: some sites drop the background browser's connection. Never
-                    # disguised to get past it; the job waits for the member instead of
-                    # retrying into the same refusal.
-                    raise Blocked(
+                    # BF5, §5.3: some sites drop the background browser's connection. It
+                    # is never disguised to get past that: the session factory opens the
+                    # job again in the standard, visible browser when it can, else the job
+                    # waits for the member instead of retrying into the same refusal.
+                    raise HeadlessRefused(
                         ParkReason.BOT_WALL,
                         f"{host_of(url)} refused the background (headless) browser",
                         action="apply by hand, or run the console without --headless",

@@ -482,6 +482,15 @@ class AutonomyConfig(ContractModel):
     account_creation: bool = True
     portal_sign_in: bool = True
     outreach_send: bool = True
+    allow_employer_domains: bool = Field(
+        default=False,
+        description=(
+            "Opt-in. When an employer's apply flow moves to another domain with the same "
+            "name (example.jobs -> example.dev), allow it for that employer without asking, "
+            "notify the member and list it on the settings page to remove. Shared sign-in "
+            "services and job platforms always wait for the member (ADR-0005)."
+        ),
+    )
 
     def allows(self, action: AutonomyAction) -> bool:
         """Return the switch for ``action``."""

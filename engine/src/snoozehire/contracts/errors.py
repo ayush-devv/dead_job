@@ -29,6 +29,7 @@ __all__ = [
     "FailureKind",
     "GateRefusalCode",
     "GateRefused",
+    "HeadlessRefused",
     "IdempotencyConflict",
     "InvalidStepOutput",
     "InvalidTransition",
@@ -153,6 +154,13 @@ class Blocked(Parked):
 
     code = "blocked"
     default_reason = ParkReason.BOT_WALL
+
+
+class HeadlessRefused(Blocked):
+    """The site dropped the background (headless) browser. The engine may open the job
+    again in the standard, visible browser (ADR-0005's default), never a disguised one."""
+
+    code = "headless_refused"
 
 
 class AccountHealthWarning(SnoozeHireError):

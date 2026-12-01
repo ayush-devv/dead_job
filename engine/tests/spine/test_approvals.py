@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from snoozehire.contracts.adapters import ApplyOutcome
+from snoozehire.contracts.adapters import ApplyOutcome, ApplyStatus
 from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.jobs import (
     ApplyRoute,
@@ -26,8 +26,9 @@ from snoozehire.spine.approvals import (
     FileSiteApprovals,
     approvable_domain,
     approval_site,
+    auto_allowable,
 )
-from snoozehire.spine.workflow import JobWorkflow
+from snoozehire.spine.workflow import JobRunStatus, JobWorkflow
 from tests.spine.browser_fakes import FakeSession
 from tests.spine.harness import Harness, submitted
 
@@ -176,3 +177,78 @@ async def test_the_workflow_pins_the_sites_allowed_for_the_employer(
     (job,) = h.executor.jobs
     assert job.allowed_hosts == ["www.example.jobs", "example.jobs", "example.dev"]
     assert job.approved_hosts == ["example.dev"]  # another employer's approval stays out
+
+
+# --------------------------------------------------------------------------- auto-allow
+
+
+@pytest.mark.parametrize(
+    ("host", "apply_url", "allowed"),
+    [
+        (IDP_HOST, "https://www.example.jobs/en/jobs/1", "example.dev"),
+        ("login.globex.co.uk", "https://careers.globex.com/job/1", "globex.co.uk"),
+        # Never without the member: a shared sign-in service, a look-alike name, an ATS
+        # tenant, a short or generic name, a big platform's login.
+        ("acme.okta.com", "https://careers.acme.com/job/1", None),
+        ("evil-example.dev", "https://www.example.jobs/x", None),
+        ("example.dev", "https://acme.wd5.myworkdayjobs.com/x", None),
+        ("hr.ibm.dev", "https://careers.ibm.com/x", None),
+        ("login.careers.dev", "https://www.careers.com/x", None),
+        ("accounts.google.com", "https://careers.google.com/x", None),
+        ("passport.example.jobs", "https://www.example.jobs/x", None),  # pinned already
+    ],
+)
+def test_what_is_allowed_without_asking(host: str, apply_url: str, allowed: str | None) -> None:
+    assert auto_allowable(host, apply_url) == allowed
+
+
+def _refused_outcome() -> ApplyOutcome:
+    return ApplyOutcome(
+        status=ApplyStatus.PARKED,
+        reason="the apply flow went to the identity service",
+        park=ParkInfo(
+            reason=ParkReason.SITE_NOT_ALLOWED,
+            detail="refused",
+            step="apply",
+            host=IDP_HOST,
+        ),
+    )
+
+
+@pytest.mark.parametrize("switched_on", [True, False])
+async def test_the_employers_own_domain_is_allowed_and_the_run_continues(
+    tmp_path: Path,
+    asha_config: SnoozeHireConfig,
+    asha_fact_bank: FactBank,
+    asha_profile: Profile,
+    sample_posting: JobPosting,
+    switched_on: bool,
+) -> None:
+    autonomy = asha_config.autonomy.model_copy(update={"allow_employer_domains": switched_on})
+    config = asha_config.model_copy(update={"autonomy": autonomy})
+    h = Harness(tmp_path, config, asha_fact_bank, asha_profile)
+    route = ApplyRoute(
+        kind=ApplyRouteKind.EXTERNAL_PORTAL,
+        url="https://www.example.jobs/en/jobs/1/sde",
+        portal=PortalKind.UNKNOWN,
+    )
+    opp = await h.eligible(sample_posting.model_copy(update={"apply_route": route}))
+    h.script_good_run()
+    h.executor.queue(_refused_outcome(), submitted())
+
+    report = await JobWorkflow(h.services()).run("asha", opp.id)
+
+    approvals = await h.services().site_approvals().for_site("asha", "example.jobs")
+    if switched_on:
+        first, second = h.executor.jobs
+        assert "example.dev" not in first.allowed_hosts
+        assert "example.dev" in second.allowed_hosts
+        assert second.approved_hosts == ["example.dev"]
+        assert approvals == ["example.dev"]
+        assert report.status is JobRunStatus.SUBMITTED
+        assert any(n.title == "Allowed example.dev for example.jobs" for n in h.notifier.sent)
+        assert "apply.site_approval.auto" in [e.action for e in h.audit.events]
+    else:
+        assert len(h.executor.jobs) == 1  # the member decides
+        assert approvals == []
+        assert report.status is JobRunStatus.PARKED

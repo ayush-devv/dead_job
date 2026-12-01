@@ -100,6 +100,17 @@ class BrowserRuntime:
         self._owns_context = True
 
     @property
+    def headless(self) -> bool:
+        """True when this runtime's browser runs with no window."""
+        return self._settings.headless
+
+    def idle(self) -> bool:
+        """True when no tab shows a page (a stop now interrupts nobody's work)."""
+        if self._context is None:
+            return True
+        return all(page.url in {"", "about:blank"} for page in self._context.pages)
+
+    @property
     def profile_dir(self) -> Path:
         """Where the persistent profile lives (laptop mode)."""
         return self._settings.profile_dir or default_profile_dir(self._data_dir, self._member_id)

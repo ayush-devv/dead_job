@@ -93,6 +93,15 @@ class BrowserSettings(BaseModel):
             "headless mode (the full browser), not the reduced headless shell."
         ),
     )
+    headed_fallback: bool = Field(
+        default=True,
+        description=(
+            "With headless on: a job whose site drops the background browser opens again "
+            "in the standard, visible window (the browser is never disguised); the site is "
+            "remembered for later jobs, and the browser goes back to the background when "
+            "idle. False parks such jobs for the member instead."
+        ),
+    )
     live: bool = Field(
         default=False,
         description="Allow real (non-loopback) hosts. Off by default; live runs set it on.",

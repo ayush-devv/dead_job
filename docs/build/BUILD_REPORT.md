@@ -462,6 +462,10 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Pins:** the workflow adds the approved domains to `allowed_hosts`. The browser pin and the hosts the run is told stay the same list.
   - **Accounts:** once an employer has an approved domain, every sign-in step uses one portal account kept under the employer's site (`ApplyJob.approved_hosts`). The email on `passport.example.jobs` and the password on `example.dev` are one account, created and confirmed once.
   - **Not yet exercised live.** That job's per-application turn budget ran out before the flow reached `example.dev`.
+  - **Automatic allow (opt-in `autonomy.allow_employer_domains`, at the owner's request).** A `site_not_allowed` park whose host is the employer's own other domain is allowed without asking (`approvals.auto_allowable`), the member is notified, and the run continues once in the same attempt. All of these must hold:
+    - both domains are whole domains of one owner, not ATS tenants or shared sign-in services;
+    - they carry the same name;
+    - the name has at least 4 letters and is not a generic word.
   - Tests: `engine/tests/spine/test_approvals.py`, `engine/tests/console/test_site_approvals.py`, `test_a_sign_in_on_an_allowed_site_uses_the_employers_account`.
 - **Engine-made accounts wait for the site (B3).** An account the engine makes up is still stored at once, with its password in the vault, so a site that did create it is never locked out by a new password. It is stored as **not confirmed** (`PortalAccount.confirmed`, migration `0004`).
   - **Confirmation** happens only on an engine-observed sign:
@@ -499,6 +503,10 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
 - **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
   - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
   - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.
+  - **Visible fallback (later the same day, at the owner's request).** With `headed_fallback` (default on), the session factory opens such a job again in the standard, visible browser (`HeadlessRefused`).
+    - The site is remembered for later jobs.
+    - The browser goes back to the background when idle.
+    - The profile allows one browser, so the mode only changes while no session or tab is open. When the browser is busy, the job parks as before.
   - Checked: the same page loads (HTTP 200) in a headed Chromium.
 - **Self-learning site lessons (`spine/lessons.py`).** After every tier-2 run, a tool-less review step keeps at most 8 one-line lessons per site. A site is the employer's domain, the ATS family, or `linkedin`. The next run on that site gets them.
   - **Lessons are hints, never rules.** They reach the run as untrusted data. Code removes links, email addresses and code-like tokens and drops override-like text. Every change is a new version, and `FileLessonStore.rollback` restores the previous one. Instructions, tools, pinned hosts, honesty and the submit gate stay in code, out of the loop's reach.

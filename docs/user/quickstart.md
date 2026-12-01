@@ -68,7 +68,9 @@ The browser can reach real sites only with `--live` (or `SNOOZEHIRE_BROWSER_LIVE
 `console serve` says which one is on when it starts. Add `--headless` (or
 `SNOOZEHIRE_BROWSER_HEADLESS=1`) to keep the engine's browser in the background with no
 windows; the LinkedIn sign-in window still opens when you ask for it, since you type
-there.
+there. A few sites refuse a background browser: the engine then opens that job in a
+normal, visible window (never a disguised browser), remembers the site, and goes back to
+the background when it is done.
 
 **First runs, in this order:**
 

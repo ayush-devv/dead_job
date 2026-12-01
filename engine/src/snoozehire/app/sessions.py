@@ -36,7 +36,12 @@ from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
 from snoozehire.contracts.connectors import MailConnector, SecretStore
-from snoozehire.contracts.errors import DomainNotAllowed, MemberScopeViolation, Parked
+from snoozehire.contracts.errors import (
+    DomainNotAllowed,
+    HeadlessRefused,
+    MemberScopeViolation,
+    Parked,
+)
 from snoozehire.contracts.jobs import OpportunityStore, ParkInfo, ParkReason
 from snoozehire.contracts.policy import PolicyService
 from snoozehire.contracts.tools import JobTokenClaims, ToolContext
@@ -83,6 +88,10 @@ class BrowserSessionFactory:
         self._meters: dict[MemberId, LinkedInMeter] = {}
         self._cdp_owners: dict[str, MemberId] = {}
         self._lock = asyncio.Lock()
+        self._open: dict[MemberId, int] = {}
+        """Apply sessions open per member (the browser mode only changes at zero)."""
+        self._visible_hosts: dict[MemberId, set[str]] = {}
+        """Sites that dropped the member's background browser (opened visible since)."""
 
     def browser_settings(self, member_id: MemberId) -> BrowserSettings:
         """The browser settings of one member's runtime (raises when the member has no
@@ -103,16 +112,48 @@ class BrowserSessionFactory:
             raise MemberScopeViolation(msg)
 
     async def runtime(self, member_id: MemberId) -> BrowserRuntime:
-        """The member's running browser (started on first use)."""
+        """The member's running browser (started on first use), in the member's own mode
+        (headless when configured) once nothing else is using a visible one."""
+        return await self._runtime_for(member_id, visible=False)
+
+    async def _runtime_for(self, member_id: MemberId, *, visible: bool) -> BrowserRuntime:
+        """The member's runtime, visible when ``visible`` and the member runs headless
+        with ``headed_fallback`` (a site that drops headless browsers). The one profile
+        allows one browser, so the mode only changes while no session or tab is open;
+        otherwise the running browser is used as it is."""
         async with self._lock:
+            settings = self.browser_settings(member_id)
+            switchable = (
+                settings.mode is not BrowserMode.CDP
+                and settings.headless
+                and settings.headed_fallback
+            )
+            want_headless = settings.headless and not (visible and switchable)
             runtime = self._runtimes.get(member_id)
+            if (
+                runtime is not None
+                and switchable
+                and runtime.headless != want_headless
+                and not self._open.get(member_id)
+                and runtime.idle()
+            ):
+                await runtime.stop()
+                del self._runtimes[member_id]
+                runtime = None
             if runtime is None:
-                settings = self.browser_settings(member_id)
                 self.claim_cdp(member_id, settings)
-                runtime = BrowserRuntime(settings, member_id=member_id, data_dir=self._data_dir)
+                runtime = BrowserRuntime(
+                    settings.model_copy(update={"headless": want_headless}),
+                    member_id=member_id,
+                    data_dir=self._data_dir,
+                )
                 await runtime.start()
                 self._runtimes[member_id] = runtime
             return runtime
+
+    def needs_visible(self, member_id: MemberId, host: str) -> bool:
+        """True for a site that dropped this member's background browser before."""
+        return host in self._visible_hosts.get(member_id, set())
 
     def meter(self, member_id: MemberId) -> LinkedInMeter:
         """One shared LinkedIn action meter per member (S1)."""
@@ -155,10 +196,28 @@ class BrowserSessionFactory:
 
     @asynccontextmanager
     async def _session(self, job: ApplyJob) -> AsyncGenerator[ApplySession]:
-        runtime = await self.runtime(job.member_id)
+        member = job.member_id
+        host = (urlsplit(job.apply_url).hostname or "").lower()
+        visible = self.needs_visible(member, host)
+        runtime = await self._runtime_for(member, visible=visible)
         session = await runtime.open_session(job, self.deps(job))
+        self._open[member] = self._open.get(member, 0) + 1
         try:
             try:
+                await session.goto(job.apply_url)
+            except HeadlessRefused:
+                # The site drops the background browser: open the job again in the
+                # standard, visible window (never a disguised one, BF5) and remember the
+                # site. When the browser is busy, or the member turned this off, the job
+                # parks as before.
+                await session.close()
+                self._open[member] -= 1
+                self._visible_hosts.setdefault(member, set()).add(host)
+                runtime = await self._runtime_for(member, visible=True)
+                session = await runtime.open_session(job, self.deps(job))
+                self._open[member] += 1
+                if runtime.headless:
+                    raise
                 await session.goto(job.apply_url)
             except DomainNotAllowed as exc:
                 # The apply link redirects off the job's pinned hosts (a shortlink, a
@@ -171,6 +230,7 @@ class BrowserSessionFactory:
                 ) from exc
             yield session
         finally:
+            self._open[member] = max(self._open.get(member, 1) - 1, 0)
             await session.close()
 
     async def close(self) -> None:

@@ -73,6 +73,7 @@ from snoozehire.contracts.jobs import (
     can_transition,
 )
 from snoozehire.contracts.policy import (
+    AuditEvent,
     AutonomyAction,
     BudgetCharge,
     BudgetKind,
@@ -90,6 +91,7 @@ from snoozehire.contracts.resume import (
     LoopStopReason,
     OutputFormat,
     Provenance,
+    ResumeArtifact,
     ResumeTrack,
 )
 from snoozehire.driver.claude_code import TOKEN_INVALID
@@ -97,7 +99,7 @@ from snoozehire.driver.metered import MeteredDriver
 from snoozehire.tailoring.tracks import select_track
 
 from .apply import adapter_health, allowed_hosts
-from .approvals import approval_site
+from .approvals import approval_site, auto_allowable
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
 from .services import JobServices
@@ -798,10 +800,46 @@ class JobWorkflow:
         provenance = await self._s.provenance.get(member_id, opportunity_id)
         if provenance is None:
             raise RetryLater("no prepared resume for this job yet")
+        job = await self._apply_job(opp, provenance.artifact, plan)
+        # Durable before the browser opens; cleared by the record or park step (R1).
+        await ledger.save(attempt.model_copy(update={"apply_started_at": self._s.clock()}))
+        try:
+            outcome = await self._s.apply.apply(job, driver=metered)
+            if outcome.moved_to is not None:
+                # B1: the job applies on the company's own site; later runs go there.
+                await self._s.store.set_apply_route(member_id, opportunity_id, outcome.moved_to)
+            allowed = await self._auto_allow(opp, outcome, config)
+            if allowed is not None:
+                # ADR-0005: the employer's own other domain is now allowed; run once more
+                # (the same attempt and budget) with it pinned.
+                opp = await self._load(member_id, opportunity_id)
+                job = await self._apply_job(opp, provenance.artifact, plan)
+                outcome = await self._s.apply.apply(job, driver=metered)
+                if outcome.moved_to is not None:
+                    await self._s.store.set_apply_route(member_id, opportunity_id, outcome.moved_to)
+        except SnoozeHireError:
+            # Engine errors surface between whole gated-session actions: the session has
+            # already settled its submit key and its BF2 backstop, so there is nothing
+            # half-done to re-check. Any other exception is treated like a crash.
+            await self._end_apply(member_id, opportunity_id)
+            raise
+        if outcome.status is ApplyStatus.FAILED:
+            # H7: a run the kill switch (or a pause) cut short is stopped, not a failure
+            # of the adapter (R4) or of the job (BF9). FAILED means nothing was submitted.
+            try:
+                await self._ensure_running(member_id)
+            except (KillSwitchEngaged, ModulePaused):
+                await self._end_apply(member_id, opportunity_id)
+                raise
+        return _dump(outcome)
+
+    async def _apply_job(self, opp: Opportunity, resume: ResumeArtifact, plan: _Plan) -> ApplyJob:
+        """The :class:`ApplyJob` for ``opp``'s current route, pinned to its hosts plus the
+        sites the member allowed for this employer (ADR-0005, approve once)."""
+        member_id, opportunity_id = opp.member_id, opp.id
         route = opp.posting.apply_route
         apply_url = route.url or ""
         hosts = allowed_hosts(apply_url, route.portal)
-        # ADR-0005, approve once: sites the member allowed for this employer.
         approved = await self._s.site_approvals().for_site(member_id, approval_site(apply_url))
         hosts += [h for h in approved if h not in hosts]
         if not hosts:
@@ -812,7 +850,7 @@ class JobWorkflow:
                 step="apply",
             )
         country = next((loc.country for loc in opp.posting.locations if loc.country), None)
-        job = ApplyJob(
+        return ApplyJob(
             member_id=member_id,
             opportunity_id=opportunity_id,
             posting=opp.posting,
@@ -821,32 +859,64 @@ class JobWorkflow:
             allowed_hosts=hosts,
             approved_hosts=approved,
             idempotency_key=IdempotencyKey.for_submit(member_id, opportunity_id),
-            resume=provenance.artifact,
+            resume=resume,
             country=country,
             dry_run=plan.dry_run or plan.hold_for_approval,
         )
-        # Durable before the browser opens; cleared by the record or park step (R1).
-        await ledger.save(attempt.model_copy(update={"apply_started_at": self._s.clock()}))
-        try:
-            outcome = await self._s.apply.apply(job, driver=metered)
-        except SnoozeHireError:
-            # Engine errors surface between whole gated-session actions: the session has
-            # already settled its submit key and its BF2 backstop, so there is nothing
-            # half-done to re-check. Any other exception is treated like a crash.
-            await self._end_apply(member_id, opportunity_id)
-            raise
-        if outcome.moved_to is not None:
-            # B1: the job applies on the company's own site; later runs go there directly.
-            await self._s.store.set_apply_route(member_id, opportunity_id, outcome.moved_to)
-        if outcome.status is ApplyStatus.FAILED:
-            # H7: a run the kill switch (or a pause) cut short is stopped, not a failure
-            # of the adapter (R4) or of the job (BF9). FAILED means nothing was submitted.
-            try:
-                await self._ensure_running(member_id)
-            except (KillSwitchEngaged, ModulePaused):
-                await self._end_apply(member_id, opportunity_id)
-                raise
-        return _dump(outcome)
+
+    async def _auto_allow(
+        self, opp: Opportunity, outcome: ApplyOutcome, config: SnoozeHireConfig
+    ) -> str | None:
+        """ADR-0005, opt-in ``autonomy.allow_employer_domains``: a run parked because the
+        apply flow went to the employer's own other domain (same name, see
+        :func:`~.approvals.auto_allowable`) gets it allowed without asking; the member is
+        told and can remove it on the settings page. Returns the allowed domain, else
+        None (the park stands and the member decides)."""
+        park = outcome.park
+        if (
+            not config.autonomy.allow_employer_domains
+            or park is None
+            or park.reason is not ParkReason.SITE_NOT_ALLOWED
+            or not park.host
+        ):
+            return None
+        current = await self._load(opp.member_id, opp.id)
+        apply_url = current.posting.apply_route.url or ""
+        domain = auto_allowable(park.host, apply_url)
+        site = approval_site(apply_url)
+        if domain is None or site is None:
+            return None
+        await self._s.site_approvals().approve(opp.member_id, site, park.host)
+        _log.info("auto-allowed %s for %s (ADR-0005)", domain, site)
+        if self._s.audit is not None:
+            await self._s.audit.record(
+                AuditEvent(
+                    member_id=opp.member_id,
+                    actor=_ACTOR,
+                    action="apply.site_approval.auto",
+                    target=site,
+                    details={"site": site, "domain": domain, "opportunity_id": opp.id},
+                )
+            )
+        notifier = self._s.notifier
+        if notifier is not None:
+            await notifier.notify(
+                Notification(
+                    member_id=opp.member_id,
+                    kind=NotificationKind.OTHER,
+                    priority=Priority.NORMAL,
+                    title=f"Allowed {domain} for {site}",
+                    body=(
+                        f"The apply flow of {opp.posting.company} went to {park.host}, a "
+                        f"domain with the same name as {site}, so it is now allowed for "
+                        "that employer's jobs. Remove it on the Settings page if it is not "
+                        "theirs."
+                    ),
+                    opportunity_id=opp.id,
+                    dedupe_key=f"auto-allow:{opp.member_id}:{site}:{domain}",
+                )
+            )
+        return domain
 
     # ------------------------------------------------------------------ record
 

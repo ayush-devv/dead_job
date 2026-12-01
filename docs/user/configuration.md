@@ -223,6 +223,25 @@ these say.
 | `account_creation` | `true` | Create a portal account when a site needs one (B3), within `caps.account_creations_per_day` |
 | `portal_sign_in` | `true` | Sign in to portal accounts kept in the vault (B5) |
 | `outreach_send` | `true` | Send outreach emails |
+| `allow_employer_domains` | `false` | Opt-in: allow an employer's own other domain without asking (see below) |
+
+### Sites allowed per employer (approve once)
+
+The browser opens only a job's own sites. When an employer's apply flow moves to another
+of its domains (An employer's Apply goes from `example.jobs` to a sign-in service on
+`example.dev`), the job waits in **Needs attention** with "Allow example.dev for
+example.jobs and continue". The approval holds for that employer's jobs only and is
+listed on the **Settings** page, where you can remove it.
+
+With `allow_employer_domains: true` the engine allows such a domain itself, tells you,
+and continues the job, but only when all of these hold:
+
+- the employer's apply site is a domain of its own (not a tenant on a job platform);
+- the new domain carries the same name (`example.jobs` and `example.dev`);
+- the name has at least 4 letters and is not a generic word (`jobs`, `login`, `careers`);
+- the new domain is not a shared sign-in service (Okta, Auth0, Microsoft, Google...).
+
+Anything else still waits for your click.
 
 ### Portal accounts (BF4, B3, B5)
 

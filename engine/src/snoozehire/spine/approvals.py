@@ -32,6 +32,7 @@ __all__ = [
     "SiteApprovals",
     "approvable_domain",
     "approval_site",
+    "auto_allowable",
 ]
 
 MAX_APPROVALS_PER_SITE = 8
@@ -67,6 +68,49 @@ def approvable_domain(host: str) -> str | None:
     if any(host_matches(host, never) for never in _NEVER):
         return None
     return employer_domain(host) or host
+
+
+_GENERIC_LABELS = frozenset(
+    {
+        "jobs", "job", "careers", "career", "apply", "login", "logon", "signin", "auth",
+        "sso", "id", "idp", "hr", "work", "talent", "hire", "hiring", "recruit",
+        "recruiting", "team", "people", "portal", "account", "accounts", "secure", "my",
+        "app", "apps", "web", "online", "global", "group", "corp", "company", "inc",
+        "cloud", "mail", "email", "home", "site", "www",
+    }
+)  # fmt: skip
+"""Names too generic to say two domains belong to one owner."""
+
+
+def _owner_label(domain: str) -> str:
+    """The name part of a registrable domain (``example`` for ``example.co.uk``)."""
+    return domain.split(".", 1)[0]
+
+
+def auto_allowable(host: str, apply_url: str) -> str | None:
+    """The domain approve-once may allow **without asking** (the opt-in
+    ``autonomy.allow_employer_domains``), or None. Every condition must hold:
+
+    * the employer's apply host has a whole domain of its own (not a tenant on an ATS or
+      a platform), and so does the refused host (not a shared sign-in service);
+    * both domains carry the same name (``example.jobs`` and ``example.dev``), at least 4
+      letters long and not a generic word (``jobs``, ``login``, ``careers``...);
+    * it is not the employer's own domain again (that one is pinned already).
+
+    The host itself comes from the browser's record of refused navigations, never from
+    a model's words (S3)."""
+    domain = approvable_domain(host)
+    widened = employer_domain(host.strip().strip(".").lower())
+    apply_host = host_of(apply_url)
+    site = employer_domain(apply_host) if apply_host else None
+    if domain is None or widened is None or domain != widened or site is None:
+        return None
+    label = _owner_label(domain)
+    if domain == site or label != _owner_label(site):
+        return None
+    if len(label) < 4 or label in _GENERIC_LABELS:
+        return None
+    return domain
 
 
 class FileSiteApprovals:
