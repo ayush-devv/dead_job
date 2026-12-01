@@ -50,6 +50,7 @@ __all__ = [
     "AtsGate",
     "ObservedSession",
     "ProvenanceAtsGate",
+    "RefusedNavigations",
     "StoreApplyEvents",
     "VaultAccountService",
 ]
@@ -75,6 +76,17 @@ class ObservedSession(Protocol):
     @property
     def untraced_fields(self) -> list[str]:
         """Labels of fields whose value was refused as untraced (QA1, BF11)."""
+        ...
+
+
+@runtime_checkable
+class RefusedNavigations(Protocol):
+    """The hosts a gated session refused to open (top-level navigations and redirects
+    off the job's pinned hosts), oldest first: the browser's own record (ADR-0005)."""
+
+    @property
+    def refused_hosts(self) -> list[str]:
+        """Each refused host once, oldest first."""
         ...
 
 

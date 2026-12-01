@@ -42,6 +42,7 @@ __all__ = [
     "RunRefused",
     "RunReports",
     "SignInLauncher",
+    "SiteApprovalBook",
 ]
 
 
@@ -234,4 +235,22 @@ class PortalAccounts(Protocol):
 
     async def remove(self, member_id: str, host: str) -> bool:
         """Forget the account on ``host`` and delete its password; False when none."""
+        ...
+
+
+@runtime_checkable
+class SiteApprovalBook(Protocol):
+    """Sites the member allowed per employer (approve once, ADR-0005)."""
+
+    async def all(self, member_id: str) -> dict[str, list[str]]:
+        """Every employer site with its allowed domains."""
+        ...
+
+    async def approve(self, member_id: str, site: str, host: str) -> str:
+        """Allow ``host`` for ``site``; returns the allowed domain. Raises ValueError for
+        a host that may never be allowed."""
+        ...
+
+    async def revoke(self, member_id: str, site: str, domain: str) -> bool:
+        """Remove one approval; False when it was not there."""
         ...

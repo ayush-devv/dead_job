@@ -33,6 +33,7 @@ from snoozehire.contracts.resume import (
     ProvenanceStore,
 )
 
+from .approvals import FileSiteApprovals
 from .ats_loop import AtsLoopParts
 from .attempts import AttemptLedger, FileAttemptLedger
 
@@ -150,6 +151,14 @@ class JobServices:
     """Where each scheduled run and each job of it is reported (H5, T4); None: not
     recorded."""
 
+    approvals: FileSiteApprovals | None = None
+    """Sites the member allowed per employer (approve once, ADR-0005); defaults to files
+    under ``data_root`` (see :meth:`site_approvals`)."""
+
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""
         return self.attempts if self.attempts is not None else FileAttemptLedger(self.data_root)
+
+    def site_approvals(self) -> FileSiteApprovals:
+        """The approvals: ``approvals``, or the files under ``data_root``."""
+        return self.approvals if self.approvals is not None else FileSiteApprovals(self.data_root)

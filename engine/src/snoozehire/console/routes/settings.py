@@ -74,6 +74,15 @@ async def _accounts(request: Request, member_id: str) -> list[PortalAccount] | N
     return await book.list(member_id) if book is not None else None
 
 
+async def _site_approvals(request: Request, member_id: str) -> list[tuple[str, str]] | None:
+    """``(employer site, allowed domain)`` pairs, or None when this console keeps none."""
+    book = get_console(request).deps.site_approvals
+    if book is None:
+        return None
+    sites = await book.all(member_id)
+    return [(site, domain) for site in sorted(sites) for domain in sites[site]]
+
+
 async def _page(
     request: Request,
     principal: Principal,
@@ -106,6 +115,7 @@ async def _page(
             "errors": errors or [],
             "accounts": await _accounts(request, principal.member_id),
             "account_errors": account_errors or [],
+            "site_approvals": await _site_approvals(request, principal.member_id),
         },
         principal=principal,
         status_code=status_code,
@@ -303,3 +313,27 @@ async def remove_portal_account(request: Request, principal: CurrentUser) -> Res
     else:
         flash(request, "There is no such portal account.", "error")
     return see_other("/settings#portal-accounts")
+
+
+@router.post("/settings/site-approvals/remove")
+async def remove_site_approval(request: Request, principal: CurrentUser) -> Response:
+    """Stop allowing one site for one employer (approve once, ADR-0005)."""
+    book = get_console(request).deps.site_approvals
+    if book is None:
+        flash(request, "Allowed sites are not available on this console.", "error")
+        return see_other("/settings")
+    form = await request.form()
+    site = form_str(form, "site", limit=253)
+    domain = form_str(form, "domain", limit=253)
+    if await book.revoke(principal.member_id, site, domain):
+        await audit(
+            request,
+            principal,
+            "console.site_approval.remove",
+            target=site,
+            details={"site": site, "domain": domain},
+        )
+        flash(request, f"{domain} is no longer allowed for {site}.", "ok")
+    else:
+        flash(request, "There is no such allowed site.", "error")
+    return see_other("/settings#allowed-sites")

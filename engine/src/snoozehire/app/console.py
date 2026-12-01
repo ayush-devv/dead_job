@@ -860,6 +860,8 @@ def build_console(
         fact_banks=engine.fact_banks,
         # BF4/B5: the settings page edits the account table the sessions sign in from.
         accounts=engine.accounts.book if engine.accounts is not None else None,
+        # ADR-0005, approve once: the same files the job workflow pins from.
+        site_approvals=engine.services.site_approvals(),
         notifications=log,
         dispatcher=dispatcher,
         policy_notifies=True,

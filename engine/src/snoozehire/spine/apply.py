@@ -31,7 +31,7 @@ from snoozehire.adapters.base import (
 )
 from snoozehire.browser.hosts import employer_domain, host_matches, host_of
 from snoozehire.browser.learning import ProposalWriter, TracedSession
-from snoozehire.browser.services import ObservedSession
+from snoozehire.browser.services import ObservedSession, RefusedNavigations
 from snoozehire.browser.values import KnownValues, TracesAnswers
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
@@ -94,6 +94,7 @@ from snoozehire.driver.metered import MeteredDriver
 from snoozehire.mcp.access import EngineToolAccess
 from snoozehire.mcp.runs import RunRecord
 
+from .approvals import approvable_domain
 from .lessons import (
     FileLessonStore,
     LessonReview,
@@ -256,6 +257,7 @@ def offsite_job(job: ApplyJob, url: str) -> ApplyJob | None:
             "apply_url": url,
             "portal": portal,
             "allowed_hosts": allowed_hosts(url, portal),
+            "approved_hosts": [],  # approvals are per employer site; this is a new one
         }
     )
 
@@ -311,6 +313,12 @@ class RecordingSession:
         """Fields whose value the gated session refused as untraced (QA1)."""
         inner = self._inner
         return inner.untraced_fields if isinstance(inner, ObservedSession) else []
+
+    @property
+    def refused_hosts(self) -> list[str]:
+        """Hosts the gated session refused to open (ADR-0005)."""
+        inner = self._inner
+        return inner.refused_hosts if isinstance(inner, RefusedNavigations) else []
 
     async def _watch[T](self, call: Awaitable[T]) -> T:
         try:
@@ -412,6 +420,35 @@ def _untraced_park(observed: ObservedSession | None) -> ApplyOutcome | None:
     )
 
 
+def _refused_site(observed: object, record: RunRecord) -> ApplyOutcome | None:
+    """ADR-0005, approve once: the apply flow went to a site outside the job's pins (the
+    browser refused it). The newest refused host that may be allowed at all is named in
+    the park, taken from the browser's record and never from the model's words (S3). A
+    question the run asked the member still comes first."""
+    if not isinstance(observed, RefusedNavigations):
+        return None
+    if any(park.question is not None for park in record.parks):
+        return None
+    for host in reversed(observed.refused_hosts):
+        if approvable_domain(host) is None:
+            continue
+        return ApplyOutcome(
+            status=ApplyStatus.PARKED,
+            reason=f"the apply flow went to {host}",
+            park=ParkInfo(
+                reason=ParkReason.SITE_NOT_ALLOWED,
+                detail=(
+                    f"The apply flow went to {host}, a site this job may not open. Allow it "
+                    "only if it belongs to this employer (for example their sign-in page)."
+                ),
+                action="allow the site for this employer and continue, or apply by hand",
+                step="apply",
+                host=host,
+            ),
+        )
+    return None
+
+
 def outcome_from_run(
     record: RunRecord, result: StepResult | None, observed: ObservedSession | None = None
 ) -> ApplyOutcome:
@@ -419,7 +456,8 @@ def outcome_from_run(
 
     Order: a backstop hit (in the record or the session's own status), a confirmed
     submit, an unconfirmed one, a dry-run submit or stop, a park the gated session
-    raised, a ``park_job`` request, a refused untraced answer, then the step status."""
+    raised, a site the browser refused (approve once), a ``park_job`` request, a refused
+    untraced answer, then the step status."""
     if record.unplanned:
         hit = record.unplanned[-1]
         return ApplyOutcome(
@@ -461,6 +499,9 @@ def outcome_from_run(
             reason=park.detail,
             park=park.model_copy(update={"step": park.step or "apply"}),
         )
+    refused = _refused_site(observed, record)
+    if refused is not None:
+        return refused
     if record.parks:
         park = record.parks[0]
         # S3/H7: the model's reason and words are untrusted. A reason only the engine may
@@ -866,6 +907,16 @@ class AdapterApplyExecutor:
                 ParkReason.UNKNOWN_PORTAL,
                 "the company's site sent the job to yet another site",
                 action="apply by hand",
+            )
+        except Parked as exc:
+            # A wall on the company's site (the session open raises it): the move holds.
+            outcome = ApplyOutcome(status=ApplyStatus.PARKED, reason=exc.message, park=exc.info)
+        except AdapterError as exc:
+            # The site did not load: keep the move, so the retry goes there directly.
+            outcome = (
+                parked_outcome(ParkReason.ADAPTER_FAILED, exc.message)
+                if exc.kind is FailureKind.PERMANENT
+                else ApplyOutcome(status=ApplyStatus.FAILED, failure=exc.kind, reason=exc.message)
             )
         return outcome.model_copy(update={"moved_to": moved.posting.apply_route})
 

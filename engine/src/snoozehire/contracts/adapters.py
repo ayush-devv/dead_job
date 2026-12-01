@@ -168,6 +168,13 @@ class ApplyJob(ContractModel):
     apply_url: str
     portal: PortalKind
     allowed_hosts: list[str] = Field(min_length=1, description="Pinned domains (ADR-0005).")
+    approved_hosts: list[str] = Field(
+        default_factory=list[str],
+        description=(
+            "The part of ``allowed_hosts`` the member allowed for this employer (approve "
+            "once): a sign-in there uses the employer site's portal account."
+        ),
+    )
     idempotency_key: IdempotencyKey
     resume: ResumeArtifact
     cover_letter: ResumeArtifact | None = None

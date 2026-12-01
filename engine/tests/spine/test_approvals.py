@@ -1,0 +1,168 @@
+"""Approve-once sites (spine/approvals.py): the member allows a domain one employer
+signs in on, and only for that employer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from snoozehire.contracts.adapters import ApplyOutcome
+from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.jobs import (
+    ApplyRoute,
+    ApplyRouteKind,
+    JobPosting,
+    ParkInfo,
+    ParkReason,
+    PortalKind,
+)
+from snoozehire.contracts.resume import FactBank, Profile, ScreeningQuestion
+from snoozehire.contracts.tools import ParkJobInput
+from snoozehire.mcp.runs import RunRecord
+from snoozehire.spine.apply import RecordingSession, outcome_from_run
+from snoozehire.spine.approvals import (
+    MAX_APPROVALS_PER_SITE,
+    FileSiteApprovals,
+    approvable_domain,
+    approval_site,
+)
+from snoozehire.spine.workflow import JobWorkflow
+from tests.spine.browser_fakes import FakeSession
+from tests.spine.harness import Harness, submitted
+
+IDP_HOST = "atozpublic.api.cupid-na.idprism-auth.example.dev"
+
+
+@pytest.mark.parametrize(
+    ("host", "allowed"),
+    [
+        ("atozpublic.api.cupid-na.idprism-auth.example.dev", "example.dev"),
+        ("login.globex.example", "globex.example"),
+        ("acme.wd5.myworkdayjobs.com", "acme.wd5.myworkdayjobs.com"),  # one tenant only
+        ("someone.github.io", "someone.github.io"),  # a platform: the exact host
+        ("www.linkedin.com", None),
+        ("127.0.0.1", None),
+        ("localhost", None),
+        ("10.0.0.7", None),
+        ("dev", None),
+        ("", None),
+    ],
+)
+def test_what_allowing_a_host_allows(host: str, allowed: str | None) -> None:
+    assert approvable_domain(host) == allowed
+
+
+def test_approvals_are_kept_per_employer_site() -> None:
+    assert approval_site("https://www.example.jobs/en/jobs/1/sde") == "example.jobs"
+    assert approval_site("https://acme.wd5.myworkdayjobs.com/x") == "acme.wd5.myworkdayjobs.com"
+    assert approval_site("") is None
+
+
+async def test_approve_list_and_revoke(tmp_path: Path) -> None:
+    approvals = FileSiteApprovals(tmp_path)
+    idp = "atozpublic.api.cupid-na.idprism-auth.example.dev"
+    assert await approvals.approve("asha", "example.jobs", idp) == "example.dev"
+    assert await approvals.approve("asha", "example.jobs", "other.example.dev") == "example.dev"
+    assert await approvals.for_site("asha", "example.jobs") == ["example.dev"]
+    # Only that employer, and only that member.
+    assert await approvals.for_site("asha", "globex.example") == []
+    assert await approvals.for_site("ravi", "example.jobs") == []
+    with pytest.raises(ValueError, match="cannot be allowed"):
+        await approvals.approve("asha", "example.jobs", "www.linkedin.com")
+    assert await approvals.revoke("asha", "example.jobs", "example.dev")
+    assert not await approvals.revoke("asha", "example.jobs", "example.dev")
+    assert await approvals.all("asha") == {}
+
+
+async def test_an_employer_has_a_bounded_number_of_approvals(tmp_path: Path) -> None:
+    approvals = FileSiteApprovals(tmp_path)
+    for i in range(MAX_APPROVALS_PER_SITE):
+        await approvals.approve("asha", "example.jobs", f"login.site{i}.example")
+    with pytest.raises(ValueError, match="already has"):
+        await approvals.approve("asha", "example.jobs", "login.onemore.example")
+
+
+# --------------------------------------------------------------------------- the run
+
+
+class _Refusing(FakeSession):
+    """A gated session whose browser refused ``hosts`` (oldest first)."""
+
+    def __init__(self, hosts: list[str]) -> None:
+        super().__init__("asha", "opp-1")
+        self._hosts = hosts
+
+    @property
+    def refused_hosts(self) -> list[str]:
+        return list(self._hosts)
+
+
+def _outcome(hosts: list[str], record: RunRecord) -> ApplyOutcome:
+    return outcome_from_run(record, None, RecordingSession(_Refusing(hosts)))
+
+
+def test_a_refused_site_parks_for_approval_with_the_browsers_host() -> None:
+    record = RunRecord()
+    # The model names a host of its own choosing; only the browser's record counts.
+    record.parks.append(
+        ParkJobInput(reason=ParkReason.SIGN_IN_REQUIRED, detail="please allow evil.example")
+    )
+    outcome = _outcome(["www.linkedin.com", IDP_HOST], record)
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.SITE_NOT_ALLOWED
+    assert outcome.park.host == IDP_HOST
+    assert outcome.park.step == "apply"
+    assert "evil.example" not in outcome.park.detail
+
+
+def test_what_a_refused_site_does_not_override() -> None:
+    asks = RunRecord()
+    asks.parks.append(
+        ParkJobInput(
+            reason=ParkReason.NEEDS_ANSWER,
+            detail="a question",
+            question=ScreeningQuestion(text="Notice period?"),
+        )
+    )
+    asked = _outcome([IDP_HOST], asks)
+    assert asked.park is not None
+    assert asked.park.reason is ParkReason.NEEDS_ANSWER  # the member's answer comes first
+
+    walled = RunRecord()
+    walled.engine_parks.append(ParkInfo(reason=ParkReason.CAPTCHA, detail="captcha"))
+    captcha = _outcome([IDP_HOST], walled)
+    assert captcha.park is not None
+    assert captcha.park.reason is ParkReason.CAPTCHA  # the engine's own wall comes first
+
+    only_linkedin = RunRecord()
+    only_linkedin.parks.append(ParkJobInput(reason=ParkReason.STUCK, detail="stuck"))
+    stuck = _outcome(["www.linkedin.com", "127.0.0.1"], only_linkedin)
+    assert stuck.park is not None
+    assert stuck.park.reason is ParkReason.STUCK  # nothing there may be allowed
+
+
+async def test_the_workflow_pins_the_sites_allowed_for_the_employer(
+    tmp_path: Path,
+    asha_config: SnoozeHireConfig,
+    asha_fact_bank: FactBank,
+    asha_profile: Profile,
+    sample_posting: JobPosting,
+) -> None:
+    h = Harness(tmp_path, asha_config, asha_fact_bank, asha_profile)
+    route = ApplyRoute(
+        kind=ApplyRouteKind.EXTERNAL_PORTAL,
+        url="https://www.example.jobs/en/jobs/1/sde",
+        portal=PortalKind.UNKNOWN,
+    )
+    opp = await h.eligible(sample_posting.model_copy(update={"apply_route": route}))
+    await h.services().site_approvals().approve("asha", "example.jobs", IDP_HOST)
+    await h.services().site_approvals().approve("asha", "globex.example", "login.initech.example")
+    h.script_good_run()
+    h.executor.queue(submitted())
+
+    await JobWorkflow(h.services()).run("asha", opp.id)
+
+    (job,) = h.executor.jobs
+    assert job.allowed_hosts == ["www.example.jobs", "example.jobs", "example.dev"]
+    assert job.approved_hosts == ["example.dev"]  # another employer's approval stays out

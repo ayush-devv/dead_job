@@ -440,7 +440,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - They never include a multi-tenant ATS domain or a platform that hosts anyone's pages.
     - The apply instructions say that each allowed host covers its subdomains, and that credentials and codes go only through `fill_credential` and `fill_otp`.
   - **Still open from these runs:**
-    - An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.
+    - ~~An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.~~ Fixed; see "Approve once" below.
     - Accounts are saved before the site confirms them.
     - On a Phenom portal, Next stays inert after step 1.
     - ~~A LinkedIn job without Easy Apply parks instead of following "Apply on company website".~~ Fixed; see the next entry.
@@ -452,6 +452,19 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     - storing the new route on the opportunity (`ApplyOutcome.moved_to`, `OpportunityStore.set_apply_route`).
   - **No loops:** a link back onto LinkedIn is refused, and the move happens at most once.
   - Tests: `test_company_website_apply_behind_a_button_comes_from_the_embedded_data`, `test_a_linkedin_job_without_easy_apply_moves_to_the_company_site`, `test_a_moved_apply_route_is_stored`.
+  - **The move is stored even when the company site fails to load.** The retry then goes there directly.
+- **Approve once: an employer's other sign-in domain (`spine/approvals.py`).** Some employers sign in on another domain of their own: An employer's Apply goes from `example.jobs` to an identity service on `example.dev`.
+  - **Parking:** the gated session records each host it refused (`refused_hosts`, the browser's own record). A tier-2 run that ends without a submit parks as `site_not_allowed`, with that host in `ParkInfo.host`.
+    - The host is never taken from the model's words. A CAPTCHA or other wall the engine saw, and a question for the member, still come first.
+    - LinkedIn, IP addresses and loopback hosts are never offered.
+  - **Approving:** Needs attention offers "Allow `<domain>` for `<employer site>` and continue". The domain is the refused host's registrable domain when one owner holds it, else the exact host.
+    - The approval holds for that employer only, is versioned per member, and is listed on the Settings page with Remove.
+  - **Pins:** the workflow adds the approved domains to `allowed_hosts`. The browser pin and the hosts the run is told stay the same list.
+  - **Accounts:** a sign-in on an approved domain uses the employer site's portal account (`ApplyJob.approved_hosts`), so one account serves both domains.
+  - Tests: `engine/tests/spine/test_approvals.py`, `engine/tests/console/test_site_approvals.py`, `test_a_sign_in_on_an_allowed_site_uses_the_employers_account`.
+- **Sites that drop the background browser.** A careers site answered the headless browser with `ERR_HTTP2_PROTOCOL_ERROR` but served a plain client normally.
+  - With `--headless`, that error now parks the job as `bot_wall` ("refused the background (headless) browser"). Before, it was retried four times into the same refusal.
+  - The browser is never disguised to get past such a check (non-goal, BF5). The member applies by hand or runs that job headed.
 - **Self-learning site lessons (`spine/lessons.py`).** After every tier-2 run, a tool-less review step keeps at most 8 one-line lessons per site. A site is the employer's domain, the ATS family, or `linkedin`. The next run on that site gets them.
   - **Lessons are hints, never rules.** They reach the run as untrusted data. Code removes links, email addresses and code-like tokens and drops override-like text. Every change is a new version, and `FileLessonStore.rollback` restores the previous one. Instructions, tools, pinned hosts, honesty and the submit gate stay in code, out of the loop's reach.
   - **Reviews after a stuck run.** A stuck run has usually spent its turn budget. `MeteredDriver.run_review` still allows one review step: tool-less, at most 2 turns and 2,000 output tokens. Its usage is recorded. A review failure never changes the outcome.

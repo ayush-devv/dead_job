@@ -753,3 +753,40 @@ def test_a_move_back_onto_linkedin_is_refused(job: ApplyJob) -> None:
     moved = offsite_job(job, "https://boards.greenhouse.io/acme/jobs/7")
     assert moved is not None
     assert moved.portal is PortalKind.GREENHOUSE
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (AdapterError("browser", FailureKind.RETRIABLE, "navigation failed"), ApplyStatus.FAILED),
+        (Blocked(ParkReason.BOT_WALL, "refused the headless browser"), ApplyStatus.PARKED),
+    ],
+)
+async def test_a_move_holds_when_the_company_site_does_not_load(
+    job: ApplyJob, error: Exception, status: ApplyStatus
+) -> None:
+    """The route is stored even when the company's site fails, so the retry (or the
+    member) goes there directly instead of through LinkedIn again."""
+
+    def fail(moved: ApplyJob) -> ApplyOutcome:
+        raise error
+
+    fallback = ScriptedExecutor([fail])
+    executor = AdapterApplyExecutor(
+        [LinkedInEasyApplyAdapter()],
+        FakeSessions(lambda j: _LinkedInPage(j)),
+        lambda member: StaticAnswerProvider({}),
+        InMemoryPolicy(),
+        fallback=fallback,
+    )
+    linkedin = job.model_copy(
+        update={
+            "apply_url": _LINKEDIN_JOB,
+            "portal": PortalKind.LINKEDIN,
+            "allowed_hosts": allowed_hosts(_LINKEDIN_JOB, PortalKind.LINKEDIN),
+        }
+    )
+    outcome = await executor.apply(linkedin, driver=NO_DRIVER)
+    assert outcome.status is status
+    assert outcome.moved_to is not None
+    assert outcome.moved_to.url == _COMPANY_SITE

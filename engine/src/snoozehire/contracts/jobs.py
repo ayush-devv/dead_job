@@ -272,6 +272,9 @@ class ParkReason(StrEnum):
     """Outreach: the recipient's address could not be verified (O1, BF24)."""
     CONTACT_NOT_FOUND = "contact_not_found"
     """Outreach: no address for the poster was found (O1)."""
+    SITE_NOT_ALLOWED = "site_not_allowed"
+    """The apply flow went to a site outside the job's pinned hosts (engine-observed,
+    ``ParkInfo.host``); the member may allow it for that employer once (ADR-0005)."""
     OTHER = "other"
 
 
@@ -565,6 +568,14 @@ class ParkInfo(ContractModel):
     )
     step: str | None = Field(
         default=None, description="Workflow step to resume from after resolution (H9)."
+    )
+    host: str | None = Field(
+        default=None,
+        max_length=253,
+        description=(
+            "For ``site_not_allowed``: the host the gated browser refused (recorded by the "
+            "browser itself, never taken from a model's words, S3)."
+        ),
     )
     parked_at: AwareDatetime = Field(default_factory=utc_now)
 

@@ -39,13 +39,14 @@ from snoozehire.contracts.policy import (
     SideEffectRequest,
 )
 from snoozehire.notify.log import CONSOLE_CHANNEL
+from snoozehire.spine.approvals import approvable_domain, approval_site
 
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import get_console
 from ..web import flash, form_str, is_htmx, render, see_other
 
-__all__ = ["ResolveAction", "router"]
+__all__ = ["ResolveAction", "router", "site_offer"]
 
 router = APIRouter(dependencies=[Depends(verify_csrf)])
 
@@ -56,9 +57,24 @@ class ResolveAction(StrEnum):
     """What the member chose for a parked or unconfirmed job."""
 
     RESUME = "resume"
+    ALLOW_SITE = "allow_site"
     SKIP = "skip"
     CONFIRM_SUBMITTED = "confirm_submitted"
     NOT_SUBMITTED = "not_submitted"
+
+
+def site_offer(opportunity: Opportunity) -> tuple[str, str] | None:
+    """``(domain, employer site)`` a ``site_not_allowed`` park lets the member allow: the
+    host the browser refused (``ParkInfo.host``, never park text), widened as
+    :func:`~snoozehire.spine.approvals.approvable_domain` says; None otherwise."""
+    parked = opportunity.parked
+    if parked is None or parked.reason is not ParkReason.SITE_NOT_ALLOWED or not parked.host:
+        return None
+    domain = approvable_domain(parked.host)
+    site = approval_site(opportunity.posting.apply_route.url or "")
+    if domain is None or site is None:
+        return None
+    return domain, site
 
 
 class _Refused(Exception):
@@ -75,10 +91,13 @@ async def attention_page(request: Request, principal: CurrentUser) -> Response:
     parked = await deps.store.list_for_member(member, parked=True, limit=500)
     unknown = await deps.store.list_for_member(member, states=[_S.UNKNOWN], parked=False, limit=500)
     alerts = await deps.notifications.recent(member, channel=CONSOLE_CHANNEL, limit=50)
+    offers: dict[str, tuple[str, str]] = {}
+    if deps.site_approvals is not None:
+        offers = {o.id: offer for o in parked if (offer := site_offer(o)) is not None}
     return render(
         request,
         "attention.html",
-        {"items": [*parked, *unknown], "alerts": alerts},
+        {"items": [*parked, *unknown], "alerts": alerts, "site_offers": offers},
         principal=principal,
     )
 
@@ -117,43 +136,90 @@ async def _apply(
     deps = get_console(request).deps
     member = principal.member_id
     label = f"{opportunity.posting.company}: {opportunity.posting.title}"
-    if action is ResolveAction.RESUME:
-        parked = opportunity.parked
-        if parked is None:
-            msg = "That job is not parked."
+    if action is ResolveAction.ALLOW_SITE:
+        offer = site_offer(opportunity)
+        book = deps.site_approvals
+        host = opportunity.parked.host if opportunity.parked is not None else None
+        if offer is None or book is None or not host:
+            msg = "There is no site to allow for that job."
             raise _Refused(msg)
         if await deps.policy.kill_switch.is_engaged(member):
             msg = "The kill switch is on. Release it on the Run controls page first."
             raise _Refused(msg)
-        if parked.reason is ParkReason.NEEDS_ANSWER and not answer:
-            msg = "This job needs your answer before it can continue."
-            raise _Refused(msg)
-        await deps.store.unpark(member, opportunity.id, resolution=note or "resolved in console")
-        inputs = {k: v for k, v in (("answer", answer), ("note", note)) if v}
-        # The controller saves an answer under the parked question (ON8, BF11).
-        inputs |= {"reason": parked.reason.value, "detail": parked.detail}
+        domain, site = offer
         try:
-            await deps.runner.resume_parked(member, opportunity.id, step=parked.step, inputs=inputs)
-        except Exception:
-            # The spine did not take the job: park it again so it is not lost (H9).
-            await deps.store.park(member, opportunity.id, parked)
-            await audit(
-                request,
-                principal,
-                "console.attention.resume",
-                target=opportunity.id,
-                outcome="failed",
-            )
-            msg = "Could not hand the job back to the engine; it stays parked. Try again."
-            raise _Refused(msg) from None
+            await book.approve(member, site, host)
+        except ValueError as exc:
+            raise _Refused(str(exc)[:200]) from None
+        await audit(
+            request,
+            principal,
+            "console.attention.allow_site",
+            target=opportunity.id,
+            details={"site": site, "domain": domain},
+        )
+        await _resume(request, principal, opportunity, note or f"allowed {domain} for {site}", "")
+        return f"Allowed {domain} for {site} and resumed {label}."
+    if action is ResolveAction.RESUME:
+        await _resume(request, principal, opportunity, note, answer)
+        return f"Resumed {label}."
+    return await _settle(request, principal, opportunity, action, label, note)
+
+
+async def _resume(
+    request: Request, principal: Principal, opportunity: Opportunity, note: str, answer: str
+) -> None:
+    """Unpark the job and hand it back to the spine at the step it stopped at (H9)."""
+    deps = get_console(request).deps
+    member = principal.member_id
+    parked = opportunity.parked
+    if parked is None:
+        msg = "That job is not parked."
+        raise _Refused(msg)
+    if await deps.policy.kill_switch.is_engaged(member):
+        msg = "The kill switch is on. Release it on the Run controls page first."
+        raise _Refused(msg)
+    if parked.reason is ParkReason.NEEDS_ANSWER and not answer:
+        msg = "This job needs your answer before it can continue."
+        raise _Refused(msg)
+    await deps.store.unpark(member, opportunity.id, resolution=note or "resolved in console")
+    inputs = {k: v for k, v in (("answer", answer), ("note", note)) if v}
+    # The controller saves an answer under the parked question (ON8, BF11).
+    inputs |= {"reason": parked.reason.value, "detail": parked.detail}
+    try:
+        await deps.runner.resume_parked(member, opportunity.id, step=parked.step, inputs=inputs)
+    except Exception:
+        # The spine did not take the job: park it again so it is not lost (H9).
+        await deps.store.park(member, opportunity.id, parked)
         await audit(
             request,
             principal,
             "console.attention.resume",
             target=opportunity.id,
-            details={"reason": parked.reason.value, "step": parked.step, "answered": bool(answer)},
+            outcome="failed",
         )
-        return f"Resumed {label}."
+        msg = "Could not hand the job back to the engine; it stays parked. Try again."
+        raise _Refused(msg) from None
+    await audit(
+        request,
+        principal,
+        "console.attention.resume",
+        target=opportunity.id,
+        details={"reason": parked.reason.value, "step": parked.step, "answered": bool(answer)},
+    )
+
+
+async def _settle(
+    request: Request,
+    principal: Principal,
+    opportunity: Opportunity,
+    action: ResolveAction,
+    label: str,
+    note: str,
+) -> str:
+    """Skip, confirm or deny a submit."""
+    deps = get_console(request).deps
+    member = principal.member_id
     if action is ResolveAction.SKIP:
         if can_transition(opportunity.state, _S.SCREENED_SKIPPED):
             target = _S.SCREENED_SKIPPED

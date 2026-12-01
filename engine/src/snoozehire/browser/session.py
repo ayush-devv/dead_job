@@ -64,6 +64,7 @@ from snoozehire.contracts.connectors import MailConnector, OtpRequest, PortalAcc
 from snoozehire.contracts.errors import (
     AdapterError,
     AutonomyDisabled,
+    Blocked,
     BudgetExceeded,
     DomainNotAllowed,
     FailureKind,
@@ -122,7 +123,7 @@ from .classify import (
 from .confirm import Confirmation, ConfirmationTracker, detect_confirmation
 from .evidence import EvidenceStore, TraceEntry
 from .extract import extract_fields
-from .hosts import HostPin, host_matches, host_of, pins_for_job, tenant_of
+from .hosts import HostPin, employer_domain, host_matches, host_of, pins_for_job, tenant_of
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
 from .services import AccountLookup, ApplyEvents, AtsGate
@@ -146,6 +147,9 @@ __all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
 _log = logging.getLogger(__name__)
 
 _REF = re.compile(r"^e\d+$")
+_REFUSES_HEADLESS = re.compile(r"net::ERR_HTTP2_PROTOCOL_ERROR")
+"""How a site that drops headless browsers shows up (seen live on a careers site, 1 December
+2026: a plain client gets the page, the background browser this error)."""
 _SELECTOR_PREFIXES = ("css=", "role=", "text=")
 _CLICK_LIKE = frozenset({ActAction.CLICK, ActAction.CHECK, ActAction.UNCHECK})
 """Actions that can end in a click, so the submit gate classifies their target."""
@@ -429,6 +433,26 @@ class GatedSession:
     def untraced_fields(self) -> list[str]:
         """Labels of the fields whose value was refused as untraced (QA1, BF11)."""
         return list(self._untraced)
+
+    @property
+    def refused_hosts(self) -> list[str]:
+        """Each host a top-level navigation or redirect was refused for, oldest first
+        (the browser's own record; the ``site_not_allowed`` park names one, ADR-0005)."""
+        hosts: list[str] = []
+        for url in self._blocked_navigations:
+            host = host_of(url)
+            if host and host not in hosts:
+                hosts.append(host)
+        return hosts
+
+    def _account_host(self, host: str) -> str:
+        """Where the account for a sign-in on ``host`` is kept: on a site the member
+        allowed for this employer (approve once), the employer's own site, so one
+        account serves both (``example.jobs`` signing in on ``example.dev``)."""
+        if not any(host_matches(host, allowed) for allowed in self._job.approved_hosts):
+            return host
+        apply_host = host_of(self._job.apply_url)
+        return employer_domain(apply_host) or apply_host or host
 
     def require_traced_answers(self, known: KnownValues) -> None:
         """Refuse every ``act`` value ``known`` cannot trace (tier-2 runs, QA1, S2)."""
@@ -835,6 +859,16 @@ class GatedSession:
             except PlaywrightError as exc:
                 if len(self._blocked_navigations) > before:
                     raise DomainNotAllowed(host_of(self._blocked_navigations[-1])) from exc
+                if self._settings.headless and _REFUSES_HEADLESS.search(exc.message):
+                    # BF5, §5.3: some sites drop the background browser's connection. Never
+                    # disguised to get past it; the job waits for the member instead of
+                    # retrying into the same refusal.
+                    raise Blocked(
+                        ParkReason.BOT_WALL,
+                        f"{host_of(url)} refused the background (headless) browser",
+                        action="apply by hand, or run the console without --headless",
+                        step="apply",
+                    ) from exc
                 raise AdapterError(
                     "browser", FailureKind.RETRIABLE, f"navigation failed: {exc.message[:200]}"
                 ) from exc
@@ -1689,9 +1723,10 @@ class GatedSession:
             if (request.field is CredentialField.PASSWORD) != facts.password:
                 return ToolOk(ok=False, detail="field type does not match the credential")
             host = host_of(facts.frame_url or self._page.url)
+            lookup = self._account_host(host)
             accounts = self._deps.accounts
-            account = await accounts.account_for(self.member_id, host) if accounts else None
-            if account is None or not host_matches(host, account.host):
+            account = await accounts.account_for(self.member_id, lookup) if accounts else None
+            if account is None or not host_matches(lookup, account.host):
                 return ToolOk(ok=False, detail="no portal account for this host; sign in by hand")
             try:
                 auth = await self._deps.policy.authorize(

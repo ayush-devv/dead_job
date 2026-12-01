@@ -122,4 +122,31 @@
   </form>
 </section>
 {% endif %}
+{% if site_approvals is not none %}
+<section class="card" id="allowed-sites">
+  <h2>Sites allowed per employer</h2>
+  <p>The engine's browser opens only a job's own sites. When an employer's apply flow moves to another site of theirs (a separate sign-in page, for example), the job waits in Needs attention until you allow that site for that employer. Sites you allowed are listed here.</p>
+  {% if site_approvals %}
+  <table>
+    <thead><tr><th>Employer site</th><th>Also allowed</th><th></th></tr></thead>
+    <tbody>
+    {% for site, domain in site_approvals %}
+      <tr>
+        <td>{{ site }}</td>
+        <td>{{ domain }}</td>
+        <td><form method="post" action="/settings/site-approvals/remove">
+          {% include "_csrf.html" %}
+          <input type="hidden" name="site" value="{{ site }}">
+          <input type="hidden" name="domain" value="{{ domain }}">
+          <button type="submit">Remove</button>
+        </form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No extra sites allowed yet.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

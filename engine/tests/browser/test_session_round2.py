@@ -18,12 +18,14 @@ from collections.abc import AsyncIterator
 
 import pytest
 from playwright.async_api import BrowserContext
+from playwright.async_api import Error as PlaywrightError
 
 from snoozehire.browser.session import GatedSession
 from snoozehire.browser.settings import BrowserMode
 from snoozehire.browser.values import KnownValues
 from snoozehire.contracts.adapters import ApplyStatus
-from snoozehire.contracts.errors import DomainNotAllowed, GateRefusalCode
+from snoozehire.contracts.errors import AdapterError, Blocked, DomainNotAllowed, GateRefusalCode
+from snoozehire.contracts.jobs import ParkReason
 from snoozehire.contracts.policy import BudgetKind, IdempotencyKey, SideEffectRequest
 from snoozehire.contracts.resume import ContactInfo
 from snoozehire.contracts.tools import (
@@ -169,6 +171,8 @@ async def test_a_redirect_off_the_pin_is_left_and_never_trusted(harness: Harness
     snapshot = await session.observe(ObserveInput())
     assert snapshot.nodes == []
     assert "localhost" not in snapshot.url
+    # The browser's own record of the refused host (the site_not_allowed park, ADR-0005).
+    assert session.refused_hosts == ["localhost"]
 
 
 async def test_goto_a_pinned_url_that_redirects_elsewhere_is_refused(harness: Harness) -> None:
@@ -331,3 +335,31 @@ async def test_no_code_is_fetched_for_a_page_that_asks_for_none(harness: Harness
     assert out.status is FillOtpStatus.REFUSED, out
     assert "does not ask" in out.detail
     assert harness.mail.requests == []
+
+
+@pytest.mark.parametrize(
+    ("error", "parks"),
+    [
+        ("net::ERR_HTTP2_PROTOCOL_ERROR", True),  # the site drops headless browsers
+        ("net::ERR_CONNECTION_RESET", False),  # a passing network error: retried later
+    ],
+)
+async def test_a_site_that_drops_the_headless_browser_parks_as_a_bot_wall(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, error: str, parks: bool
+) -> None:
+    """BF5: seen live on a careers site. Never disguised to get past; the job parks."""
+    session = await harness.open("pages/form.html", goto=False)
+    url = harness.site.url("pages/form.html")
+
+    async def refuse(target: str, **kwargs: object) -> None:
+        raise PlaywrightError(f"Page.goto: {error} at {target}")
+
+    monkeypatch.setattr(session.page, "goto", refuse)
+    if parks:
+        with pytest.raises(Blocked) as blocked:
+            await session.goto(url)
+        assert blocked.value.reason is ParkReason.BOT_WALL
+        assert "headless" in blocked.value.detail
+    else:
+        with pytest.raises(AdapterError):
+            await session.goto(url)

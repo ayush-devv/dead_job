@@ -149,3 +149,37 @@ async def test_no_mailbox_refuses(harness: Harness) -> None:
     session = await harness.open("pages/otp.html", deps=deps)
     out = await session.fill_otp(FillOtpInput(target="css=#code"))
     assert out.status is FillOtpStatus.REFUSED
+
+
+async def test_a_sign_in_on_an_allowed_site_uses_the_employers_account(harness: Harness) -> None:
+    """Approve once (ADR-0005): the employer (here ``localhost``) signs in on a site the
+    member allowed for it (here ``127.0.0.1``); one account, kept under the employer's
+    own site, serves both. Without the approval the other site has no account."""
+    ref = SecretRef(member_id=MEMBER, name="portal/localhost/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER, host="localhost", email="asha.test@example.com", password_ref=ref
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    sign_in = harness.site.url("pages/otp.html", host="127.0.0.1")
+    for opportunity_id, approved in (("opp-1", ["127.0.0.1"]), ("opp-2", [])):
+        session = await harness.open(
+            "pages/otp.html",
+            host="localhost",
+            deps=harness.deps(accounts=StaticAccounts([account])),
+            opportunity_id=opportunity_id,
+            allowed_hosts=["localhost", "127.0.0.1"],
+            approved_hosts=approved,
+        )
+        await session.goto(sign_in)
+        out = await session.fill_credential(
+            FillCredentialInput(target="css=#password", field=CredentialField.PASSWORD)
+        )
+        typed = await session.page.input_value("#password")
+        if approved:
+            assert out.ok
+            assert typed == PASSWORD
+        else:
+            assert not out.ok
+            assert "no portal account" in out.detail
+            assert typed == ""

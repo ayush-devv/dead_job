@@ -27,6 +27,7 @@ from .ports import (
     RunController,
     RunReports,
     SignInLauncher,
+    SiteApprovalBook,
 )
 from .ratelimit import SlidingWindowLimiter
 from .settings import ConsoleSettings
@@ -67,6 +68,9 @@ class ConsoleDeps:
     sheet_sync: SheetSync | None = None
     runs: RunReports | None = None
     """Recent run reports for the run controls page (H5, T4); None hides the section."""
+    site_approvals: SiteApprovalBook | None = None
+    """Sites the member allowed per employer (approve once, ADR-0005): the "Allow and
+    continue" action in Needs attention and the list on the settings page; None hides both."""
     whatsapp_webhook: WhatsAppWebhook | None = None
     lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None
     """Runs for the app's lifetime: the composition root starts the engine's tool

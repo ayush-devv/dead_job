@@ -97,6 +97,7 @@ from snoozehire.driver.metered import MeteredDriver
 from snoozehire.tailoring.tracks import select_track
 
 from .apply import adapter_health, allowed_hosts
+from .approvals import approval_site
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
 from .services import JobServices
@@ -800,6 +801,9 @@ class JobWorkflow:
         route = opp.posting.apply_route
         apply_url = route.url or ""
         hosts = allowed_hosts(apply_url, route.portal)
+        # ADR-0005, approve once: sites the member allowed for this employer.
+        approved = await self._s.site_approvals().for_site(member_id, approval_site(apply_url))
+        hosts += [h for h in approved if h not in hosts]
         if not hosts:
             raise Parked(
                 ParkReason.OTHER,
@@ -815,6 +819,7 @@ class JobWorkflow:
             apply_url=apply_url,
             portal=route.portal,
             allowed_hosts=hosts,
+            approved_hosts=approved,
             idempotency_key=IdempotencyKey.for_submit(member_id, opportunity_id),
             resume=provenance.artifact,
             country=country,

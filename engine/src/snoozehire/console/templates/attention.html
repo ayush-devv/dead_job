@@ -21,8 +21,13 @@
     <label>Your answer <textarea name="answer" rows="3" maxlength="2000"></textarea></label>
     {% endif %}
     <label>Note (optional) <input type="text" name="note" maxlength="500"></label>
+    {% set offer = site_offers.get(o.id) if site_offers else none %}
+    {% if offer %}
+    <p>The browser was stopped at <strong>{{ o.parked.host }}</strong>. Allow it only if it belongs to {{ o.posting.company }}; it is then allowed for every job on <strong>{{ offer[1] }}</strong>, and you can remove it on the Settings page.</p>
+    {% endif %}
     <div class="buttons">
-      {% if o.parked %}<button type="submit" name="action" value="resume">Resolved, continue</button>{% endif %}
+      {% if offer %}<button type="submit" name="action" value="allow_site">Allow {{ offer[0] }} for {{ offer[1] }} and continue</button>{% endif %}
+      {% if o.parked %}<button type="submit" name="action" value="resume"{% if offer %} class="secondary"{% endif %}>Resolved, continue</button>{% endif %}
       {% if o.state.value == "unknown" %}<button type="submit" name="action" value="confirm_submitted">It was submitted</button>
       <button type="submit" name="action" value="not_submitted" class="secondary">It did not go out</button>{% endif %}
       <button type="submit" name="action" value="skip" class="secondary">Skip this job</button>
