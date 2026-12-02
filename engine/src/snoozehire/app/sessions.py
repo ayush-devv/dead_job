@@ -206,6 +206,22 @@ class BrowserSessionFactory:
             await runtime.start()
         return runtime
 
+    async def release_idle(self, member_id: MemberId) -> bool:
+        """Stop the member's browser when nothing uses it (no apply session, no open
+        tab), so its profile is free for a sign-in window: Chromium allows one browser
+        per profile, and a scheduled module's read leaves the browser running. It
+        starts again on next use. False while it is in use; True when stopped or not
+        running."""
+        async with self._lock:
+            runtime = self._runtimes.get(member_id)
+            if runtime is None:
+                return True
+            if self._open.get(member_id) or not runtime.idle():
+                return False
+            del self._runtimes[member_id]
+            await runtime.stop()
+            return True
+
     def _release(self, member_id: MemberId) -> None:
         """One apply session of ``member_id`` closed (see ``reserve``)."""
         self._open[member_id] = max(self._open.get(member_id, 1) - 1, 0)

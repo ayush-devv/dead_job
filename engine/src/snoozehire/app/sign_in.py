@@ -78,6 +78,10 @@ class LocalSignInLauncher:
         settings = self._engine.sessions.browser_settings(member_id)
         if settings.mode is not BrowserMode.PERSISTENT:
             return "This browser keeps no sign-ins, so there is nothing to sign in to here."
+        if not await self._engine.sessions.release_idle(member_id):
+            # The engine's own browser holds the profile for a run (one browser per
+            # profile); an idle one was just stopped and starts again on next use.
+            return "The SnoozeHire browser is busy with a run right now: try again when it ends."
         runtime = BrowserRuntime(
             settings.model_copy(
                 update={

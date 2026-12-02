@@ -97,3 +97,25 @@ async def test_the_window_opens_the_members_profile_once_and_closes(
         await launcher.close_all()
         await console.engine.close()
     assert not launcher.is_open("local")
+
+
+async def test_the_engines_idle_browser_gives_the_profile_to_the_sign_in_window(
+    tmp_path: Path, site: FixtureServer
+) -> None:
+    """Seen live: a scheduled module's read left the engine's headless browser running on
+    the member's profile, and the sign-in window could not start (one browser per
+    profile). An idle engine browser is stopped first; it starts again on next use."""
+    data_dir = tmp_path / "data"
+    console = build_console(_laptop(data_dir), secrets=MemorySecretStore())
+    launcher = LocalSignInLauncher(
+        console.engine,
+        urls={"naukri": site.url("portals/workday/job.html")},
+        headless=True,
+        max_open_seconds=1,
+    )
+    try:
+        await console.engine.sessions.runtime("local")  # the engine's browser, idle
+        assert "window opened" in await launcher.open_sign_in("local", "naukri")
+    finally:
+        await launcher.close_all()
+        await console.engine.close()
