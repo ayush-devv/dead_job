@@ -294,14 +294,25 @@ def test_an_account_forms_own_button_is_a_step(name: str) -> None:
     account = _facts(name=name, type="submit", password_fields=2)
     assert classify_control(account, review_step=False).reason is VerdictReason.STEP_ADVANCE
     assert is_step_control(account)
-    # Without a password field, on a review step, or with the strict rule: Submit.
-    for facts, review, strict in (
-        (dataclasses.replace(account, password_fields=0), False, False),
-        (account, True, False),
-        (account, False, True),
-    ):
+    # On a review step or with the strict rule: Submit.
+    for facts, review, strict in ((account, True, False), (account, False, True)):
         verdict = classify_control(facts, review_step=review, allow_step_advance_submit=not strict)
         assert verdict.submit_like, (facts, review, strict)
+
+
+@pytest.mark.parametrize("name", ["Create Account", "Register", "Sign up"])
+def test_making_an_account_needs_a_password_field_to_count_as_a_step(name: str) -> None:
+    facts = _facts(name=name, type="submit", password_fields=0)
+    assert classify_control(facts, review_step=False).submit_like
+
+
+@pytest.mark.parametrize("name", ["Sign In", "Log in", "Login"])
+def test_signing_in_is_a_step_in_any_form(name: str) -> None:
+    """Seen live: a SuccessFactors "Sign In" (type=submit) in a form without a password
+    field was refused, and the run gave up on signing in."""
+    facts = _facts(name=name, type="submit", password_fields=0)
+    assert classify_control(facts, review_step=False).reason is VerdictReason.STEP_ADVANCE
+    assert classify_control(facts, review_step=True).submit_like  # never on a review step
 
 
 @pytest.mark.parametrize(

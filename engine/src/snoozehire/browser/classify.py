@@ -82,6 +82,10 @@ _ACCOUNT_STEP = re.compile(
 """The whole name of an account form's own button (seen live: SuccessFactors' "Create
 Account"). It counts as a step only in a form with a password field, matched in full,
 so "Create account and apply" or "Register and submit" never qualifies."""
+_SIGN_IN_STEP = re.compile(r"^(sign in|log in|login|sign-in|log-in)$")
+"""Signing in never sends an application, so this button is a step in any form (seen
+live: a SuccessFactors "Sign In" in a form without a password field was refused, and
+the run gave up on signing in)."""
 _BACKWARD = re.compile(
     r"\b(back|previous|prev|edit|cancel|close|dismiss|discard|exit|remove|delete|change|"
     r"upload|attach|replace|save (as )?draft|add( another)?|show more|show less|learn more)\b"
@@ -210,12 +214,16 @@ def is_step_name(name: str) -> bool:
 
 
 def is_step_control(facts: ElementFacts) -> bool:
-    """True for a plain forward step (:func:`is_step_name`) and for an account form's own
-    button ("Create account", "Sign in", "Register") in a form with a password field:
-    making an account or signing in is a step of the application, not its Submit."""
+    """True for a plain forward step (:func:`is_step_name`), for a "Sign in" / "Log in"
+    button in any form, and for an account form's own button ("Create account",
+    "Register", "Sign up") in a form with a password field: making an account or signing
+    in is a step of the application, not its Submit."""
     if is_step_name(facts.name):
         return True
-    return facts.password_fields > 0 and bool(_ACCOUNT_STEP.fullmatch(normalise_name(facts.name)))
+    name = normalise_name(facts.name)
+    if _SIGN_IN_STEP.fullmatch(name):
+        return True
+    return facts.password_fields > 0 and bool(_ACCOUNT_STEP.fullmatch(name))
 
 
 def _names_submit(name: str, *, in_form: bool) -> bool:
