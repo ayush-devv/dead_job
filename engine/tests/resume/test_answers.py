@@ -714,6 +714,14 @@ async def test_a_bare_total_experience_label_gets_the_full_time_years(text: str)
             ),
             "Graduate",
         ),
+        # Seen live: the one option starting with the level, not the one containing it.
+        (
+            _select(
+                "Academic/Professional Qualifications",
+                ["No Selection", "Post Graduate", "Graduate/University", "Diploma"],
+            ),
+            "Graduate/University",
+        ),
         # The level first, also before the options are known (a widget list).
         (ScreeningQuestion(text="Highest Qualification"), "Graduate"),
         (_select("Qualification", ["B.Tech/B.E.", "MCA", "MBA"]), "B.Tech/B.E."),

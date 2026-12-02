@@ -146,12 +146,19 @@ def _norm(text: str) -> str:
 
 def _pick(options: Sequence[str], wanted: Sequence[str]) -> str | None:
     """The one option that names any of ``wanted``: an exact match first, then an option
-    containing it as whole words. None when none or several do (BF11)."""
+    starting with it, then one containing it, as whole words. None when none do, or
+    several at the first step that finds any (BF11). Seen live: "Graduate" is
+    "Graduate/University", not "Post Graduate"."""
     keys = [_norm(w) for w in wanted if w.strip()]
     exact = {o for o in options if _norm(o) in keys}
     if len(exact) == 1:
         return exact.pop()
     if exact:
+        return None
+    leading = {o for o in options for k in keys if re.match(rf"{re.escape(k)}(?:\s|$)", _norm(o))}
+    if len(leading) == 1:
+        return leading.pop()
+    if leading:
         return None
     contains = {
         o for o in options for k in keys if re.search(rf"(?:^|\s){re.escape(k)}(?:\s|$)", _norm(o))
