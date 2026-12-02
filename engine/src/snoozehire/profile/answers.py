@@ -46,7 +46,14 @@ from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
 
 from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
 from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
-from .derived import asks_which_citizenship, citizenship_answer, contact_answer, plain_question
+from .derived import (
+    TRUTH_DECLARATION,
+    asks_which_citizenship,
+    citizenship_answer,
+    contact_answer,
+    is_truth_declaration,
+    plain_question,
+)
 from .education import currency_answer, education_answer, experience_level_answer
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
@@ -212,6 +219,10 @@ class ProfileAnswerProvider:
         contact = self._contact_value(key)
         if contact is not None:
             return AnswerSource.PROFILE, contact
+        if is_truth_declaration(question):
+            # Ticked only when the member opted in once; otherwise asked, as before.
+            consent = self.profile.standing_answers.get(TRUTH_DECLARATION)
+            return None if consent is None else (AnswerSource.STANDING_ANSWER, consent)
         if asks_which_citizenship(question):
             # "Country of citizenship" asks for a country, never a yes/no.
             citizen_of = [w.country for w in self.profile.work_authorization if w.citizen]
@@ -220,6 +231,10 @@ class ProfileAnswerProvider:
         if classify(text) is not None:
             auth = answer_authorization(self.profile, text, country)
             return None if auth is None else (AnswerSource.PROFILE, auth)
+        # Before the pay rules: "Currency for Expected CTC" asks for a currency, not pay.
+        currency = currency_answer(question, self._pay_currency(country))
+        if currency is not None:
+            return AnswerSource.PROFILE, currency
         field = match_field(text, country_in(text) or country)
         if field is FieldKey.EEO:
             chosen = self._eeo_standing(text)
@@ -237,8 +252,8 @@ class ProfileAnswerProvider:
         if entry is not None:
             return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
         # Last: housekeeping answers that follow from the contact details (country,
-        # phone country code, a mobile number's type), the education and roles in the
-        # fact bank, and the pay's currency; never over the member's own.
+        # phone country code, a mobile number's type) and the education and roles in the
+        # fact bank; never over the member's own.
         derived = contact_answer(question, self.profile.contact)
         if derived is not None:
             return AnswerSource.PROFILE, derived
@@ -246,10 +261,7 @@ class ProfileAnswerProvider:
         if studied is not None:
             return AnswerSource.FACT_BANK, studied
         level = experience_level_answer(question, self.fact_bank)
-        if level is not None:
-            return AnswerSource.FACT_BANK, level
-        currency = currency_answer(question, self._pay_currency(country))
-        return None if currency is None else (AnswerSource.PROFILE, currency)
+        return None if level is None else (AnswerSource.FACT_BANK, level)
 
     def _pay_currency(self, country: str | None) -> str | None:
         """The currency pay questions are answered in for ``country`` (see :meth:`_pay`)."""

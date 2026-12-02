@@ -66,7 +66,11 @@ _SCHOOL_Q = re.compile(
     re.I,
 )
 _LEVEL_Q = re.compile(r"\bfresher\b|\bexperience (?:level|status)\b", re.I)
-_CURRENCY_Q = re.compile(r"^\s*(?:salary |ctc |pay |compensation )?currency\s*$", re.I)
+_CURRENCY_Q = re.compile(
+    r"^\s*(?:(?:salary|ctc|pay|compensation|expected ctc|current ctc)\s+)?currency\b", re.I
+)
+"""A "Currency" field, also as a model rewords it ("Currency for Expected CTC (INR, USD,
+...)", seen live)."""
 
 _LEVEL_WORDS: dict[str, tuple[str, ...]] = {
     "bachelor": (
@@ -216,11 +220,13 @@ def education_answer(question: ScreeningQuestion, bank: FactBank | None, today: 
     if asks == "qualification":
         if not education.finished or education.level is None:
             return None
+        # The level first, also for a dropdown whose options are not known yet (seen live:
+        # the long "B.Tech in ..." matched no option of a qualification list).
         written = (
             f"{education.degree} in {education.field}" if education.field else education.degree
         )
         return offer(
-            question, [written], _LEVEL_WORDS[education.level], _degree_names(education.degree)
+            question, _LEVEL_WORDS[education.level], _degree_names(education.degree), [written]
         )
     if asks == "degree":
         return offer(question, _degree_names(education.degree))

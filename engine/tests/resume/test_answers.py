@@ -714,7 +714,9 @@ async def test_a_bare_total_experience_label_gets_the_full_time_years(text: str)
             ),
             "Graduate",
         ),
-        (ScreeningQuestion(text="Highest Qualification"), "B.Tech in Computer Science"),
+        # The level first, also before the options are known (a widget list).
+        (ScreeningQuestion(text="Highest Qualification"), "Graduate"),
+        (_select("Qualification", ["B.Tech/B.E.", "MCA", "MBA"]), "B.Tech/B.E."),
         (_select("Degree", ["No Selection", "B.E./B.Tech", "M.Tech", "MBA"]), "B.E./B.Tech"),
         (_select("Major", ["Computer Science", "Electronics"]), "Computer Science"),
         (ScreeningQuestion(text="School/University"), "Example University"),
@@ -727,6 +729,16 @@ async def test_a_bare_total_experience_label_gets_the_full_time_years(text: str)
             "INR - Indian Rupee",
         ),
         (ScreeningQuestion(text="Currency"), "INR"),
+        # Seen live: the model reworded the page's "Currency".
+        (
+            _select("Currency for Expected CTC (INR, USD, ...)", ["No Selection", "INR", "USD"]),
+            "INR",
+        ),
+        # Seen live: a nationality list names the citizen ("Indian"), not the country.
+        (_select("Nationality", ["No Selection", "American", "Indian"]), "Indian"),
+        (_select("Nationality", ["India", "Indonesia"]), "India"),
+        (ScreeningQuestion(text="Nationality"), "Indian"),
+        (ScreeningQuestion(text="Country of Citizenship"), "India"),
     ],
 )
 async def test_education_level_and_currency_come_from_facts(
@@ -735,6 +747,38 @@ async def test_education_level_and_currency_come_from_facts(
     answer = await provider().answer(question)
     assert answer is not None
     assert answer.value == expected
+
+
+_DECLARATION = (
+    "I, hereby confirm to the best of my knowledge, that all information (personal, "
+    "experience, education, pre-employment, compensation related etc.) are true and "
+    "correct. I also understand and agree that failure to disclose any relevant "
+    "information or sharing any false information may result in serious action against "
+    "me including rejection of candidature/termination of employment."
+)
+
+
+async def test_a_truth_declaration_is_ticked_only_when_the_member_opted_in() -> None:
+    """Seen live on a SuccessFactors form; the member chose to let the engine tick
+    "the information I gave is true" declarations (standing answer)."""
+    box = ScreeningQuestion(text=_DECLARATION, field_type=FieldType.CHECKBOX)
+    assert await provider().answer(box) is None  # not opted in: asked
+    opted = provider(
+        profile(standing_answers={"eeo_gender": "Prefer not to say", "truth_declaration": "Yes"})
+    )
+    answer = await opted.answer(box)
+    assert answer is not None
+    assert answer.value in {True, "Yes"}
+    assert answer.source is AnswerSource.STANDING_ANSWER
+    # Anything beyond "it is true" is never ticked by this answer.
+    for more in (
+        "I confirm the information is true and consent to a background check.",
+        "I certify that the above is correct and accept the Terms and Conditions.",
+        "I confirm this is accurate and waive my right to arbitration.",
+    ):
+        assert (
+            await opted.answer(ScreeningQuestion(text=more, field_type=FieldType.CHECKBOX)) is None
+        )
 
 
 async def test_education_answers_never_guess() -> None:
@@ -770,11 +814,13 @@ async def test_education_answers_never_guess() -> None:
     assert level.value == "Fresher"
 
 
-@pytest.mark.parametrize("text", ["Country/Region of Citizenship", "Nationality"])
-async def test_which_country_of_citizenship_is_a_country_not_yes(text: str) -> None:
+@pytest.mark.parametrize(
+    ("text", "expected"), [("Country/Region of Citizenship", "India"), ("Nationality", "Indian")]
+)
+async def test_which_country_of_citizenship_is_a_country_not_yes(text: str, expected: str) -> None:
     answer = await provider().answer(ScreeningQuestion(text=text))
     assert answer is not None
-    assert answer.value == "India"
+    assert answer.value == expected
 
 
 async def test_a_yes_no_citizenship_question_stays_yes_no() -> None:

@@ -28,6 +28,8 @@ from snoozehire.contracts.resume import ContactInfo, FieldType, ScreeningQuestio
 
 __all__ = [
     "COUNTRIES",
+    "NATIONALITIES",
+    "TRUTH_DECLARATION",
     "Country",
     "asks_which_citizenship",
     "citizenship_answer",
@@ -225,15 +227,80 @@ def asks_which_citizenship(question: ScreeningQuestion) -> bool:
     return bool(_WHICH_CITIZENSHIP.search(" ".join(question.text.split())))
 
 
+TRUTH_DECLARATION = "truth_declaration"
+"""The standing answer that lets the engine tick "the information I gave is true"
+declarations (opt-in, the member's choice)."""
+_DECLARES_TRUE = re.compile(
+    r"\b(?:confirm|declare|certify|affirm|attest)\b.{0,160}\b(?:true|correct|accurate|complete)\b"
+    r"|\b(?:true|correct|accurate)\b.{0,40}\bto the best of my knowledge\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_NOT_ONLY_TRUTH = re.compile(
+    r"\b(?:background (?:check|verification|screening)|terms (?:of (?:use|service)|and conditions)|"
+    r"privacy (?:policy|notice)|waive\w*|arbitration|non[- ]?compete|bond|relocat\w*|"
+    r"consent to (?:the )?(?:processing|sharing|share|transfer)|marketing|newsletter|"
+    r"drug (?:test|screen)\w*|credit check|criminal|sponsor\w*|visa)\b",
+    re.IGNORECASE,
+)
+
+
+def is_truth_declaration(question: ScreeningQuestion) -> bool:
+    """True for a box that only declares the application's information true ("I hereby
+    confirm ... all information ... is true and correct", seen live); False when it
+    also agrees to anything else (a background check, terms, a waiver, data sharing)."""
+    text = question.text
+    return bool(_DECLARES_TRUE.search(text)) and not _NOT_ONLY_TRUTH.search(text)
+
+
+NATIONALITIES: dict[str, tuple[str, ...]] = {
+    "IN": ("Indian",),
+    "US": ("American",),
+    "GB": ("British",),
+    "CA": ("Canadian",),
+    "AU": ("Australian",),
+    "NZ": ("New Zealander",),
+    "SG": ("Singaporean",),
+    "AE": ("Emirati",),
+    "DE": ("German",),
+    "NL": ("Dutch",),
+    "IE": ("Irish",),
+    "FR": ("French",),
+    "ES": ("Spanish",),
+    "IT": ("Italian",),
+    "PT": ("Portuguese",),
+    "BE": ("Belgian",),
+    "AT": ("Austrian",),
+    "CH": ("Swiss",),
+    "SE": ("Swedish",),
+    "DK": ("Danish",),
+    "NO": ("Norwegian",),
+    "FI": ("Finnish",),
+    "PL": ("Polish",),
+    "JP": ("Japanese",),
+    "HK": ("Hong Konger",),
+    "MY": ("Malaysian",),
+    "PH": ("Filipino",),
+    "IL": ("Israeli",),
+}
+"""The word for a citizen of each country ("Indian"): seen live, a "Nationality"
+dropdown listed these, not country names."""
+_NATIONALITY_WORD = re.compile(r"\bnationality\b", re.IGNORECASE)
+
+
 def citizenship_answer(question: ScreeningQuestion, citizen_of: Sequence[str]) -> str | None:
     """The country the member is a citizen of, for a "which country" question, from the
-    work-authorisation records; None unless exactly one is recorded."""
+    work-authorisation records; None unless exactly one is recorded. A "Nationality"
+    question gets the citizen word first ("Indian"), then the country's names."""
     if not asks_which_citizenship(question) or len(set(citizen_of)) != 1:
         return None
-    country = COUNTRIES.get(next(iter(citizen_of)).upper())
+    code = next(iter(citizen_of)).upper()
+    country = COUNTRIES.get(code)
     if country is None:
         return None
-    return _offer(question, [country.name, *country.aliases])
+    names = [country.name, *country.aliases]
+    if _NATIONALITY_WORD.search(question.text):
+        return offer(question, NATIONALITIES.get(code, ()), names)
+    return _offer(question, names)
 
 
 def found_on(posting: JobPosting) -> str | None:
