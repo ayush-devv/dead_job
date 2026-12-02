@@ -206,15 +206,18 @@ class HttpPostingChecker:
         *,
         live: bool,
         linkedin_hosts: Sequence[str] = ("linkedin.com",),
+        browser_only_hosts: Sequence[str] = ("naukri.com",),
         timeout_s: float = 15.0,
     ) -> None:
         self._live = live
-        self._linkedin = tuple(linkedin_hosts)
+        self._linkedin = (*linkedin_hosts, *browser_only_hosts)
         self._timeout = timeout_s
 
     def url_for(self, posting: JobPosting) -> str | None:
         """The page to check: the job's own page on the apply host (a source URL), else
-        the apply URL; None for routes without a portal page or on LinkedIn (S1)."""
+        the apply URL; None for routes without a portal page, on LinkedIn (S1), or on a
+        site only the member's own browser reads (Naukri: a plain fetch meets its bot
+        defences, and its pages are paced and counted in the browser)."""
         route = posting.apply_route
         if route.kind is not ApplyRouteKind.EXTERNAL_PORTAL or not route.url:
             return None
