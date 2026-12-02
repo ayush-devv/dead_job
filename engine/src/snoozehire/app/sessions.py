@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from snoozehire.browser.evidence import EvidenceStore
 from snoozehire.browser.linkedin import LinkedInMeter, is_linkedin_host
+from snoozehire.browser.naukri import NaukriMeter
 from snoozehire.browser.runtime import BrowserRuntime
 from snoozehire.browser.services import (
     AccountLookup,
@@ -67,6 +68,11 @@ def _no_texts(member_id: MemberId) -> TextCodes | None:
     return None
 
 
+def _default_apply_gap(member_id: MemberId) -> float:
+    del member_id
+    return 240.0
+
+
 @dataclass(frozen=True, slots=True)
 class SessionServices:
     """What every gated session of the engine uses."""
@@ -92,6 +98,8 @@ class SessionServices:
     disables the ``sms`` channel of ``fill_otp``."""
     live: LiveBoard | None = None
     """The console's live view; each session publishes its actions there."""
+    naukri_apply_gap: Callable[[MemberId], float] = _default_apply_gap
+    """Each member's least seconds between two Naukri Apply clicks (fixed, S1)."""
 
 
 class BrowserSessionFactory:
@@ -104,6 +112,7 @@ class BrowserSessionFactory:
         self._events = StoreApplyEvents(services.store)
         self._runtimes: dict[MemberId, BrowserRuntime] = {}
         self._meters: dict[MemberId, LinkedInMeter] = {}
+        self._naukri_meters: dict[MemberId, NaukriMeter] = {}
         self._cdp_owners: dict[str, MemberId] = {}
         self._lock = asyncio.Lock()
         self._open: dict[MemberId, int] = {}
@@ -238,6 +247,19 @@ class BrowserSessionFactory:
             self._meters[member_id] = meter
         return meter
 
+    def naukri_meter(self, member_id: MemberId) -> NaukriMeter:
+        """One shared Naukri action and Apply meter per member (S1)."""
+        meter = self._naukri_meters.get(member_id)
+        if meter is None:
+            meter = NaukriMeter(
+                self._s.policy,
+                member_id,
+                min_interval_seconds=self._s.settings.linkedin_min_interval_seconds,
+                min_seconds_between_applies=self._s.naukri_apply_gap(member_id),
+            )
+            self._naukri_meters[member_id] = meter
+        return meter
+
     def deps(self, job: ApplyJob) -> SessionDeps:
         """The gate's dependencies for one job."""
         host = urlsplit(job.apply_url).hostname
@@ -253,6 +275,7 @@ class BrowserSessionFactory:
             secrets=self._s.secrets,
             accounts=self._s.accounts,
             linkedin=self.meter(job.member_id),
+            naukri=self.naukri_meter(job.member_id),
             otp_sender_domains=tuple(otp_sender_domains(job.portal, host)),
             clock=self._s.clock,
             notify=self._s.notifier.notify if self._s.notifier is not None else None,

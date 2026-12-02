@@ -307,12 +307,17 @@ async def test_select_adapter_picks_by_url() -> None:
         "https://jobs.ashbyhq.com/acme/1234": "ashby",
         "https://www.linkedin.com/jobs/view/0000000001/": "linkedin_easy_apply",
         "https://acme-careers.test/jobs/backend-1": "testbed",
+        "https://www.naukri.com/job-listings-backend-engineer-globex-pune-1-to-3-years-123456789": (
+            "naukri"
+        ),
     }
     for url, name in cases.items():
         adapter = select_adapter(url)
         assert adapter is not None, url
         assert adapter.name == name, url
     assert select_adapter("https://unknown-portal.example/jobs/1") is None
+    # Naukri's search and other pages are not job pages: no adapter claims them.
+    assert select_adapter("https://www.naukri.com/python-jobs-in-pune") is None
     html = (Path(__file__).parents[1] / "fixtures/browser/portals/testbed/step1.html").read_text()
     local = select_adapter("http://127.0.0.1:8000/jobs/1", html)
     assert local is not None
@@ -331,6 +336,7 @@ def test_adapters_declare_the_contract() -> None:
         "lever",
         "workday",
         "ashby",
+        "naukri",
     }
     for adapter in adapters:
         assert isinstance(adapter, ApplyAdapter)

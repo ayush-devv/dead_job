@@ -37,6 +37,7 @@ from snoozehire.browser.services import (
     HoldsSubmit,
     ObservedSession,
     RefusedNavigations,
+    RefusedUrls,
     VisibleRetry,
     is_held,
 )
@@ -140,6 +141,7 @@ ATS_HOSTS: dict[PortalKind, tuple[str, ...]] = {
     PortalKind.WORKDAY: ("myworkdayjobs.com", "myworkdaysite.com"),
     PortalKind.SMARTRECRUITERS: ("jobs.smartrecruiters.com",),
     PortalKind.WORKABLE: ("apply.workable.com",),
+    PortalKind.NAUKRI: ("www.naukri.com",),
 }
 """Known ATS hosts a job's navigation may also reach (ADR-0005 domain pinning). The
 browser module decides exact vs. suffix matching."""
@@ -266,13 +268,18 @@ def get_job_output(job: ApplyJob, playbook: str | None = None) -> GetJobOutput:
     )
 
 
+_JOB_BOARDS = ("linkedin.com", "naukri.com")
+"""Boards whose "apply on the company's site" link must lead off the board (B1)."""
+
+
 def offsite_job(job: ApplyJob, url: str, approved: Sequence[str] = ()) -> ApplyJob | None:
     """``job`` moved to the company's own apply page at ``url`` (B1): a new route, the
     portal its URL names and that site's pinned hosts, plus ``approved``, the hosts the
     member allowed for that site (approvals are per employer site, not the old one's).
-    None for a link back onto LinkedIn or one without a host."""
+    None for a link back onto LinkedIn or Naukri (job boards, never the employer's own
+    apply page) or one without a host."""
     host = host_of(url)
-    if not host or host_matches(host, "linkedin.com"):
+    if not host or any(host_matches(host, board) for board in _JOB_BOARDS):
         return None
     portal = detect_portal(url)
     route = ApplyRoute(kind=ApplyRouteKind.EXTERNAL_PORTAL, url=url, portal=portal)
@@ -347,6 +354,12 @@ class RecordingSession:
         """Hosts the gated session refused to open (ADR-0005)."""
         inner = self._inner
         return inner.refused_hosts if isinstance(inner, RefusedNavigations) else []
+
+    @property
+    def refused_urls(self) -> list[str]:
+        """Top-level URLs the gated session refused to open, oldest first (ADR-0005)."""
+        inner = self._inner
+        return inner.refused_urls if isinstance(inner, RefusedUrls) else []
 
     async def _watch[T](self, call: Awaitable[T]) -> T:
         if self.record.engine_parks:

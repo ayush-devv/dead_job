@@ -88,6 +88,8 @@ def limit_for(
         BudgetKind.APPLICATIONS_PER_DAY: caps.applications_per_day,
         BudgetKind.EMAILS_PER_DAY: caps.emails_per_day,
         BudgetKind.LINKEDIN_ACTIONS_PER_DAY: caps.linkedin_actions_per_day,
+        BudgetKind.NAUKRI_APPLICATIONS_PER_DAY: caps.naukri_applications_per_day,
+        BudgetKind.NAUKRI_ACTIONS_PER_DAY: caps.naukri_actions_per_day,
         BudgetKind.POST_SCANS_PER_DAY: caps.post_scans_per_day,
         BudgetKind.INBOX_CHECKS_PER_DAY: caps.inbox_checks_per_day,
         BudgetKind.ACCOUNT_CREATIONS_PER_DAY: caps.account_creations_per_day,

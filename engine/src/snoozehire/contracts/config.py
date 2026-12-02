@@ -42,6 +42,7 @@ __all__ = [
     "MemberInfo",
     "MemberRole",
     "ModelBudgetConfig",
+    "NaukriConfig",
     "NotifyConfig",
     "OutreachConfig",
     "PhoneCodesConfig",
@@ -231,6 +232,24 @@ class CapsConfig(ContractModel):
     applications_per_day: int = Field(default=25, ge=0, le=200)
     emails_per_day: int = Field(default=25, ge=0, le=200)
     linkedin_actions_per_day: int = Field(default=220, ge=0, le=2000)
+    naukri_applications_per_day: int = Field(
+        default=15,
+        ge=0,
+        le=50,
+        description="Applications sent inside Naukri a day (Naukri's own limit is 50).",
+    )
+    naukri_actions_per_day: int = Field(
+        default=150,
+        ge=0,
+        le=1000,
+        description="Pages and actions on naukri.com a day, search and apply alike (S1).",
+    )
+    naukri_min_seconds_between_applies: int = Field(
+        default=240,
+        ge=0,
+        le=3600,
+        description="The least time between two Naukri Apply clicks (fixed, never random).",
+    )
     post_scans_per_day: int = Field(default=1, ge=0, le=24)
     posts_per_scan: int = Field(default=100, ge=1, le=1000)
     inbox_checks_per_day: int = Field(default=4, ge=0, le=48)
@@ -640,6 +659,19 @@ class StorageConfig(ContractModel):
     )
 
 
+class NaukriConfig(ContractModel):
+    """Applying inside Naukri, in the member's own signed-in browser (caps in ``caps``)."""
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Apply to jobs that apply inside Naukri. Off until the member signed in to "
+            "Naukri once; while off, such jobs wait in Needs attention. Applying sends at "
+            "the Apply click; the recruiter's questions come after it."
+        ),
+    )
+
+
 class ConsoleConfig(ContractModel):
     """Web console binding (TM5, ADR-0007). Laptop mode binds to localhost only."""
 
@@ -685,6 +717,7 @@ class SnoozeHireConfig(ContractModel):
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     console: ConsoleConfig = Field(default_factory=ConsoleConfig)
+    naukri: NaukriConfig = Field(default_factory=NaukriConfig)
 
     @field_validator("timezone")
     @classmethod

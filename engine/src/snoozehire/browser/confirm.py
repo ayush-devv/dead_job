@@ -43,6 +43,7 @@ _URL_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"/applied(?:[/?#]|$)",
         r"/submitted(?:[/?#]|$)",
         r"jobTasks/completed/application",
+        r"/myapply/saveApply\b",
         r"[?&](?:submitted|applied)=(?:1|true)",
     )
 )
@@ -67,6 +68,8 @@ _PORTAL_TEXT: dict[PortalKind, tuple[re.Pattern[str], ...]] = {
     PortalKind.LINKEDIN: (re.compile(r"\bapplication sent\b", re.IGNORECASE),),
     PortalKind.LEVER: (re.compile(r"\bapplication submitted!", re.IGNORECASE),),
     PortalKind.WORKDAY: (re.compile(r"\bcongratulations!?\b.{0,80}\bapplication", re.IGNORECASE),),
+    # Naukri's confirmation page (/myapply/saveApply) says: Applied to "<job title>".
+    PortalKind.NAUKRI: (re.compile(r"\bapplied to\s*[\"“]", re.IGNORECASE),),
 }
 
 _CONDITIONAL = re.compile(

@@ -16,6 +16,7 @@ from snoozehire.contracts.tools import (
     ActAction,
     ActInput,
     EvidenceKind,
+    ObserveInput,
     SubmitApplicationInput,
     SubmitStatus,
 )
@@ -240,7 +241,8 @@ async def test_held_submit_is_recorded_once_by_settle(harness: Harness) -> None:
     assert is_held(out), out
     key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
     assert await harness.policy.key_status(MEMBER, key) == "reserved"
-    assert session.submit_status is None
+    # It may have gone out: never "nothing pressed" while held (BF2).
+    assert session.submit_status is ApplyStatus.UNKNOWN
     assert "unknown" not in [c for c, _ in harness.events.calls]
     again = await session.begin_submit(SUBMIT)
     assert again.refusal == GateRefusalCode.ALREADY_SUBMITTED.value  # one press only
@@ -273,6 +275,24 @@ async def test_confirmation_after_the_questions_is_the_held_submit(harness: Harn
     assert calls.count("submitted") == 1
     assert "submitted_unplanned" not in calls
     assert session.submit_status is ApplyStatus.SUBMITTED
+
+
+async def test_a_confirmation_an_observe_sees_while_held_is_the_held_submit(
+    harness: Harness,
+) -> None:
+    """The site moves to its confirmation page on its own while the press is held; a
+    snapshot (observe) sees it first. It is still the held press's outcome."""
+    harness.site.state.post_routes["/submit"] = "/pages/held_questions.html"
+    session = await _open_filled(harness)
+    assert is_held(await session.begin_submit(SUBMIT))
+    await session.page.evaluate("location.href = '/pages/thanks.html'")
+    await session.page.wait_for_url("**/thanks.html")
+    await session.observe(ObserveInput())
+    settled = await session.settle_submit()
+    assert settled.status is SubmitStatus.SUBMITTED, settled
+    calls = [c for c, _ in harness.events.calls]
+    assert calls.count("submitted") == 1
+    assert "submitted_unplanned" not in calls
 
 
 async def test_a_held_submit_left_open_is_unknown_on_close(harness: Harness) -> None:

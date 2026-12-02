@@ -87,6 +87,7 @@ __all__ = [
     "ObservedSession",
     "ProvenanceAtsGate",
     "RefusedNavigations",
+    "RefusedUrls",
     "StoreApplyEvents",
     "VaultAccountService",
     "VisibleRetry",
@@ -150,6 +151,18 @@ class RefusedNavigations(Protocol):
     @property
     def refused_hosts(self) -> list[str]:
         """Each refused host once, oldest first."""
+        ...
+
+
+@runtime_checkable
+class RefusedUrls(Protocol):
+    """The top-level URLs a gated session refused to open (navigations and popups off
+    the job's pinned hosts), oldest first. Page-chosen, so untrusted: a caller may only
+    move the job there with that site's own pinning (Naukri's "Apply on company site")."""
+
+    @property
+    def refused_urls(self) -> list[str]:
+        """Each refused URL once, oldest first."""
         ...
 
 

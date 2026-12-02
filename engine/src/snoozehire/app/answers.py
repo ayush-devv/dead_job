@@ -19,7 +19,7 @@ from snoozehire.contracts.resume import (
     ProfileSource,
     ScreeningQuestion,
 )
-from snoozehire.profile import FileQaBankStore, ProfileAnswerProvider
+from snoozehire.profile import FileQaBankStore, ProfileAnswerProvider, WaitingQuestions
 
 __all__ = ["AnswerProviders", "StoredAnswerProvider"]
 
@@ -39,6 +39,7 @@ class StoredAnswerProvider:
         self._profiles = profiles
         self._qa_banks = qa_banks
         self._fact_banks = fact_banks
+        self._waiting = WaitingQuestions(qa_banks.root)
         self._provider: ProfileAnswerProvider | None = None
         self._loaded = False
         self._lock = asyncio.Lock()
@@ -63,6 +64,11 @@ class StoredAnswerProvider:
         """See :class:`AnswerProvider`; None parks the job as ``needs_answer``."""
         provider = await self.provider()
         return None if provider is None else await provider.answer(question, country=country)
+
+    async def note_waiting(self, question: ScreeningQuestion, where: str) -> None:
+        """Keep a question a site asked after sending the application (Naukri's drawer)
+        that no saved answer covered: the member answers it once in the console (ON8)."""
+        await asyncio.to_thread(self._waiting.add, self.member_id, question.text, where)
 
 
 class AnswerProviders:

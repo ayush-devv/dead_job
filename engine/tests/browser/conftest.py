@@ -36,8 +36,19 @@ from tests.browser.helpers import (
 )
 from tests.contracts.fakes import InMemoryPolicy
 
+NAUKRI_HOST = "www.naukri.com"
+"""Reaches the fixture server in tests (fictional pages): the gate's Naukri rules are
+keyed to this host, so its tests need the name, never the real site."""
+
+NAUKRI_APPLY_PATH = "/cloudgateway-workflow/workflow-services/apply-workflow/v1/apply"
+"""The fictional Naukri job page's apply call (the fixture server answers it)."""
+
 TEST_CHROMIUM_ARGS = [
-    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1"
+    f"--host-resolver-rules=MAP {NAUKRI_HOST} 127.0.0.1 , MAP * ~NOTFOUND , "
+    "EXCLUDE localhost , EXCLUDE 127.0.0.1",
+    # The fixture server's throwaway certificate for NAUKRI_HOST (Chromium opens that
+    # name over HTTPS only). Nothing but loopback is reachable here.
+    "--ignore-certificate-errors",
 ]
 
 DEFAULT_POST_ROUTES = {
@@ -94,7 +105,7 @@ def browser_settings(**overrides: Any) -> BrowserSettings:
 @pytest.fixture(scope="session")
 def fixture_server() -> Iterator[FixtureServer]:
     """One loopback server for the whole session."""
-    server = FixtureServer().start()
+    server = FixtureServer(secure_hosts=(NAUKRI_HOST,)).start()
     yield server
     server.stop()
 
@@ -107,6 +118,8 @@ def site(fixture_server: FixtureServer) -> FixtureServer:
         state.hits.clear()
     state.post_routes.clear()
     state.post_routes.update(DEFAULT_POST_ROUTES)
+    state.post_json.clear()
+    state.post_json[NAUKRI_APPLY_PATH] = (200, '{"applyStatus": {"123456789": "success"}}')
     state.status.clear()
     state.status["/pages/botwall.html"] = 403
     state.redirects.clear()

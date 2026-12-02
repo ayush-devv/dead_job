@@ -73,6 +73,7 @@ from snoozehire.contracts.connectors import (
 from snoozehire.contracts.errors import (
     AdapterError,
     AutonomyDisabled,
+    Blocked,
     BudgetExceeded,
     DomainNotAllowed,
     FailureKind,
@@ -153,6 +154,7 @@ from .hosts import (
 )
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
+from .naukri import NaukriMeter, is_naukri_host
 from .services import (
     HELD_PREFIX,
     AccountLookup,
@@ -256,6 +258,8 @@ def _strings(value: object) -> list[str]:
 
 _HANDOFF_WALLS = frozenset({WallKind.CAPTCHA, WallKind.BOT_WALL, WallKind.SIGN_IN})
 """Walls the member can clear in a visible window (never an account warning, S7)."""
+_NAUKRI_PAUSES = frozenset({WallKind.CAPTCHA, WallKind.BOT_WALL, WallKind.ACCOUNT_WARNING})
+"""Walls on Naukri that pause applying there until the member releases it (S7)."""
 _HANDOFF_POLL_S = 3.0
 _REFUSES_HEADLESS = re.compile(r"net::ERR_HTTP2_PROTOCOL_ERROR")
 """How a site that drops headless browsers shows up (seen live on a careers site, 1 December
@@ -267,6 +271,18 @@ _TYPING = frozenset({ActAction.TYPE, ActAction.SELECT, ActAction.UPLOAD})
 _OTP_MASK = "input[autocomplete='one-time-code']"
 _MASK = "[secret]"
 _HOLD_WAIT_MS = 6000
+
+_SITE_REFUSALS: dict[str, dict[int, str]] = {
+    "naukri.com": {
+        403: "the site refused it (its daily application limit, or the account)",
+        406: "the site asked for a CAPTCHA",
+        429: "the site is rate-limiting",
+    },
+}
+"""Per site, the statuses its own apply request answers when it refused the application
+(seen in open-source Naukri tools: 403 with "Daily quota of jobs exceeded", 406 when it
+wants a reCAPTCHA). The page then shows only a generic error, so the request's status is
+the only sign nothing went out."""
 """How long begin_submit looks for a confirmation before holding the outcome: a site
 with no questions confirms at once; one that asks them opens its questions instead."""
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -413,6 +429,8 @@ class SessionDeps:
     secrets: SecretStore | None = None
     accounts: AccountLookup | None = None
     linkedin: LinkedInMeter | None = None
+    naukri: NaukriMeter | None = None
+    """Charges and paces every page and action on naukri.com, and Apply clicks there."""
     otp_sender_domains: tuple[str, ...] = ()
     module: ModuleName = ModuleName.APPLY
     clock: Callable[[], datetime] = _utc_now
@@ -506,6 +524,8 @@ class GatedSession:
         self._refused_links: list[str] = []
         self._account_in_use: PortalAccount | None = None
         self._blocked_submissions: list[str] = []
+        self._submit_responses: list[tuple[str, int]] = []
+        """(host, HTTP status) of each submission request answered since the press."""
         self._blocked_writes: list[str] = []
         self._write_window: str | None = None
         self._dry_run_stop: str | None = None
@@ -611,7 +631,11 @@ class GatedSession:
 
     @property
     def submit_status(self) -> ApplyStatus | None:
-        """``submitted``, ``submitted_unplanned`` or ``unknown`` once Submit happened."""
+        """``submitted``, ``submitted_unplanned`` or ``unknown`` once Submit happened;
+        ``unknown`` while a pressed Submit is held (:meth:`begin_submit`): it may have
+        gone out, so a caller that never settles it must not read "nothing pressed"."""
+        if self._status is None and self._held is not None:
+            return ApplyStatus.UNKNOWN
         return self._status
 
     @property
@@ -623,6 +647,12 @@ class GatedSession:
     def untraced_fields(self) -> list[str]:
         """Labels of the fields whose value was refused as untraced (QA1, BF11)."""
         return list(self._untraced)
+
+    @property
+    def refused_urls(self) -> list[str]:
+        """Each top-level URL a navigation, redirect or popup was refused for, oldest
+        first (page-chosen, untrusted; cut to 300 characters)."""
+        return list(dict.fromkeys(self._blocked_navigations))
 
     @property
     def refused_hosts(self) -> list[str]:
@@ -828,8 +858,29 @@ class GatedSession:
             request = response.request
             if request.is_navigation_request() and request.frame == self._page.main_frame:
                 self._last_status = response.status
+            if (self._gate_open or self._held is not None) and is_submission_request(
+                request.method, response.url, self._endpoints
+            ):
+                self._submit_responses.append((host_of(response.url), response.status))
         except PlaywrightError:
             return
+
+    def _site_refusal(self) -> tuple[int, str] | None:
+        """The HTTP status and meaning of a site's refusal of the pressed application,
+        when every submission request since the press came back refused on a site whose
+        refusal codes are known (:data:`_SITE_REFUSALS`); None when any succeeded, none
+        was seen, or the site is another one. Engine-observed, never page text."""
+        seen = self._submit_responses
+        if not seen:
+            return None
+        for host, status in seen:
+            meanings = next((m for s, m in _SITE_REFUSALS.items() if host_matches(host, s)), None)
+            if meanings is None or status not in meanings:
+                return None
+        status = seen[-1][1]
+        host = seen[-1][0]
+        meanings = next(m for s, m in _SITE_REFUSALS.items() if host_matches(host, s))
+        return status, meanings[status]
 
     async def _adopt_popups(self) -> bool:
         switched = False
@@ -907,24 +958,37 @@ class GatedSession:
         return is_linkedin_host(host_of(url), self._settings.linkedin_hosts)
 
     async def _charge_linkedin(self, url: str, what: str) -> None:
+        """Charge a page or action to the site's daily budget, paced (LinkedIn, Naukri)."""
         meter = self._deps.linkedin
         if meter is not None and self._is_linkedin(url):
             await meter.spend(self._deps.module, what=what)
+        naukri = self._deps.naukri
+        if naukri is not None and is_naukri_host(host_of(url)):
+            await naukri.spend(self._deps.module, what=what)
 
     async def _check_walls(self, state: PageState, *, status: int | None = None) -> None:
         linkedin = self._is_linkedin(state.url)
+        naukri = is_naukri_host(host_of(state.url))
         signal = detect_wall(
-            state.url, state.text, status=status, markers=state.markers, linkedin=linkedin
+            state.url,
+            state.text,
+            status=status,
+            markers=state.markers,
+            linkedin=linkedin,
+            naukri=naukri,
         )
         if signal is None:
             return
         self._trace("wall", detail=f"{signal.kind.value}: {signal.detail}", url=state.url)
-        if not linkedin and await self._handoff(signal, state):
+        if not linkedin and not naukri and await self._handoff(signal, state):
             return  # the member solved it in the visible window
         meter = self._deps.linkedin
         try:
-            if signal.kind.value == "account_warning" and linkedin and meter is not None:
+            if signal.kind is WallKind.ACCOUNT_WARNING and linkedin and meter is not None:
                 await meter.report_warning(signal.detail)
+            if naukri and self._deps.naukri is not None and signal.kind in _NAUKRI_PAUSES:
+                # S7: a CAPTCHA, block or warning on Naukri pauses applying there.
+                await self._deps.naukri.report_warning(signal.detail)
             raise_for_wall(signal, source=host_of(state.url) or "portal")
         except Parked as exc:
             if self._deps.events is not None:
@@ -1776,6 +1840,10 @@ class GatedSession:
             if charges
             else []
         )
+        if charges and is_naukri_host(host_of(self._page.url)):
+            # In the same authorisation as the key (R1): refused at the cap, refunded
+            # with it when nothing went out.
+            charge_list.append(BudgetCharge(kind=BudgetKind.NAUKRI_APPLICATIONS_PER_DAY))
         return SideEffectRequest(
             kind=SideEffectKind.SUBMIT_APPLICATION,
             member_id=self.member_id,
@@ -1865,19 +1933,23 @@ class GatedSession:
         """Record the held Submit once: ``submitted`` when a confirmation shows, else
         ``unknown`` (BF2, R1). Refused when nothing is held."""
         async with self._lock:
-            held, self._held = self._held, None
+            held = self._held
             if held is None:
                 return self._submit_refused(
                     GateRefusalCode.UNKNOWN_TARGET.value, "no Submit is waiting to be settled"
                 )
+            # Still held while waiting: the site's last request after its questions (the
+            # answers, then the confirmation page) belongs to this press.
             try:
                 if held.confirmation is not None:
                     conf, detail = held.confirmation, held.detail
                 else:
                     conf, detail = await self._await_confirmation(held.detail)
             except BaseException:
+                self._held = None
                 await self._unknown_after_error(held.auth)
                 raise
+            self._held = None
             return await self._finish_submit(
                 conf, detail, held.auth, held.target, held.facts, held.evidence
             )
@@ -1954,6 +2026,9 @@ class GatedSession:
                     evidence=evidence,
                 )
             try:
+                naukri = self._deps.naukri
+                if naukri is not None and is_naukri_host(host_of(self._page.url)):
+                    await naukri.before_apply()  # Apply clicks are paced (S1)
                 await self._charge_linkedin(self._page.url, "submit")
                 auth = await self._deps.policy.authorize(
                     self._submit_request(charges=True, reason="gated submit", autonomy=True)
@@ -2005,6 +2080,7 @@ class GatedSession:
         *,
         hold: bool = False,
     ) -> SubmitApplicationOutput:
+        self._submit_responses = []
         self._gate_open = True
         conf: Confirmation | None = None
         detail = ""
@@ -2068,6 +2144,9 @@ class GatedSession:
                 confirmation_url=self._scrub(conf.url or self._page.url),
                 evidence=evidence,
             )
+        refusal = self._site_refusal()
+        if refusal is not None and await self._settle_grant(auth, SideEffectOutcome.NOT_PERFORMED):
+            return await self._refused_by_site(target, facts, evidence, *refusal)
         await policy.complete(auth, SideEffectOutcome.UNCERTAIN)
         self._status = ApplyStatus.UNKNOWN
         self._trace(
@@ -2083,6 +2162,35 @@ class GatedSession:
             detail=self._scrub(
                 detail or "no confirmation appeared; re-check before any retry (BF2)"
             ),
+            evidence=evidence,
+        )
+
+    async def _refused_by_site(
+        self,
+        target: str,
+        facts: ElementFacts,
+        evidence: list[EvidenceRef],
+        status: int,
+        meaning: str,
+    ) -> SubmitApplicationOutput:
+        """The site's own apply request answered a refusal (:data:`_SITE_REFUSALS`):
+        nothing went out, the key is released and the caps refunded already (R1). A
+        CAPTCHA or rate limit parks the job (BF5); a refusal waits for tomorrow's cap."""
+        detail = f"HTTP {status}: {meaning}; nothing was sent"
+        self._trace(
+            "submit_application", target=target, facts=facts, outcome="site_refused", detail=detail
+        )
+        ref = await self._safe_evidence(EvidenceKind.SCREENSHOT, "submit-refused")
+        if ref is not None:
+            evidence.append(ref)
+        if status == 406:
+            raise Blocked(ParkReason.CAPTCHA, detail, action="apply by hand, or retry later")
+        if status == 429:
+            raise Blocked(ParkReason.BOT_WALL, detail, action="retry later")
+        return SubmitApplicationOutput(
+            status=SubmitStatus.REFUSED,
+            refusal=PolicyRefusal.CAP_REACHED.value,
+            detail=detail,
             evidence=evidence,
         )
 

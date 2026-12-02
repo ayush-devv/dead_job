@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from typing import ClassVar
 
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
@@ -55,6 +56,12 @@ def is_linkedin_host(host: str, linkedin_hosts: Iterable[str] = ("linkedin.com",
 class LinkedInMeter:
     """Charges and paces LinkedIn page actions for one member (S1)."""
 
+    budget_kind: ClassVar[BudgetKind] = BudgetKind.LINKEDIN_ACTIONS_PER_DAY
+    """The daily budget every action is charged to (a subclass meters another site)."""
+
+    def _exhausted(self, detail: str) -> BudgetExceeded:
+        return LinkedInBudgetExhausted(detail)
+
     def __init__(
         self,
         policy: PolicyService,
@@ -92,7 +99,7 @@ class LinkedInMeter:
             decision = await self._policy.charge(
                 self._member_id,
                 module,
-                [BudgetCharge(kind=BudgetKind.LINKEDIN_ACTIONS_PER_DAY, amount=float(actions))],
+                [BudgetCharge(kind=self.budget_kind, amount=float(actions))],
             )
             if not decision.allowed:
                 detail = decision.detail or what
@@ -100,7 +107,7 @@ class LinkedInMeter:
                     raise KillSwitchEngaged(detail)
                 if decision.refusal is PolicyRefusal.PAUSED:
                     raise ModulePaused(module.value, detail)
-                raise LinkedInBudgetExhausted(detail)
+                raise self._exhausted(detail)
             self.actions += actions
             now = self._clock()
             if self._last is not None:

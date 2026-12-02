@@ -31,6 +31,7 @@ from .store import (
     without_fact,
 )
 from .tools import LookupAnswerHandler, register_tools
+from .waiting import NotesWaiting, WaitingQuestion, WaitingQuestions
 from .work_auth import AuthQuestion, answer_authorization, eligible
 
 __all__ = [
@@ -49,10 +50,13 @@ __all__ = [
     "LlmResumeExtractor",
     "LookupAnswerHandler",
     "Money",
+    "NotesWaiting",
     "ProfileAnswerProvider",
     "QaBank",
     "QaConflict",
     "ResumeImporter",
+    "WaitingQuestion",
+    "WaitingQuestions",
     "answer_authorization",
     "eligible",
     "fit_answer",

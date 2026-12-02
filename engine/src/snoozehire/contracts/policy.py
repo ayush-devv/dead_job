@@ -99,6 +99,9 @@ class PauseReason(StrEnum):
     ADAPTER_FAILURES = "adapter_failures"
     TOKEN_INVALID = "token_invalid"  # noqa: S105 - an enum label, not a secret
     OUTSIDE_RUN_WINDOW = "outside_run_window"
+    NAUKRI_WARNING = "naukri_warning"
+    """Naukri showed a CAPTCHA, "unusual activity" or a block: applying waits for the
+    member (S7)."""
 
 
 class BudgetScope(StrEnum):
@@ -138,9 +141,16 @@ class BudgetKind(StrEnum):
     SOURCE_REQUESTS_PER_DAY = "source_requests_per_day"
     """Requests to one non-LinkedIn discovery source a day (S1); ``subject`` names the
     source (``jobspy_naukri``, ``ats_greenhouse``...)."""
+    NAUKRI_APPLICATIONS_PER_DAY = "naukri_applications_per_day"
+    """Applications sent inside Naukri a day, charged at its Apply click (also counted
+    in ``applications_per_day``); Naukri's own limit is 50."""
+    NAUKRI_ACTIONS_PER_DAY = "naukri_actions_per_day"
+    """Pages opened and actions taken on naukri.com a day, search and apply alike (S1)."""
 
 
 BUDGET_SCOPES: dict[BudgetKind, BudgetScope] = {
+    BudgetKind.NAUKRI_APPLICATIONS_PER_DAY: BudgetScope.DAY,
+    BudgetKind.NAUKRI_ACTIONS_PER_DAY: BudgetScope.DAY,
     BudgetKind.APPLICATIONS_PER_DAY: BudgetScope.DAY,
     BudgetKind.EMAILS_PER_DAY: BudgetScope.DAY,
     BudgetKind.LINKEDIN_ACTIONS_PER_DAY: BudgetScope.DAY,

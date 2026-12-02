@@ -6,9 +6,11 @@ Everything runs on loopback only (BUILD_BRIEF rule 2). The persona is Asha Test.
 from __future__ import annotations
 
 import hashlib
+import ssl
+import tempfile
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar, cast
@@ -66,6 +68,8 @@ class ServerState:
 
     root: Path
     post_routes: dict[str, str] = field(default_factory=dict[str, str])
+    post_json: dict[str, tuple[int, str]] = field(default_factory=dict[str, tuple[int, str]])
+    """POST path -> (status, JSON body) of an API answer (a site's own apply call)."""
     status: dict[str, int] = field(default_factory=dict[str, int])
     redirects: dict[str, str] = field(default_factory=dict[str, str])
     """GET path -> ``Location`` of a 302 (``{port}`` is replaced by the server's port)."""
@@ -121,6 +125,15 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length else b""
         self._record(body)
         path = self.path.split("?", 1)[0]
+        answer = self.state.post_json.get(path)
+        if answer is not None:
+            data = answer[1].encode()
+            self.send_response(answer[0])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         location = self.state.post_routes.get(path)
         if location is None:
             self.send_error(404)
@@ -131,28 +144,84 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-class FixtureServer:
-    """A threaded HTTP server on 127.0.0.1 serving ``engine/tests/fixtures/browser``."""
+def _self_signed(hosts: tuple[str, ...], folder: Path) -> tuple[Path, Path]:
+    """A throwaway certificate and key for ``hosts`` (tests only, loopback only)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
 
-    def __init__(self, root: Path = FIXTURES) -> None:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hosts[0])])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]), False)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path, key_path = folder / "fixture-cert.pem", folder / "fixture-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert_path, key_path
+
+
+class FixtureServer:
+    """A threaded HTTP server on 127.0.0.1 serving ``engine/tests/fixtures/browser``,
+    plus the same files over HTTPS for ``secure_hosts``: names Chromium only opens over
+    HTTPS (built-in HSTS, as for the fictional Naukri pages), with a throwaway
+    certificate the test browser does not check."""
+
+    def __init__(self, root: Path = FIXTURES, *, secure_hosts: tuple[str, ...] = ()) -> None:
         self.state = ServerState(root=root.resolve())
         handler = type("Handler", (_Handler,), {"state": self.state})
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.port = self._server.server_address[1]
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._servers = [self._server]
+        self.secure_hosts = secure_hosts
+        self.secure_port = 0
+        self._certs = tempfile.TemporaryDirectory(prefix="snoozehire-fixture-tls-")
+        if secure_hosts:
+            cert, key = _self_signed(secure_hosts, Path(self._certs.name))
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            secure = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            secure.socket = context.wrap_socket(secure.socket, server_side=True)
+            self.secure_port = secure.server_address[1]
+            self._servers.append(secure)
+        self._threads = [
+            threading.Thread(target=s.serve_forever, daemon=True) for s in self._servers
+        ]
 
     def start(self) -> FixtureServer:
-        """Start serving in a daemon thread."""
-        self._thread.start()
+        """Start serving in daemon threads."""
+        for thread in self._threads:
+            thread.start()
         return self
 
     def stop(self) -> None:
-        """Stop the server."""
-        self._server.shutdown()
-        self._server.server_close()
+        """Stop the servers."""
+        for server in self._servers:
+            server.shutdown()
+            server.server_close()
+        self._certs.cleanup()
 
     def url(self, path: str, *, host: str = "127.0.0.1") -> str:
-        """Absolute URL of ``path`` on ``host`` (both loopback names reach this server)."""
+        """Absolute URL of ``path`` on ``host`` (both loopback names reach this server;
+        a secure host is served over HTTPS)."""
+        if host in self.secure_hosts:
+            return f"https://{host}:{self.secure_port}/{path.lstrip('/')}"
         return f"http://{host}:{self.port}/{path.lstrip('/')}"
 
 

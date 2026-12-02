@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backend Engineer - Globex (fixture)</title>
+<style>
+  .ssrc__radio, .mcc__checkbox { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .chatbot_Chip, .ssrc__label, .mcc__label, .sendMsg {
+    cursor: pointer; display: inline-block; padding: 4px 8px; margin: 2px; border: 1px solid #888;
+  }
+  .sendMsg.disabled { opacity: 0.5; }
+  .textArea { min-height: 24px; border: 1px solid #888; padding: 4px; }
+</style>
+</head>
+<body>
+<!-- A fictional Naukri-style job page (synthetic data, no real employer). Its Apply posts
+     the application at once; the recruiter's questions come after it in a chat drawer.
+     Query: state=signedout|applied|expired|offsite, qs=<question ids>, noskip=1. -->
+<header class="nI-gNb-header"><div class="nI-gNb-drawer__icon">Menu</div></header>
+<h1 class="styles_jd-header-title">Backend Engineer</h1>
+<div class="styles_jd-header-comp-name"><a>Globex</a></div>
+<div id="apply-area"></div>
+<div id="sticky" style="display: none"><button id="apply-button" type="button">Apply</button></div>
+<section class="styles_job-desc-container"><h2>Job description</h2><p>Build services in Python.</p></section>
+<div id="toast" role="alert"></div>
+<div class="chatbot_Drawer" id="drawer" style="display: none">
+  <ul class="chatbot_MessageContainer" id="msgs"></ul>
+  <div id="input" class="chatbot_InputContainer"></div>
+  <div class="sendMsgbtn_container"><div class="sendMsg disabled" id="send" role="button" tabindex="0">Save</div></div>
+</div>
+<script>
+  const APPLY = '/cloudgateway-workflow/workflow-services/apply-workflow/v1/apply';
+  const DONE = '/portals/naukri/myapply/saveApply.html?strJobsarr=%5B123456789%5D';
+  const params = new URLSearchParams(location.search);
+  const state = params.get('state') || '';
+  const QUESTIONS = {
+    notice: { text: 'What is your notice period?', kind: 'radio',
+              options: ['15 Days or less', '1 Month', '2 Months', '3 Months'] },
+    ctc: { text: 'What is your current CTC in lakhs per annum?', kind: 'text' },
+    relocate: { text: 'Are you willing to relocate to Pune?', kind: 'chips', options: ['Yes', 'No'] },
+    stack: { text: 'Which of these have you used at work?', kind: 'checkbox',
+             options: ['Python', 'Go', 'Java'] },
+    side: { text: 'Describe your favourite side project in one line', kind: 'text' },
+  };
+  const queue = (params.get('qs') || '').split(',').filter(Boolean).map((k) => QUESTIONS[k]);
+  const noSkip = params.get('noskip') === '1';
+  const area = document.getElementById('apply-area');
+  if (state === 'signedout') {
+    area.innerHTML = '<div class="nI-gNb-log-reg"><a id="login_Layer" href="#">Login</a></div>' +
+      '<button type="button" id="login-apply-button">Login to apply</button>';
+  } else if (state === 'applied') {
+    area.innerHTML = '<span id="already-applied">Applied</span>';
+  } else if (state === 'expired') {
+    area.innerHTML = '<p>This job is no longer available.</p>';
+  } else if (state === 'offsite') {
+    area.innerHTML = '<button type="button" id="company-site-button">Apply on company site</button>';
+    document.getElementById('company-site-button').addEventListener('click', () => {
+      window.open('https://careers.globex.example/jobs/backend-engineer', '_blank');
+    });
+  } else {
+    area.innerHTML = '<button type="button" id="apply-button">Apply</button>';
+  }
+
+  const msgs = document.getElementById('msgs');
+  const input = document.getElementById('input');
+  const send = document.getElementById('send');
+  const drawer = document.getElementById('drawer');
+  const answers = [];
+  window.__answers = answers;
+  let current = null;
+
+  function say(text, who) {
+    const li = document.createElement('li');
+    li.className = 'chatbot_ListItem ' + who;
+    const d = document.createElement('div');
+    d.className = who === 'botItem' ? 'botMsg msg' : 'userMsg msg';
+    d.textContent = text;
+    li.append(d);
+    msgs.append(li);
+  }
+  function enable(on) { send.classList.toggle('disabled', !on); }
+  function chip(text, onClick) {
+    const c = document.createElement('div');
+    c.className = 'chatbot_Chip chipInRow chipItem';
+    c.innerHTML = '<span></span>';
+    c.firstChild.textContent = text;
+    c.addEventListener('click', onClick);
+    return c;
+  }
+  function answer(value) {
+    answers.push({ q: current.text, a: value });
+    say(value === null ? 'Skipped' : value, 'userItem');
+    input.innerHTML = '';
+    setTimeout(next, 150);
+  }
+  function next() {
+    current = queue.shift();
+    input.innerHTML = '';
+    enable(false);
+    if (!current) {
+      say('Thank you for your responses.', 'botItem');
+      setTimeout(finish, 300);
+      return;
+    }
+    say(current.text, 'botItem');
+    if (current.kind === 'text') {
+      const t = document.createElement('div');
+      t.className = 'textArea';
+      t.contentEditable = 'true';
+      t.addEventListener('input', () => enable(t.textContent.trim() !== ''));
+      input.append(t);
+    } else if (current.kind === 'radio' || current.kind === 'checkbox') {
+      const box = document.createElement('div');
+      box.className = current.kind === 'radio' ? 'singleselect-radiobutton-container' : 'multiselectcheckboxes';
+      current.options.forEach((o, i) => {
+        const id = current.kind + i;
+        const el = document.createElement('input');
+        el.type = current.kind;
+        el.id = id;
+        el.name = 'q';
+        el.value = o;
+        el.className = current.kind === 'radio' ? 'ssrc__radio' : 'mcc__checkbox';
+        el.addEventListener('change', () => enable(!!input.querySelector('input:checked')));
+        const label = document.createElement('label');
+        label.htmlFor = id;
+        label.className = current.kind === 'radio' ? 'ssrc__label' : 'mcc__label';
+        label.textContent = o;
+        box.append(el, label);
+      });
+      input.append(box);
+    } else if (current.kind === 'chips') {
+      const box = document.createElement('div');
+      box.className = 'chipsContainer';
+      current.options.forEach((o) => box.append(chip(o, () => answer(o))));
+      input.append(box);
+    }
+    if (!noSkip) {
+      const box = document.createElement('div');
+      box.className = 'chipsContainer';
+      box.append(chip('Skip this question', () => answer(null)));
+      input.append(box);
+    }
+  }
+  send.addEventListener('click', () => {
+    if (send.classList.contains('disabled') || !current) return;
+    if (current.kind === 'text') answer(input.querySelector('.textArea').textContent.trim());
+    else if (current.kind === 'radio') answer(input.querySelector('input:checked').value);
+    else answer([...input.querySelectorAll('input:checked')].map((c) => c.value).join(', '));
+  });
+  async function finish() {
+    await fetch(APPLY, { method: 'POST', body: JSON.stringify({ answers }) });
+    location.href = DONE;
+  }
+  document.addEventListener('click', async (e) => {
+    if (!e.target.closest('#apply-button')) return;
+    const res = await fetch(APPLY, { method: 'POST', body: '{"strJobsarr":["123456789"]}' });
+    if (!res.ok) {
+      document.getElementById('toast').textContent = 'There was an error while processing your request';
+      return;
+    }
+    if (!queue.length) { location.href = DONE; return; }
+    drawer.style.display = 'block';
+    say("Hi, thank you for showing interest. Kindly answer the recruiter's questions to apply.", 'botItem');
+    next();
+  });
+</script>
+</body>
+</html>

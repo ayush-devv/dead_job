@@ -11,8 +11,9 @@ implements :class:`~snoozehire.contracts.adapters.ApplyAdapter` (contract
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
+from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import ApplyAdapter
 
 from .ashby import AshbyAdapter
@@ -20,6 +21,7 @@ from .base import BaseFormAdapter, MultiStepAdapter, ScriptedAdapter, ScriptStep
 from .greenhouse import GreenhouseAdapter
 from .lever import LeverAdapter
 from .linkedin_easy_apply import LinkedInEasyApplyAdapter
+from .naukri import NaukriAdapter
 from .runner import run_apply
 from .testbed import LocalTestbedAdapter
 from .workday import WorkdayAdapter
@@ -32,6 +34,7 @@ __all__ = [
     "LinkedInEasyApplyAdapter",
     "LocalTestbedAdapter",
     "MultiStepAdapter",
+    "NaukriAdapter",
     "ScriptStep",
     "ScriptedAdapter",
     "WorkdayAdapter",
@@ -43,8 +46,11 @@ __all__ = [
 _MIN_CONFIDENCE = 0.5
 
 
-def default_adapters() -> list[ApplyAdapter]:
-    """One instance of every shipped tier-1 adapter."""
+def default_adapters(
+    naukri_enabled: Callable[[MemberId], bool] | None = None,
+) -> list[ApplyAdapter]:
+    """One instance of every shipped tier-1 adapter. ``naukri_enabled`` reads each
+    member's ``naukri.enabled`` (None: on, for tests and embedding)."""
     return [
         LocalTestbedAdapter(),
         LinkedInEasyApplyAdapter(),
@@ -52,6 +58,7 @@ def default_adapters() -> list[ApplyAdapter]:
         LeverAdapter(),
         WorkdayAdapter(),
         AshbyAdapter(),
+        NaukriAdapter(naukri_enabled),
     ]
 
 

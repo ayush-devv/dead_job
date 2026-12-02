@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from urllib.parse import urlsplit
 
-from snoozehire.contracts.errors import AccountHealthWarning, Blocked, Parked
+from snoozehire.contracts.errors import AccountHealthWarning, Blocked, BudgetExceeded, Parked
 from snoozehire.contracts.jobs import ParkReason
+from snoozehire.contracts.policy import BudgetKind
 
 __all__ = ["PageMarkers", "WallKind", "WallSignal", "detect_wall", "raise_for_wall"]
 
@@ -25,6 +26,8 @@ class WallKind(StrEnum):
     BOT_WALL = "bot_wall"
     SIGN_IN = "sign_in"
     ACCOUNT_WARNING = "account_warning"
+    DAILY_LIMIT = "daily_limit"
+    """The site's own daily application limit is reached (Naukri): wait for tomorrow."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +72,17 @@ _LINKEDIN_SIGN_IN_TEXT = re.compile(
     r"\b(sign in to (linkedin|continue|view)|join linkedin|welcome back|new to linkedin\?)",
     re.IGNORECASE,
 )
+_NAUKRI_QUOTA_TEXT = re.compile(
+    r"\b(daily quota of jobs exceeded|your daily quota has (been )?(expired|exceeded)|"
+    r"daily (apply|application) limit (has been |is )?(reached|exceeded))",
+    re.IGNORECASE,
+)
+"""Naukri's daily limit (seen in open-source Naukri tools; the site allows 50 a day)."""
+_NAUKRI_WARNING_TEXT = re.compile(
+    r"\b(unusual activity|suspicious activity|your (account|profile) (has been|is) "
+    r"(temporarily )?(blocked|suspended|restricted|locked)|temporarily blocked)\b",
+    re.IGNORECASE,
+)
 _LINKEDIN_WARNING_PATHS = ("/checkpoint/", "/challenge", "/restricted")
 _LINKEDIN_SIGN_IN_PATHS = ("/login", "/uas/login", "/authwall", "/signup", "/uas/authenticate")
 
@@ -82,12 +96,20 @@ def detect_wall(
     status: int | None = None,
     markers: PageMarkers | None = None,
     linkedin: bool = False,
+    naukri: bool = False,
 ) -> WallSignal | None:
     """Classify the page as a wall, or return None for an ordinary page."""
     markers = markers or PageMarkers()
     path = urlsplit(url).path.lower()
     flat = " ".join(text.split())
     short = len(flat) <= _SHORT_PAGE
+    if naukri:
+        match = _NAUKRI_QUOTA_TEXT.search(flat)
+        if match:
+            return WallSignal(WallKind.DAILY_LIMIT, match.group(0))
+        match = _NAUKRI_WARNING_TEXT.search(flat)
+        if match and short:
+            return WallSignal(WallKind.ACCOUNT_WARNING, match.group(0))
     if linkedin:
         if any(path.startswith(p) or p in path for p in _LINKEDIN_WARNING_PATHS):
             return WallSignal(WallKind.ACCOUNT_WARNING, f"warning page {path}")
@@ -124,4 +146,7 @@ def raise_for_wall(signal: WallSignal | None, *, source: str) -> None:
         raise Blocked(ParkReason.BOT_WALL, signal.detail, action="apply by hand or retry later")
     if signal.kind is WallKind.SIGN_IN:
         raise Parked(ParkReason.SIGN_IN_REQUIRED, signal.detail, action="sign in again")
+    if signal.kind is WallKind.DAILY_LIMIT:
+        kind = BudgetKind.NAUKRI_APPLICATIONS_PER_DAY
+        raise BudgetExceeded(kind, limit=0.0, used=0.0, detail=f"{source}: {signal.detail}")
     raise AccountHealthWarning(source, signal.detail)

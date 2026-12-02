@@ -29,7 +29,7 @@ SUBMISSION_ENDPOINTS: tuple[re.Pattern[str], ...] = tuple(
         # LinkedIn Easy Apply submission.
         r"^https?://(?:www\.)?linkedin\.com/voyager/api/.*(?:jobApplications|easyApply).*submit",
         # Naukri: its Apply button posts the application at once; questions come after.
-        r"^https?://(?:www\.)?naukri\.com/.*apply-workflow/v\d+/apply(?:[/?#]|$)",
+        r"^https?://(?:www\.)?naukri\.com(?::\d+)?/.*apply-workflow/v\d+/apply(?:[/?#]|$)",
     )
 )
 """Known final-submission endpoints (POST/PUT only)."""

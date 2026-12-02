@@ -339,6 +339,31 @@ def _default_mail(
     return factory
 
 
+def _naukri_enabled(configs: ConfigProvider) -> Callable[[MemberId], bool]:
+    """Each member's ``naukri.enabled``, read again for every job (off without a config)."""
+
+    def enabled(member_id: MemberId) -> bool:
+        try:
+            return configs.get(member_id).naukri.enabled
+        except ConfigError:
+            return False
+
+    return enabled
+
+
+def _naukri_apply_gap(configs: ConfigProvider) -> Callable[[MemberId], float]:
+    """Each member's least seconds between two Naukri Apply clicks (the default without
+    a config)."""
+
+    def gap(member_id: MemberId) -> float:
+        try:
+            return float(configs.get(member_id).caps.naukri_min_seconds_between_applies)
+        except ConfigError:
+            return 240.0
+
+    return gap
+
+
 def _default_texts(
     configs: ConfigProvider,
     mail_for: MailFactory,
@@ -459,6 +484,7 @@ def build_engine(
             notifier=notifier,
             texts=_default_texts(configs, mail_for, clock=clock, sleeper=sleeper),
             live=live,
+            naukri_apply_gap=_naukri_apply_gap(configs),
         ),
         data_dir=data_dir,
     )
@@ -519,7 +545,7 @@ def build_engine(
     # uses the new site's approvals on its first run).
     approvals = FileSiteApprovals(members_root)
     executor = AdapterApplyExecutor(
-        list(adapters) if adapters is not None else default_adapters(),
+        list(adapters) if adapters is not None else default_adapters(_naukri_enabled(configs)),
         sessions,
         answers.for_member,
         policy,
