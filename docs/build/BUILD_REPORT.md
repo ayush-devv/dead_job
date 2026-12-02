@@ -635,6 +635,17 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     The one-option rule is unchanged: "Country/Region Code" is never typed as "+91".
   - Tests: `engine/tests/resume/test_answers.py` (with the two calls recovered from the audit digests), `engine/tests/spine/test_mcp_tokens_registry.py`, `engine/tests/browser/test_session_gate.py`.
 - **Tests run in parallel.** `pytest` now runs on one worker per CPU core (pytest-xdist, `--dist worksteal`). The full offline suite (about 3,100 tests) went from about 6.5 minutes to about 1 minute on the maintainer's Mac. Every test already used `tmp_path` and port 0, so no test needed changing. `-m live` and `--pdb` still run in one process. `-n0` turns parallel runs off.
+- **Application-form fields the resume already states (seen live on a SuccessFactors form, once the account step worked).**
+  - **Total experience.** A bare "Total Experience" (or "Overall Experience (in years)") label now matches the total-experience rule. Before, the rule needed the word "years". The answer is the full-time years, rounded down, without internships.
+  - **Education** (`profile/education.py`). The newest education fact ("B.Tech in Computer Science, Example University") gives:
+    - the **degree**, matched with its usual spellings ("B.E./B.Tech", "Bachelor of Technology");
+    - the **field** (Major);
+    - the **institution** (School/University);
+    - the **qualification level** (Graduate, Post Graduate, Doctorate, Diploma), only once the degree's end date has passed.
+  - **Fresher / Experienced:** "Experienced" when the fact bank holds a dated full-time role; "Fresher" with internships only.
+  - **Currency** (next to the CTC fields): the currency the pay is answered in for the job's country, by code or name ("INR - Indian Rupee").
+  - **Rules kept:** a dropdown gets an option only when exactly one option means the answer, trying the written answer, then the level, then the degree's names. Otherwise the member is asked. The member's own saved answers always come first. Personal details no fact states (address, date of birth, marital status) are still asked once.
+  - Tests: `engine/tests/resume/test_answers.py`.
 - **Account forms (seen live on a SuccessFactors site, after the dropdown fix filled every field).**
   - **Passwords too long.** The generated portal password was `token_urlsafe(18) + "!A1"`, 27 characters, and the site refused it ("Invalid password"; at most 18). `new_portal_password()` makes 16 characters: a capital, a small letter, a digit, a `!`, and letters and digits for the rest.
   - **Create Account mistaken for Submit.** "Create Account" is a `type=submit` button, so the gate made the run press it with `submit_application`. The BF2 check then found no application confirmation and parked the job as an unconfirmed submit, although nothing had been sent.
