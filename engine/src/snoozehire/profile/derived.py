@@ -33,6 +33,7 @@ __all__ = [
     "citizenship_answer",
     "contact_answer",
     "found_on",
+    "offer",
     "plain_question",
     "source_answer",
 ]
@@ -162,6 +163,20 @@ def _offer(question: ScreeningQuestion, wanted: Sequence[str]) -> str | None:
         return _pick(question.options, wanted)
     if question.field_type in {FieldType.TEXT, FieldType.TEXTAREA}:
         return wanted[0]
+    return None
+
+
+def offer(question: ScreeningQuestion, *groups: Sequence[str]) -> str | None:
+    """The answer from the first group that settles it: for a free-text field the first
+    group's first value; for a dropdown or radio the one option a group names (an exact
+    match first, then whole words), trying the groups in order. None when no group names
+    exactly one option: the member is asked (BF11)."""
+    for wanted in groups:
+        if not wanted:
+            continue
+        answer = _offer(question, wanted)
+        if answer is not None:
+            return answer
     return None
 
 

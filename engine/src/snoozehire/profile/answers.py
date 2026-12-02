@@ -47,6 +47,7 @@ from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
 from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
 from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
 from .derived import asks_which_citizenship, citizenship_answer, contact_answer, plain_question
+from .education import currency_answer, education_answer, experience_level_answer
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
 
@@ -236,9 +237,24 @@ class ProfileAnswerProvider:
         if entry is not None:
             return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
         # Last: housekeeping answers that follow from the contact details (country,
-        # phone country code, a mobile number's type); never over the member's own.
+        # phone country code, a mobile number's type), the education and roles in the
+        # fact bank, and the pay's currency; never over the member's own.
         derived = contact_answer(question, self.profile.contact)
-        return None if derived is None else (AnswerSource.PROFILE, derived)
+        if derived is not None:
+            return AnswerSource.PROFILE, derived
+        studied = education_answer(question, self.fact_bank, self._today())
+        if studied is not None:
+            return AnswerSource.FACT_BANK, studied
+        level = experience_level_answer(question, self.fact_bank)
+        if level is not None:
+            return AnswerSource.FACT_BANK, level
+        currency = currency_answer(question, self._pay_currency(country))
+        return None if currency is None else (AnswerSource.PROFILE, currency)
+
+    def _pay_currency(self, country: str | None) -> str | None:
+        """The currency pay questions are answered in for ``country`` (see :meth:`_pay`)."""
+        salary = self.profile.current_pay or self.profile.expected_pay
+        return currency_for(country) or (salary.currency if salary is not None else None)
 
     def _contact_value(self, key: str) -> str | None:
         """Identity fields from the profile's contact details (ON3), by the canonical

@@ -690,6 +690,86 @@ async def test_a_dropdown_without_options_from_the_page_keeps_the_safe_answers()
     assert await _value(_lookup_handler(page=False), _PHONE_CODE_CALL) is None
 
 
+# Seen live on a SuccessFactors application form: these fields went unanswered although
+# the resume states them. rich_bank(): "B.Tech in Computer Science, Example University"
+# (2017-2021), a full-time role since 2022-07 and an internship.
+def _select(text: str, options: list[str]) -> ScreeningQuestion:
+    return ScreeningQuestion(text=text, field_type=FieldType.SELECT, options=options)
+
+
+@pytest.mark.parametrize("text", ["Total Experience", "Overall Experience (in years)"])
+async def test_a_bare_total_experience_label_gets_the_full_time_years(text: str) -> None:
+    answer = await provider().answer(ScreeningQuestion(text=text))
+    assert answer is not None
+    assert float(str(answer.value)) == 4.0  # 2022-07 to 2026-11, the internship not counted
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        (
+            _select(
+                "Academic/Professional Qualifications",
+                ["No Selection", "Graduate", "Post Graduate", "Doctorate"],
+            ),
+            "Graduate",
+        ),
+        (ScreeningQuestion(text="Highest Qualification"), "B.Tech in Computer Science"),
+        (_select("Degree", ["No Selection", "B.E./B.Tech", "M.Tech", "MBA"]), "B.E./B.Tech"),
+        (_select("Major", ["Computer Science", "Electronics"]), "Computer Science"),
+        (ScreeningQuestion(text="School/University"), "Example University"),
+        (
+            _select("Fresher / Experienced", ["No Selection", "Fresher", "Experienced"]),
+            "Experienced",
+        ),
+        (
+            _select("Currency", ["No Selection", "INR - Indian Rupee", "USD - US Dollar"]),
+            "INR - Indian Rupee",
+        ),
+        (ScreeningQuestion(text="Currency"), "INR"),
+    ],
+)
+async def test_education_level_and_currency_come_from_facts(
+    question: ScreeningQuestion, expected: str
+) -> None:
+    answer = await provider().answer(question)
+    assert answer is not None
+    assert answer.value == expected
+
+
+async def test_education_answers_never_guess() -> None:
+    # Two options both say "graduate" and none is exact: ask.
+    unclear = _select("Academic Qualification", ["Under Graduate", "Post Graduate"])
+    assert await provider().answer(unclear) is None
+    # A degree still in progress has no qualification level yet.
+    bank = rich_bank()
+    studying = bank.model_copy(
+        update={
+            "items": [
+                i.model_copy(update={"end": "present"}) if i.kind is FactKind.EDUCATION else i
+                for i in bank.items
+            ]
+        }
+    )
+    answers = ProfileAnswerProvider(
+        profile(), QaBank("asha"), fact_bank=studying, reference_date=date(2026, 11, 29)
+    )
+    graduate = _select("Academic/Professional Qualifications", ["Graduate", "Post Graduate"])
+    assert await answers.answer(graduate) is None
+    # Internships only: a fresher.
+    interns = bank.model_copy(
+        update={
+            "items": [i for i in bank.items if i.kind is not FactKind.ROLE or "Intern" in i.text]
+        }
+    )
+    answers = ProfileAnswerProvider(
+        profile(), QaBank("asha"), fact_bank=interns, reference_date=date(2026, 11, 29)
+    )
+    level = await answers.answer(_select("Fresher / Experienced", ["Fresher", "Experienced"]))
+    assert level is not None
+    assert level.value == "Fresher"
+
+
 @pytest.mark.parametrize("text", ["Country/Region of Citizenship", "Nationality"])
 async def test_which_country_of_citizenship_is_a_country_not_yes(text: str) -> None:
     answer = await provider().answer(ScreeningQuestion(text=text))

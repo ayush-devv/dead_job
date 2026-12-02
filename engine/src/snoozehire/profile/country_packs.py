@@ -63,7 +63,10 @@ _COMMON: tuple[tuple[FieldKey, re.Pattern[str]], ...] = (
     (
         FieldKey.TOTAL_EXPERIENCE,
         re.compile(
-            r"\b(total|overall|how many|number of)\b.*\byears?\b.*\bexperience\b|\byears of experience\b",
+            r"\b(total|overall|how many|number of)\b.*\byears?\b.*\bexperience\b|\byears of experience\b"
+            # Seen live (SuccessFactors): a bare "Total Experience" label, in years.
+            r"|^\s*(total|overall)\s+(work\s+|professional\s+|it\s+)?experience"
+            r"(\s*\(\s*(in\s+)?(years?|yrs)\s*\))?\s*$",
             re.I,
         ),
     ),
