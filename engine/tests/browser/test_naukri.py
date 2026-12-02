@@ -30,11 +30,13 @@ CTC = "What is your current CTC in lakhs per annum?"
 RELOCATE = "Are you willing to relocate to Pune?"
 STACK = "Which of these have you used at work?"
 SIDE = "Describe your favourite side project in one line"
+EXP = "Please enter your total experience in years"
 SAVED = {
     question_key(NOTICE): "1 Month",
     question_key(CTC): "12",
     question_key(RELOCATE): "Yes",
     question_key(STACK): "Python, Go",
+    question_key(EXP): "4",
 }
 
 
@@ -215,3 +217,31 @@ async def test_apply_clicks_are_paced_and_counted(harness: Harness) -> None:
     assert outcome.park is not None
     assert outcome.park.reason is ParkReason.BUDGET_EXCEEDED
     assert _applies(harness) == []
+
+
+async def test_a_question_worded_please_enter_is_answered_not_skipped(harness: Harness) -> None:
+    answers = WaitingAnswers(SAVED)
+    outcome, _ = await _run(harness, "?qs=exp,notice", answers=answers)
+    assert outcome.status is ApplyStatus.SUBMITTED, outcome
+    sent = {a["q"]: a["a"] for a in json.loads(_applies(harness)[1].body)["answers"]}
+    assert sent == {EXP: "4", NOTICE: "1 Month"}
+    assert answers.waiting == []
+
+
+async def test_the_questions_finish_even_when_the_action_budget_runs_out_after_apply(
+    harness: Harness,
+) -> None:
+    """The application went out at Apply: a day's action budget spent right after it
+    must not leave its questions half answered."""
+
+    async def sleep(seconds: float) -> None:
+        del seconds
+
+    meter = NaukriMeter(harness.policy, MEMBER, min_interval_seconds=0.0, sleep=sleep)
+    harness.limit(BudgetKind.NAUKRI_ACTIONS_PER_DAY, 2)  # the page, then the Apply click
+    outcome, _ = await _run(
+        harness, "?qs=notice,ctc", deps=harness.deps(naukri_settings(), naukri=meter)
+    )
+    assert outcome.status is ApplyStatus.SUBMITTED, outcome
+    sent = {a["q"]: a["a"] for a in json.loads(_applies(harness)[1].body)["answers"]}
+    assert sent == {NOTICE: "1 Month", CTC: "12"}

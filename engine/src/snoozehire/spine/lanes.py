@@ -6,6 +6,8 @@ per-partition limit of 1:
 
 * a **LinkedIn** job uses the partition ``<member>:linkedin``, so a member never runs
   two LinkedIn jobs at once (S1: one shared LinkedIn session and budget);
+* a **Naukri** job uses ``<member>:naukri`` for the same reason (its Apply clicks are
+  paced and counted per member);
 * any other job uses its own partition ``<member>:job:<opportunity>``, so it is limited
   only by the server-wide limit; members run in parallel (TM7).
 
@@ -41,6 +43,7 @@ class Lane(StrEnum):
     """Which concurrency lane a job uses."""
 
     LINKEDIN = "linkedin"
+    NAUKRI = "naukri"
     PORTAL = "portal"
 
 
@@ -60,22 +63,25 @@ class QueueLimits:
         )
 
 
-def _is_linkedin_host(url: str | None) -> bool:
+def _on_host(url: str | None, site: str) -> bool:
     if not url:
         return False
     host = (urlsplit(url).hostname or "").lower()
-    return host == "linkedin.com" or host.endswith(".linkedin.com")
+    return host == site or host.endswith(f".{site}")
 
 
 def lane_for(posting: JobPosting) -> Lane:
-    """LinkedIn Easy Apply, LinkedIn-portal and linkedin.com jobs share the LinkedIn lane."""
+    """LinkedIn Easy Apply, LinkedIn-portal and linkedin.com jobs share the LinkedIn lane;
+    Naukri jobs share the Naukri lane (one at a time per member, paced, S1)."""
     route = posting.apply_route
     if (
         route.kind is ApplyRouteKind.LINKEDIN_EASY_APPLY
         or route.portal is PortalKind.LINKEDIN
-        or _is_linkedin_host(route.url)
+        or _on_host(route.url, "linkedin.com")
     ):
         return Lane.LINKEDIN
+    if route.portal is PortalKind.NAUKRI or _on_host(route.url, "naukri.com"):
+        return Lane.NAUKRI
     return Lane.PORTAL
 
 
@@ -83,6 +89,8 @@ def partition_key(member_id: MemberId, lane: Lane, opportunity_id: OpportunityId
     """The queue partition for one job (see the module docstring)."""
     if lane is Lane.LINKEDIN:
         return f"{member_id}:linkedin"
+    if lane is Lane.NAUKRI:
+        return f"{member_id}:naukri"
     return f"{member_id}:job:{opportunity_id}"
 
 

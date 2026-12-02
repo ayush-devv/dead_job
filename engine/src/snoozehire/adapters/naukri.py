@@ -233,21 +233,27 @@ class NaukriAdapter(BaseFormAdapter):
             question = messages[-1] if messages else ""
             if not question or _DONE.search(question):
                 return ""
-            if _RETRY.search(question) or asked.count(question) >= 1:
-                # The site did not take the last answer, or asks the same again.
-                if not await self._skip(ctx, drawer, question, skipped, len(messages)):
-                    return f"the site did not take an answer to: {question[:120]}"
-                asked.append(question)
-                continue
+            # The site did not take the last answer: it asks the same again, or says so
+            # right after it ("Please enter a valid number"). Then the question waiting
+            # for the member is the one answered, not the site's remark. A first question
+            # worded "Please enter ..." is still answered like any other.
+            repeated = question in asked
+            remark = (
+                bool(asked)
+                and len(messages) >= 2
+                and messages[-2] == asked[-1]
+                and bool(_RETRY.search(question))
+            )
+            waiting = asked[-1] if remark else question
             asked.append(question)
-            answered = await self._answer(ctx, drawer, question)
-            if answered:
+            if not repeated and await self._answer(ctx, drawer, question):
                 await self._wait_next(ctx, len(messages))
                 continue
-            if not await self._skip(ctx, drawer, question, skipped, len(messages)):
-                await self._note(ctx, question)
-                skipped.append(question)
-                return f"no saved answer and no Skip for: {question[:120]}"
+            if not await self._skip(ctx, drawer, waiting, skipped, len(messages)):
+                if waiting not in skipped:
+                    await self._note(ctx, waiting)
+                    skipped.append(waiting)
+                return f"no saved answer and no Skip for: {waiting[:120]}"
         return "too many questions"
 
     async def _answer(self, ctx: ApplyContext, drawer: Tag, question: str) -> bool:
@@ -363,8 +369,9 @@ class NaukriAdapter(BaseFormAdapter):
         )
         if not out.ok:
             return False
-        await self._note(ctx, question)
-        skipped.append(question)
+        if question not in skipped:
+            await self._note(ctx, question)
+            skipped.append(question)
         await self._wait_next(ctx, count)
         return True
 

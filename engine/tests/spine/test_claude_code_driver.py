@@ -460,3 +460,16 @@ async def test_doctor_check(tmp_path: Path) -> None:
     health = await bad.check("asha")
     assert not health.ok
     assert TOKEN_INVALID in health.detail
+
+
+def test_a_granted_run_gets_the_steps_tool_call_cap() -> None:
+    """T7: the metered driver's max_tool_calls reaches the run the tool server counts."""
+    tokens, runs = JobTokenService(), ActiveRuns()
+    access = _access(tokens, runs)
+    grant = access.grant(_spec(tools=["get_job"], max_tool_calls=3))
+    run = access.release(grant)
+    assert run is not None
+    assert run.max_calls == 3
+    uncapped = access.release(access.grant(_spec(tools=["get_job"])))
+    assert uncapped is not None
+    assert uncapped.max_calls is None

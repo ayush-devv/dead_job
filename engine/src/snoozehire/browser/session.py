@@ -154,7 +154,7 @@ from .hosts import (
 )
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
-from .naukri import NaukriMeter, is_naukri_host
+from .naukri import NaukriBudgetExhausted, NaukriMeter, is_naukri_host
 from .services import (
     HELD_PREFIX,
     AccountLookup,
@@ -964,7 +964,14 @@ class GatedSession:
             await meter.spend(self._deps.module, what=what)
         naukri = self._deps.naukri
         if naukri is not None and is_naukri_host(host_of(url)):
-            await naukri.spend(self._deps.module, what=what)
+            try:
+                await naukri.spend(self._deps.module, what=what)
+            except NaukriBudgetExhausted:
+                if self._held is None:
+                    raise
+                # The application already went out at Apply: its questions are finished
+                # even past the day's action budget (charged up to here). The kill switch
+                # and a pause still stop them.
 
     async def _check_walls(self, state: PageState, *, status: int | None = None) -> None:
         linkedin = self._is_linkedin(state.url)

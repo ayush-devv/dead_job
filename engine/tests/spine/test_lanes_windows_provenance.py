@@ -56,6 +56,14 @@ from snoozehire.spine.windows import next_window_start, seconds_until_window, wi
             ),
             Lane.PORTAL,
         ),
+        (
+            ApplyRoute(
+                kind=ApplyRouteKind.EXTERNAL_PORTAL,
+                url="https://www.naukri.com/job-listings-backend-globex-pune-1-to-3-years-1",
+                portal=PortalKind.NAUKRI,
+            ),
+            Lane.NAUKRI,
+        ),
     ],
 )
 def test_lane_for(sample_posting: JobPosting, route: ApplyRoute, lane: Lane) -> None:
@@ -69,6 +77,9 @@ def test_partition_and_dedup_keys() -> None:
         "asha", Lane.PORTAL, "opp-2"
     )
     assert partition_key("ravi", Lane.LINKEDIN, "opp-1") != "asha:linkedin"
+    # One Naukri job at a time per member (paced Apply clicks, S1).
+    assert partition_key("asha", Lane.NAUKRI, "opp-1") == "asha:naukri"
+    assert partition_key("asha", Lane.NAUKRI, "opp-2") == "asha:naukri"
     assert dedup_key("asha", "opp-1") == "asha:opp-1"
 
 

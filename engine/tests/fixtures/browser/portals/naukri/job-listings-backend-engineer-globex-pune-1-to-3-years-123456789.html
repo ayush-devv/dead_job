@@ -41,6 +41,7 @@
     stack: { text: 'Which of these have you used at work?', kind: 'checkbox',
              options: ['Python', 'Go', 'Java'] },
     side: { text: 'Describe your favourite side project in one line', kind: 'text' },
+    exp: { text: 'Please enter your total experience in years', kind: 'text' },
   };
   const queue = (params.get('qs') || '').split(',').filter(Boolean).map((k) => QUESTIONS[k]);
   const noSkip = params.get('noskip') === '1';
