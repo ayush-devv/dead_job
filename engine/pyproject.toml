@@ -50,6 +50,8 @@ dependencies = [
     # cron_timezone, list_workflow_steps_async (spine). mcp 2.3: the 2.x lowlevel
     # Server API and streamable_http_app(transport_security=...) (EngineToolServer).
     "dbos>=3.7",
+    # the live view's next scheduled runs (console/schedules.py); DBOS uses it too
+    "croniter>=2.0",
     "mcp>=2.3",
     "mcp-types>=2.3",
     "starlette>=0.40",

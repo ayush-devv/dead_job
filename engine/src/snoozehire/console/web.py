@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import cast
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
 from starlette.datastructures import FormData
 
@@ -16,6 +16,7 @@ from .auth import Principal, ensure_csrf
 from .context import get_console
 
 __all__ = [
+    "action_reply",
     "config_errors",
     "deep_merge",
     "flash",
@@ -28,6 +29,7 @@ __all__ = [
     "see_other",
     "split_list",
     "updated_config",
+    "wants_json",
 ]
 
 _FLASH = "flash"
@@ -51,6 +53,21 @@ def _pop_flashes(request: Request) -> list[dict[str, str]]:
 def is_htmx(request: Request) -> bool:
     """True for requests sent by HTMX (they get partial HTML back)."""
     return request.headers.get("hx-request") == "true"
+
+
+def wants_json(request: Request) -> bool:
+    """True for a script on a console page (the live view) asking for ``{ok, message}``
+    instead of a redirect. It still sends the CSRF token like any form."""
+    return "application/json" in request.headers.get("accept", "").lower()
+
+
+def action_reply(message: str, *, ok: bool) -> JSONResponse:
+    """An action's result for :func:`wants_json` callers; never cached."""
+    return JSONResponse(
+        {"ok": ok, "message": message[:500]},
+        status_code=200 if ok else 409,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def render(

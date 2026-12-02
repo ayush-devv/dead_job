@@ -635,6 +635,38 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     The one-option rule is unchanged: "Country/Region Code" is never typed as "+91".
   - Tests: `engine/tests/resume/test_answers.py` (with the two calls recovered from the audit digests), `engine/tests/spine/test_mcp_tokens_registry.py`, `engine/tests/browser/test_session_gate.py`.
 - **Tests run in parallel.** `pytest` now runs on one worker per CPU core (pytest-xdist, `--dist worksteal`). The full offline suite (about 3,100 tests) went from about 6.5 minutes to about 1 minute on the maintainer's Mac. Every test already used `tmp_path` and port 0, so no test needed changing. `-m live` and `--pdb` still run in one process. `-n0` turns parallel runs off.
+- **The live view became a living, interactive town.** The member found it static and unresponsive.
+  - **Code:** `console/static/live/live.js` was one 1,372-line file. It is now native ES modules (no bundler, still `script-src 'self'`): `core`, `world`, `shops`, `hero`, `townsfolk`, `traffic`, `effects`, `hud`, `director`, `interact` and `panels`.
+  - **Living:**
+    - day and night from the local clock (`?hour=` for checks), with night lights and fireflies;
+    - drifting cloud shadows, the fountain's spray, swaying trees and bunting, birds that scatter;
+    - cars that stop for walkers;
+    - four Kenney townsfolk (CC0, same colour map as Claude);
+    - Claude's life between runs (plaza, bench, mailbox, sleep at night), with the next apply run over home;
+    - new jobs built with scaffolding, a flag and fireworks for an application, amber for a job that needs the member, shutters for a closed job, and a pigeon with the mail.
+  - **Interactive:**
+    - pan, zoom, pinch, quarter turns, double-click to fly, and keys;
+    - **Follow Claude** comes back after 20 s of no input or when a new job starts;
+    - hover tooltips;
+    - cards for a shop, Claude and the mailbox, and a jobs list;
+    - signs show only for the jobs that matter (or all when zoomed in) and never overlap.
+  - **Actions** use the existing Needs attention and Run controls routes with the CSRF token from a `<meta>` tag. `_respond` and `control` answer `{ok, message}` JSON when asked (`wants_json`), and keep redirecting for the console's own forms.
+  - **`/live/state` adds:**
+    - per job: the waiting question, the site it may allow, the fresh-budget offer and its AI turns (a read-only `BudgetReader` port on `PolicyService.budget_status`);
+    - `world`: kill switch, apply pause, model aliases, the next apply, discovery and mail runs (member crons in their zone; `croniter` now declared), and today's mail by category (a `MailCounts` port on `inbox_events`, counts only).
+
+    These slower fields are cached for 30 s, so the 1 s poll during a run does not load the engine. The page polls every second during a run, every 5 s otherwise, and never while hidden.
+  - **LiveBoard** has two kinds from outside a run:
+    - `mail`, from `SqlInboxEvents.add`: the category only, never a subject or a sender;
+    - `found`, from `DiscoveryRunner(on_new=...)`.
+
+    `active()` skips them, so mail never makes a job "being worked on".
+  - **Deviation from the plan:** no stars at night. The isometric camera never shows the sky, so fireflies light the plaza instead.
+  - **Tests:**
+    - `engine/tests/console/test_live_city.py`;
+    - `engine/tests/core/test_live_mail.py`;
+    - `engine/tests/discovery/test_runner.py` (`on_new`);
+    - `engine/tests/console/test_live_browser.py`: slow-marked, a real uvicorn server and headless Chromium with SwiftShader. The town loads without a script error, Claude's card opens on click, and a question answered from a job card resumes the job with the answer. Without WebGL the test checks the fallback list and skips.
 
 ### 7.1 Fix before the live checklist
 1. ~~No production switch for `browser.live`.~~ Fixed (§7.0).

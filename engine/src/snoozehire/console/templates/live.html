@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>Live · SnoozeHire</title>
 <link rel="stylesheet" href="/static/live/live.css">
 <script type="module" src="/static/live/live.js"></script>
@@ -20,6 +21,7 @@
       <div class="bar" role="progressbar" aria-label="Progress to the next level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="xp" class="bar-fill"></div></div>
     </div>
   </div>
+  <span id="live-badge" class="live-badge hidden" title="A run is going on now">LIVE</span>
   <ul class="counters">
     <li class="coin" title="Applications sent"><span class="icon" aria-hidden="true">&#9733;</span><b id="c-applied">0</b><span class="what">applied</span></li>
     <li class="heart" title="Jobs waiting for you"><span class="icon" aria-hidden="true">!</span><b id="c-needs">0</b><span class="what">need you</span></li>
@@ -27,30 +29,53 @@
   </ul>
 </header>
 
-<aside class="quest" aria-live="polite">
-  <h2>Quest</h2>
+<details class="quest" open aria-live="polite">
+  <summary><h2>Quest</h2></summary>
   <p id="quest-title" class="quest-title">Waiting for the next job</p>
   <ol id="quest-steps" class="quest-steps"></ol>
-</aside>
+</details>
 
-<section class="feed" aria-label="What the engine is doing">
-  <h2>Log</h2>
-  <ol id="feed"></ol>
-</section>
+<details class="feed" open>
+  <summary><h2>Log</h2></summary>
+  <ol id="feed" aria-label="What the engine is doing"></ol>
+</details>
 
 <div id="bubble" class="bubble hidden" aria-hidden="true"></div>
 <div id="toast" class="toast hidden" role="status"></div>
+<div id="tooltip" class="tooltip hidden" aria-hidden="true"><strong></strong><span></span></div>
+
+<aside id="panel" class="panel hidden" role="dialog" aria-labelledby="panel-title">
+  <div class="panel-head">
+    <div>
+      <h2 id="panel-title" tabindex="-1"></h2>
+      <p id="panel-subtitle" class="panel-subtitle"></p>
+    </div>
+    <button id="panel-close" type="button" class="panel-close" aria-label="Close">&times;</button>
+  </div>
+  <div id="panel-body" class="panel-body"></div>
+</aside>
 
 <footer class="hud-bottom">
   <button id="demo" type="button">Play demo</button>
-  <button id="replay" type="button" class="secondary" disabled>Replay last run</button>
+  <button id="replay" type="button" class="secondary" disabled title="Replay the last run">Replay</button>
   <div class="speed" role="group" aria-label="Playback speed">
     <button type="button" data-speed="slow" aria-pressed="false">Slow</button>
     <button type="button" data-speed="normal" aria-pressed="true">Normal</button>
     <button type="button" data-speed="fast" aria-pressed="false">Fast</button>
   </div>
+  <button id="follow" type="button" class="secondary" aria-pressed="true">Following</button>
+  <button id="jobs" type="button" class="secondary">Jobs</button>
+  <details class="help">
+    <summary aria-label="Controls">?</summary>
+    <ul>
+      <li>Drag to move around, scroll or pinch to zoom</li>
+      <li><kbd>Q</kbd> <kbd>E</kbd> turn, arrows or <kbd>WASD</kbd> move</li>
+      <li>Double-click to fly there, <kbd>F</kbd> follows Claude</li>
+      <li>Click a shop, Claude or the mailbox for details</li>
+      <li class="credit-line">City: KayKit &middot; People: Kenney (CC0)</li>
+    </ul>
+  </details>
   <span id="status" class="status">Connecting&hellip;</span>
-  <span class="credit">City: KayKit &middot; Character: Kenney (CC0)</span>
 </footer>
 
 <section id="fallback" class="fallback hidden" aria-label="Jobs">

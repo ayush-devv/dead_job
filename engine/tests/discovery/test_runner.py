@@ -246,6 +246,26 @@ async def test_stage6_run_pulls_four_kinds_dedups_and_respects_budget(world: Wor
     assert report.finished_at is not None
 
 
+async def test_each_new_eligible_job_is_announced_once(world: World) -> None:
+    """The console's live view builds a shop for each new job that passed screening."""
+    seen: list[tuple[str, str]] = []
+    runner = DiscoveryRunner(
+        registry=world.registry,
+        store=world.store,
+        policy=InMemoryPolicy(limits={BudgetKind.LINKEDIN_ACTIONS_PER_DAY: 3}),
+        screener=world.screener,
+        on_new=lambda member, opp_id: seen.append((member, opp_id)),
+    )
+    report = await runner.run(world.config, now=NOW)
+    assert len(seen) == report.eligible
+    eligible = await world.store.list_for_member("asha", states=[LifecycleState.SCREENED_ELIGIBLE])
+    assert {opp_id for _, opp_id in seen} == {o.id for o in eligible}
+    assert {member for member, _ in seen} == {"asha"}
+    seen.clear()
+    await runner.run(world.config, now=NOW)  # nothing new the second time
+    assert seen == []
+
+
 async def test_rerun_dedups_and_picks_up_deferred_cards(world: World) -> None:
     first_day = InMemoryPolicy(limits={BudgetKind.LINKEDIN_ACTIONS_PER_DAY: 3})
     await world.runner(first_day).run(world.config, now=NOW)

@@ -20,8 +20,10 @@ from snoozehire.notify.log import NotificationLog
 from snoozehire.notify.whatsapp_webhook import WhatsAppWebhook
 
 from .ports import (
+    BudgetReader,
     ConfigStore,
     HealthProbe,
+    MailCounts,
     MemberDirectory,
     PortalAccounts,
     ResumeImporter,
@@ -76,6 +78,10 @@ class ConsoleDeps:
     live: LiveBoard | None = None
     """What the engine is doing right now (in memory), for the live view; None: the
     view shows the job states only."""
+    budgets: BudgetReader | None = None
+    """Budget counters with limits, for the live view's AI turns per job; None hides them."""
+    mail_counts: MailCounts | None = None
+    """Today's mail by category, for the live view's mailbox; None hides the counts."""
     lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None
     """Runs for the app's lifetime: the composition root starts the engine's tool
     server, the durable spine and the schedules here (ADR-0011)."""

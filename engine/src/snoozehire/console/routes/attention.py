@@ -46,7 +46,7 @@ from snoozehire.spine.approvals import approvable_domain, approval_site
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import get_console
-from ..web import flash, form_str, is_htmx, render, see_other
+from ..web import action_reply, flash, form_str, is_htmx, render, see_other, wants_json
 
 __all__ = ["ResolveAction", "fresh_budget_offer", "router", "site_offer", "waiting_questions"]
 
@@ -409,6 +409,8 @@ async def _release_submit_key(policy: PolicyService, opportunity: Opportunity) -
 
 
 def _respond(request: Request, message: str, *, ok: bool) -> Response:
+    if wants_json(request):  # the live view's job card
+        return action_reply(message, ok=ok)
     if is_htmx(request):
         return render(request, "_attention_done.html", {"message": message, "ok": ok})
     flash(request, message, "ok" if ok else "error")

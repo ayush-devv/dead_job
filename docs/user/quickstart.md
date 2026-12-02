@@ -110,9 +110,21 @@ The console's **Live** page shows the engine at work as a small 3D city:
 - **Pace:**
   - Steps play one at a time at a game's pace, about 45 seconds per job at **Normal**, never skipped. A burst of steps from a real run waits its turn, and repeated actions show as one step ("Typing an answer ×6").
   - Claude walks to the shop first. While working, Claude gets a progress bar over their head, sparkles and "+XP", and a jump when an application goes out.
-  - **Slow / Normal / Fast** sets the pace, and **Replay last run** plays the newest run again.
+  - **Slow / Normal / Fast** sets the pace, and **Replay** plays the newest run again.
+- **A living town, also between runs:**
+  - Day and night follow your computer's clock; streetlights and lanterns come on at dusk.
+  - Cars drive the streets and stop for anyone crossing. People stroll, sit on the benches and wave at Claude, and one waits outside a shop that needs you.
+  - Between runs Claude strolls the plaza or reads on a bench, and sleeps at home at night. A sign over home says when the next apply run is.
+  - A new job found by discovery is built as a new shop. An applied job raises a flag with fireworks. A job that needs you blinks amber. A closed one is shuttered and cleared away.
+  - When the mail monitor stores a message, a pigeon brings a letter to the mailbox (a gold one for an interview or offer), and Claude walks over to fetch it.
+- **Look around:** drag to move, scroll or pinch to zoom, **Q**/**E** to turn, double-click to fly to a spot. Arrow keys or **WASD** also move. **Follow Claude** (or **F**) brings the camera back, as do 20 seconds without input and a new job starting. The **?** button lists the controls.
+- **Act from the town:**
+  - **A shop:** click it for its card: status, the steps seen so far, AI turns used and why it waits. The card offers the same actions as Needs attention: answer the waiting question (saved for every job that asks it), **Try again**, **Allow** the site, a **fresh AI budget**, **Resolved, continue** and **Skip**.
+  - **Claude:** click for its card: what it is doing, the model, the next apply, search and mail runs, **Run apply now** and **Pause everything** (the kill switch).
+  - **The mailbox:** click for today's mail by category, counts only.
+  - **Jobs:** lists every shop; picking one flies the camera there and opens its card.
 
-The page only reads what the engine already does; it never changes a job. It shows step names, the site's address and ATS scores, never a value typed or page text. It runs entirely on your computer: the 3D library and models ship with SnoozeHire (three.js, and KayKit and Kenney models under CC0; see NOTICE). Without WebGL it shows the jobs as a plain list. With "reduce motion" set in your system, it moves less.
+The page reads what the engine does and shows the jobs. Its actions go through the console's own routes with the same checks as the Needs attention and Run controls pages, and it never changes a job any other way. It shows step names, the site's address, ATS scores and the question a job waits on, never a value typed, other page text, or a mail subject or sender. It runs entirely on your computer: the 3D library and models ship with SnoozeHire (three.js, and KayKit and Kenney models under CC0; see NOTICE). Without WebGL it shows the jobs as a plain list. With "reduce motion" set in your system, the town stands still.
 
 ### Keep the laptop awake
 

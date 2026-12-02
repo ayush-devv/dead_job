@@ -102,6 +102,7 @@ from snoozehire.store.runlog import SqlRunLog
 from snoozehire.vault import open_secret_store
 
 from .engine import Engine, EngineSettings, build_engine
+from .modules import SqlMailCounts
 from .notifications import (
     DigestSender,
     SheetSyncer,
@@ -864,8 +865,11 @@ def build_console(
         accounts=engine.accounts.book if engine.accounts is not None else None,
         # ADR-0005, approve once: the same files the job workflow pins from.
         site_approvals=engine.services.site_approvals(),
-        # The live view: the same in-memory board the workflow and the sessions publish to.
+        # The live view: the same in-memory board the workflow and the sessions publish to,
+        # the AI turns each job used (read-only) and today's mail counts.
         live=engine.services.live,
+        budgets=engine.policy,
+        mail_counts=SqlMailCounts(engine.db),
         notifications=log,
         dispatcher=dispatcher,
         policy_notifies=True,

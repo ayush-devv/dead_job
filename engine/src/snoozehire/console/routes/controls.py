@@ -18,7 +18,7 @@ from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
 from ..context import get_console
 from ..ports import RunRefused
-from ..web import flash, form_str, render, see_other
+from ..web import action_reply, flash, form_str, render, see_other, wants_json
 
 __all__ = ["notify_member", "router"]
 
@@ -84,6 +84,8 @@ async def control(request: Request, principal: CurrentUser, action: str) -> Resp
     message, ok = await _run(
         request, principal, action, module, form_str(form, "reason", limit=300)
     )
+    if wants_json(request):  # the live view's Claude card
+        return action_reply(message, ok=ok)
     flash(request, message, "ok" if ok else "error")
     return see_other("/controls")
 

@@ -17,11 +17,16 @@ console also needs a few things no contract defines yet; they are small protocol
   (BF4, B5). Core (``snoozehire.vault.accounts.PortalAccountBook``).
 * :class:`PortalAuthenticators`: an account's authenticator setup key, in the vault
   (opt-in, B5). The same book.
+* :class:`BudgetReader`: the member's budget counters with limits, read-only (T7), for
+  the live view's AI turns per job. Policy (``PolicyService.budget_status``).
+* :class:`MailCounts`: how many messages of each category the mail monitor stored since
+  a moment, for the live view's mailbox (counts only). Core (``inbox_events``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
@@ -31,10 +36,13 @@ from snoozehire.contracts.config import MemberInfo, SnoozeHireConfig
 from snoozehire.contracts.connectors import ConnectorHealth, PortalAccount
 from snoozehire.contracts.policy import ModuleName
 from snoozehire.contracts.resume import ImportFormat
+from snoozehire.policy.service import BudgetStatus
 
 __all__ = [
+    "BudgetReader",
     "ConfigStore",
     "HealthProbe",
+    "MailCounts",
     "MemberDirectory",
     "PortalAccounts",
     "PortalAuthenticators",
@@ -202,6 +210,25 @@ class RunReports(Protocol):
     async def recent_runs(self, member_id: MemberId, *, limit: int = 10) -> list[dict[str, Any]]:
         """Newest first; each has ``module``, ``status``, ``started_at`` and a one-line
         ``text``."""
+        ...
+
+
+@runtime_checkable
+class BudgetReader(Protocol):
+    """The member's budget counters with their limits, read-only (T7)."""
+
+    async def budget_status(self, member_id: MemberId) -> list[BudgetStatus]:
+        """Today's per-day counters and every other counter of the member."""
+        ...
+
+
+@runtime_checkable
+class MailCounts(Protocol):
+    """Messages the mail monitor stored, counted by category (never a subject or sender)."""
+
+    async def counts_since(self, member_id: MemberId, since: datetime) -> dict[str, int]:
+        """``{category: count}`` of the member's messages received at or after ``since``;
+        a message with no category counts as ``other``."""
         ...
 
 

@@ -19,4 +19,6 @@ live view), each kept unchanged next to its own licence file:
   examples/jsm/loaders/GLTFLoader.js and examples/jsm/utils/BufferGeometryUtils.js,
   whose `from 'three'` imports are rewritten to the bundled file's path.
 * KayKit City Builder Bits 1.0 by Kay Lousberg (https://kaylousberg.com), CC0 1.0.
-* Kenney Mini Characters and Fantasy Town Kit (https://kenney.nl), CC0 1.0.
+* Kenney Mini Characters and Fantasy Town Kit (https://kenney.nl), CC0 1.0: Claude
+  (character-female-b) and four townsfolk (character-female-a, character-female-d,
+  character-male-a and character-male-c), which share one colour map.

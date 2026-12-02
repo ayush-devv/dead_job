@@ -84,6 +84,7 @@ from snoozehire.discovery.runner import DiscoveryReport, DiscoveryRunner
 from snoozehire.discovery.sources.jobspy_boards import JobSpyScraper
 from snoozehire.inbox.reader import InboxCheckReport, LinkedInInboxReader
 from snoozehire.inbox.store import InboxStore
+from snoozehire.live import LiveBoard
 from snoozehire.mail.classifier import MailClassifier
 from snoozehire.mail.lifecycle import mark_ghosted
 from snoozehire.mail.monitor import JobMailMonitor, MonitorReport
@@ -103,6 +104,7 @@ __all__ = [
     "LinkedInPagesFactory",
     "MailTickReport",
     "SqlInboxEvents",
+    "SqlMailCounts",
 ]
 
 _log = logging.getLogger(__name__)
@@ -131,17 +133,35 @@ class SqlInboxEvents:
     on the core ``inbox_events`` table (E3): deduplicated by external ID on any channel,
     so a reply the outreach processor already stored is not classified again."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, live: LiveBoard | None = None) -> None:
         self._db = db
+        self._live = live
 
     async def seen(self, member_id: MemberId, external_id: str) -> bool:
         """True when an event with ``external_id`` is stored for the member."""
         return await InboxRepository(self._db, member_id).has(external_id)
 
     async def add(self, event: InboxEvent) -> InboxEvent:
-        """Store once (with its action items); a second add returns the first event."""
-        stored, _ = await InboxRepository(self._db, event.member_id).add(event)
+        """Store once (with its action items); a second add returns the first event.
+        A new message is shown on the live view by its category only."""
+        stored, created = await InboxRepository(self._db, event.member_id).add(event)
+        if created and self._live is not None:
+            category = stored.classification.value if stored.classification else "other"
+            self._live.publish(
+                stored.member_id, stored.opportunity_id or "", "mail", category, "new"
+            )
         return stored
+
+
+class SqlMailCounts:
+    """The console's :class:`~snoozehire.console.ports.MailCounts` on ``inbox_events``."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def counts_since(self, member_id: MemberId, since: datetime) -> dict[str, int]:
+        """``{category: count}`` of the member's messages received since ``since``."""
+        return await InboxRepository(self._db, member_id).counts_since(since)
 
 
 class MailTickReport:
@@ -180,8 +200,10 @@ class EngineModules:
         sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
         linkedin_pages: LinkedInPagesFactory | None = None,
         jobspy_scraper: JobSpyScraper | None = None,
+        live: LiveBoard | None = None,
     ) -> None:
         self._db = db
+        self._live = live
         self._policy = policy
         self._store = store
         self._configs = configs
@@ -272,8 +294,17 @@ class EngineModules:
             return None
         screener = await self._screener(config)
         async with self._registry(config) as registry:
+            live = self._live
             runner = DiscoveryRunner(
-                registry=registry, store=self._store, policy=self._policy, screener=screener
+                registry=registry,
+                store=self._store,
+                policy=self._policy,
+                screener=screener,
+                on_new=(
+                    None
+                    if live is None
+                    else lambda member, opp_id: live.publish(member, opp_id, "found", "job", "new")
+                ),
             )
             try:
                 report = await runner.run(config, now=self._clock())
@@ -414,7 +445,7 @@ class EngineModules:
         monitor = JobMailMonitor(
             connector,
             self._store,
-            SqlInboxEvents(self._db),
+            SqlInboxEvents(self._db, live=self._live),
             self._policy,
             MailClassifier(self._driver),
             zone=ZoneInfo(config.timezone or "UTC"),

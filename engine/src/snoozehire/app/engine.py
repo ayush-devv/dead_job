@@ -605,6 +605,7 @@ def build_engine(
         sleeper=sleeper,
         linkedin_pages=linkedin_pages,
         jobspy_scraper=jobspy_scraper,
+        live=live,
     )
 
     engine = Engine(

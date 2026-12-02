@@ -3,7 +3,10 @@
 The job workflow publishes each stage it starts and ends (``plan``, ``posting_check``,
 ``jd_extract``, ``ats_round_2``, ``apply``, ...), and a gated session publishes each
 browser action it takes (``goto``, ``type``, ``select``, ``upload``, ``fill_otp``,
-``submit_application``, ...). The console's ``/live`` page reads them back.
+``submit_application``, ...). Two kinds come from outside a job's run: ``mail`` (the
+mail monitor stored a new message; ``name`` is its category only, never its subject or
+sender) and ``found`` (discovery stored a new job). The console's ``/live`` page reads
+them back.
 
 Only fixed names from the engine's own code are kept, with the host of the page (never
 its path), the action's outcome and a résumé round's ATS score. Never a value typed,
@@ -26,7 +29,7 @@ from typing import Protocol
 
 from snoozehire.contracts._base import utc_now
 
-__all__ = ["LiveBoard", "LiveEvent", "LivePublisher"]
+__all__ = ["AMBIENT_KINDS", "LiveBoard", "LiveEvent", "LivePublisher"]
 
 _log = logging.getLogger(__name__)
 
@@ -36,6 +39,8 @@ _MAX_NAME = 60
 _MAX_HOST = 120
 _ACTIVE_FOR = timedelta(minutes=15)
 """A job with no event for this long is no longer shown as being worked on."""
+AMBIENT_KINDS = frozenset({"mail", "found"})
+"""Events from outside a job's run: they never make a job the one being worked on."""
 
 
 class LivePublisher(Protocol):
@@ -55,6 +60,7 @@ class LiveEvent:
     at: datetime
     opportunity_id: str
     kind: str
+    """``stage``, ``action``, ``done``, or (outside a run) ``mail`` and ``found``."""
     name: str
     status: str
     host: str = ""
@@ -124,9 +130,7 @@ class LiveBoard:
         """The job being worked on now: the newest event's job, unless that job's run
         ended or went quiet."""
         events = self._events.get(member_id)
-        if not events:
-            return None
-        last = events[-1]
-        if last.kind == "done" or self._clock() - last.at > _ACTIVE_FOR:
+        last = next((e for e in reversed(events or ()) if e.kind not in AMBIENT_KINDS), None)
+        if last is None or last.kind == "done" or self._clock() - last.at > _ACTIVE_FOR:
             return None
         return last.opportunity_id

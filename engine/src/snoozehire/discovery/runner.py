@@ -17,7 +17,7 @@ code that is easy to test:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -99,12 +99,16 @@ class DiscoveryRunner:
         policy: PolicyService,
         screener: Screener,
         page_size: int = 500,
+        on_new: Callable[[str, str], None] | None = None,
     ) -> None:
         self._registry = registry
         self._store = store
         self._policy = policy
         self._screener = screener
         self._page_size = page_size
+        self._on_new = on_new
+        """Told ``(member_id, opportunity_id)`` of each new job that passed screening (the
+        console's live view builds a shop for it); it must not raise."""
 
     async def _existing(self, member_id: str) -> list[Opportunity]:
         """Every stored opportunity of the member (paged; the store defaults to 100)."""
@@ -274,6 +278,8 @@ class DiscoveryRunner:
         history.add(opp)
         if decision.outcome is LifecycleState.SCREENED_ELIGIBLE:
             report.eligible += 1
+            if self._on_new is not None:
+                self._on_new(member, opp.id)
         elif decision.outcome is LifecycleState.SCREENED_CLOSED:
             report.closed += 1
         else:

@@ -655,6 +655,22 @@ class InboxRepository(_Scoped):
                 InboxEvent.model_validate(r.data) for r in (await session.execute(stmt)).scalars()
             ]
 
+    async def counts_since(self, since: datetime) -> dict[str, int]:
+        """``{category: count}`` of events received at or after ``since`` (no category:
+        ``other``). Counts only: the live view's mailbox shows no subject or sender."""
+        stmt = (
+            select(InboxEventRow.classification, func.count())
+            .where(InboxEventRow.member_id == self.member_id, InboxEventRow.received_at >= since)
+            .group_by(InboxEventRow.classification)
+        )
+        async with self._db.session() as session:
+            rows = (await session.execute(stmt)).all()
+        counts: dict[str, int] = {}
+        for category, count in rows:
+            key = str(category) if category else "other"
+            counts[key] = counts.get(key, 0) + int(count)
+        return counts
+
     async def has(self, external_id: str) -> bool:
         """True when an event with ``external_id`` is stored, on any channel (E3 dedup)."""
         stmt = (
