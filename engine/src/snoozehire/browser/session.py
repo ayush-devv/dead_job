@@ -135,8 +135,7 @@ from .classify import (
     GateVerdict,
     classify_control,
     is_review_step,
-    is_step_name,
-    normalise_name,
+    is_step_control,
 )
 from .confirm import Confirmation, ConfirmationTracker, detect_confirmation
 from .evidence import EvidenceStore, TraceEntry
@@ -1279,9 +1278,7 @@ class GatedSession:
         sub_before = len(self._blocked_submissions)
         writes_before = len(self._blocked_writes)
         step_click = (
-            request.action is ActAction.CLICK
-            and facts.is_button_like
-            and is_step_name(normalise_name(facts.name))
+            request.action is ActAction.CLICK and facts.is_button_like and is_step_control(facts)
         )
         fields_before = (await self._form_probe())[0] if step_click else None
         self._write_window = self._window_for(request, facts)

@@ -18,6 +18,7 @@ from snoozehire.browser.classify import (
     VerdictReason,
     classify_control,
     is_review_step,
+    is_step_control,
     is_step_name,
 )
 from snoozehire.browser.confirm import ConfirmationTracker, detect_confirmation
@@ -31,6 +32,7 @@ from snoozehire.browser.hosts import (
     tenant_of,
 )
 from snoozehire.browser.interception import is_submission_request
+from snoozehire.browser.services import PASSWORD_LENGTH, new_portal_password
 from snoozehire.browser.walls import PageMarkers, WallKind, detect_wall, raise_for_wall
 from snoozehire.contracts.errors import AccountHealthWarning, Blocked, DomainNotAllowed, Parked
 from snoozehire.contracts.jobs import ParkReason, PortalKind
@@ -280,6 +282,49 @@ def test_strict_step_buttons() -> None:
     assert verdict.submit_like
     assert verdict.reason is VerdictReason.TYPE_SUBMIT
     assert classify_control(facts, review_step=False).reason is VerdictReason.STEP_ADVANCE
+
+
+@pytest.mark.parametrize(
+    "name", ["Create Account", "Create an account", "Register", "Sign up", "Sign in", "Log in"]
+)
+def test_an_account_forms_own_button_is_a_step(name: str) -> None:
+    """Seen live: SuccessFactors' "Create Account" (type=submit, in a form with "Choose
+    password" and "Retype password") was taken for the application's Submit, so the
+    run pressed it with submit_application and parked as an unconfirmed submit."""
+    account = _facts(name=name, type="submit", password_fields=2)
+    assert classify_control(account, review_step=False).reason is VerdictReason.STEP_ADVANCE
+    assert is_step_control(account)
+    # Without a password field, on a review step, or with the strict rule: Submit.
+    for facts, review, strict in (
+        (dataclasses.replace(account, password_fields=0), False, False),
+        (account, True, False),
+        (account, False, True),
+    ):
+        verdict = classify_control(facts, review_step=review, allow_step_advance_submit=not strict)
+        assert verdict.submit_like, (facts, review, strict)
+
+
+@pytest.mark.parametrize(
+    "name", ["Create account and apply", "Register and submit", "Sign in and submit application"]
+)
+def test_an_account_button_that_also_applies_stays_submit(name: str) -> None:
+    facts = _facts(name=name, type="submit", password_fields=2)
+    assert classify_control(facts, review_step=False).submit_like
+    assert not is_step_control(facts)
+
+
+def test_generated_portal_passwords_fit_common_site_rules() -> None:
+    """Seen live: SuccessFactors refused the old 27-character password (at most 18)."""
+    made = {new_portal_password() for _ in range(200)}
+    assert len(made) == 200
+    for password in made:
+        assert len(password) == PASSWORD_LENGTH <= 18
+        assert any(c.isupper() for c in password)
+        assert any(c.islower() for c in password)
+        assert any(c.isdigit() for c in password)
+        assert "!" in password
+        assert password.isascii()
+        assert " " not in password
 
 
 def test_review_step_detection() -> None:

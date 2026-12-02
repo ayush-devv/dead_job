@@ -635,6 +635,13 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
     The one-option rule is unchanged: "Country/Region Code" is never typed as "+91".
   - Tests: `engine/tests/resume/test_answers.py` (with the two calls recovered from the audit digests), `engine/tests/spine/test_mcp_tokens_registry.py`, `engine/tests/browser/test_session_gate.py`.
 - **Tests run in parallel.** `pytest` now runs on one worker per CPU core (pytest-xdist, `--dist worksteal`). The full offline suite (about 3,100 tests) went from about 6.5 minutes to about 1 minute on the maintainer's Mac. Every test already used `tmp_path` and port 0, so no test needed changing. `-m live` and `--pdb` still run in one process. `-n0` turns parallel runs off.
+- **Account forms (seen live on a SuccessFactors site, after the dropdown fix filled every field).**
+  - **Passwords too long.** The generated portal password was `token_urlsafe(18) + "!A1"`, 27 characters, and the site refused it ("Invalid password"; at most 18). `new_portal_password()` makes 16 characters: a capital, a small letter, a digit, a `!`, and letters and digits for the rest.
+  - **Create Account mistaken for Submit.** "Create Account" is a `type=submit` button, so the gate made the run press it with `submit_application`. The BF2 check then found no application confirmation and parked the job as an unconfirmed submit, although nothing had been sent.
+
+    The step-advance relaxation now also covers an account form's own button: "Create (an) account", "Register", "Sign up", "Sign in", "Log in", matched in full, only in a form with a password field. The new element fact `password_fields` counts them in the button's form. A name that also says apply or submit, a review step, or the strict setting keep it gated, and the BF2 backstop still runs after it.
+  - **Stored passwords kept.** An engine-made account the site has not confirmed keeps its stored password, so a site that did create it is never locked out. The one record whose site refused the old password was removed through Settings, and the next run makes it again.
+  - Tests: `engine/tests/browser/test_rules.py`, and `engine/tests/browser/test_session_gate.py` (a real page with a create-account form).
 - **The live view became a living, interactive town.** The member found it static and unresponsive.
   - **Code:** `console/static/live/live.js` was one 1,372-line file. It is now native ES modules (no bundler, still `script-src 'self'`): `core`, `world`, `shops`, `hero`, `townsfolk`, `traffic`, `effects`, `hud`, `director`, `interact` and `panels`.
   - **Living:**

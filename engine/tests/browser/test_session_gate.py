@@ -58,6 +58,16 @@ async def test_observe_keeps_each_dropdowns_options_by_ref(harness: Harness) -> 
         assert session.field_choices(notice.ref) is None
 
 
+async def test_an_account_forms_create_button_is_a_step_not_the_submit(harness: Harness) -> None:
+    """Seen live on SuccessFactors: "Create Account" in a form with two password fields
+    is a step of the application; the same name in a form without one stays gated."""
+    session = await harness.open("pages/create_account.html")
+    snapshot = await session.observe(ObserveInput())
+    by_name = {n.name: n for n in snapshot.nodes}
+    assert not by_name["Create Account"].submit_like
+    assert by_name["Register"].submit_like
+
+
 async def test_act_refuses_submit_and_never_posts(harness: Harness) -> None:
     session = await harness.open("pages/form.html")
     ref = await _ref(session, "Submit application")

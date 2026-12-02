@@ -165,6 +165,7 @@ const factsOf = (raw) => {
     inputmode: (el.getAttribute('inputmode') || '').toLowerCase().slice(0, 20),
     haspopup: (el.getAttribute('aria-haspopup') || '').toLowerCase().slice(0, 20),
     max_length: (t2 === 'input' && typeof el.maxLength === 'number') ? el.maxLength : -1,
+    password_fields: owner ? owner.querySelectorAll('input[type=password]').length : 0,
   };
 };
 """
@@ -399,6 +400,7 @@ def facts_from_js(raw: object) -> ElementFacts:
     href = data.get("href")
     raw_href = data.get("raw_href")
     max_length = data.get("max_length")
+    password_fields = data.get("password_fields")
     return ElementFacts(
         tag=_str(data, "tag"),
         type=_str(data, "type"),
@@ -423,6 +425,7 @@ def facts_from_js(raw: object) -> ElementFacts:
         inputmode=_str(data, "inputmode"),
         haspopup=_str(data, "haspopup"),
         max_length=max_length if isinstance(max_length, int) else -1,
+        password_fields=password_fields if isinstance(password_fields, int) else 0,
     )
 
 

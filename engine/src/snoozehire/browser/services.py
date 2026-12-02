@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import secrets as _secrets
+import string
 from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
@@ -47,7 +48,29 @@ from .hosts import host_matches
 _MAX_RECREATIONS = 5
 """How often one host's engine-made account may be made again after removals."""
 
+PASSWORD_LENGTH = 16
+"""Generated portal passwords fit the common rules: 8 to 18 characters (seen live:
+SuccessFactors refuses more than 18), upper and lower case, a digit and a symbol."""
+
+
+def new_portal_password() -> str:
+    """A new random portal password of :data:`PASSWORD_LENGTH` characters: letters and
+    digits with at least one of each kind, and one ``!`` (the symbol sites accept most)."""
+    rng = _secrets.SystemRandom()
+    alphabet = string.ascii_letters + string.digits
+    chars = [
+        rng.choice(string.ascii_uppercase),
+        rng.choice(string.ascii_lowercase),
+        rng.choice(string.digits),
+        "!",
+        *(rng.choice(alphabet) for _ in range(PASSWORD_LENGTH - 4)),
+    ]
+    rng.shuffle(chars)
+    return "".join(chars)
+
+
 __all__ = [
+    "PASSWORD_LENGTH",
     "AccountLookup",
     "ApplyEvents",
     "AtsGate",
@@ -60,6 +83,7 @@ __all__ = [
     "StoreApplyEvents",
     "VaultAccountService",
     "VisibleRetry",
+    "new_portal_password",
 ]
 
 
@@ -338,7 +362,7 @@ class VaultAccountService:
             confirmed=False,  # until the site confirms it (B3): see ConfirmsAccounts
         )
         try:
-            await self._secrets.put(ref, SecretStr(_secrets.token_urlsafe(18) + "!A1"))
+            await self._secrets.put(ref, SecretStr(new_portal_password()))
         except Exception:
             await self._policy.complete(auth, SideEffectOutcome.NOT_PERFORMED)
             raise

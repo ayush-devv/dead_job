@@ -17,6 +17,7 @@ No real model, network beyond loopback, or browser.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -177,10 +178,13 @@ async def test_every_engage_cancels_the_members_job_workflows(
         extra_config={"scheduler_polling_interval_sec": 0.2},
     )
     halts: list[tuple[MemberId | None, str]] = []
+    second = asyncio.Event()
     real_halt = runtime.spine.halt
 
     async def spy(member_id: MemberId | None, reason: str) -> int:
         halts.append((member_id, reason))
+        if len(halts) == 2:
+            second.set()
         return await real_halt(member_id, reason)
 
     monkeypatch.setattr(runtime.spine, "halt", spy)
@@ -197,10 +201,10 @@ async def test_every_engage_cancels_the_members_job_workflows(
             await SqlKillSwitch(other).engage(member_id=None, reason="cli", actor="cli")
         finally:
             await other.dispose()
-        for _ in range(100):
-            if len(halts) == 2:
-                break
-            await asyncio.sleep(0.05)
+        # A generous deadline: under a parallel test run the watcher's poll and the
+        # shared database can be slow; the wait ends as soon as it acts.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(second.wait(), 20)
         assert halts == [(MEMBER, "console"), (None, "cli")]
         await asyncio.sleep(0.2)
         assert len(halts) == 2  # once per engage, not on every poll

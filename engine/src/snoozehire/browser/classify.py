@@ -48,6 +48,7 @@ __all__ = [
     "VerdictReason",
     "classify_control",
     "is_review_step",
+    "is_step_control",
     "is_step_name",
     "normalise_name",
 ]
@@ -75,6 +76,12 @@ _VERIFY_STEP = re.compile(
 )
 """The whole name of an OTP step's own button ("Verify code"): a closed list, matched in
 full, so a name that also says submit or apply never qualifies."""
+_ACCOUNT_STEP = re.compile(
+    r"^(create (an |my |your )?account|register|sign up|sign in|log in|login)$"
+)
+"""The whole name of an account form's own button (seen live: SuccessFactors' "Create
+Account"). It counts as a step only in a form with a password field, matched in full,
+so "Create account and apply" or "Register and submit" never qualifies."""
 _BACKWARD = re.compile(
     r"\b(back|previous|prev|edit|cancel|close|dismiss|discard|exit|remove|delete|change|"
     r"upload|attach|replace|save (as )?draft|add( another)?|show more|show less|learn more)\b"
@@ -131,6 +138,9 @@ class ElementFacts:
     """The ``aria-haspopup`` attribute, lower-cased (``listbox`` on a custom dropdown)."""
     max_length: int = -1
     """An input's ``maxLength`` (-1 when unset)."""
+    password_fields: int = 0
+    """Password inputs in the element's form: one in a sign-in form, two (choose and
+    retype) in a create-account form."""
 
     @property
     def is_link(self) -> bool:
@@ -199,6 +209,15 @@ def is_step_name(name: str) -> bool:
     return bool(_ADVANCE.fullmatch(norm) or _VERIFY_STEP.fullmatch(norm))
 
 
+def is_step_control(facts: ElementFacts) -> bool:
+    """True for a plain forward step (:func:`is_step_name`) and for an account form's own
+    button ("Create account", "Sign in", "Register") in a form with a password field:
+    making an account or signing in is a step of the application, not its Submit."""
+    if is_step_name(facts.name):
+        return True
+    return facts.password_fields > 0 and bool(_ACCOUNT_STEP.fullmatch(normalise_name(facts.name)))
+
+
 def _names_submit(name: str, *, in_form: bool) -> bool:
     """Rule 2. A strong submit phrase wins over everything; the code and verification
     phrases are exempt only as themselves: a submit or apply verb elsewhere in the name
@@ -230,7 +249,7 @@ def classify_control(
     if review_step and in_form and not _BACKWARD.search(name):
         return GateVerdict(True, VerdictReason.REVIEW_STEP)
     if form_submit:
-        if allow_step_advance_submit and is_step_name(name) and not review_step:
+        if allow_step_advance_submit and is_step_control(facts) and not review_step:
             return GateVerdict(False, VerdictReason.STEP_ADVANCE)
         return GateVerdict(True, VerdictReason.TYPE_SUBMIT)
     return GateVerdict(False, VerdictReason.ORDINARY)
