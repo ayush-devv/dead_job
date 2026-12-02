@@ -13,10 +13,13 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-__all__ = ["LINKEDIN_SESSION_COOKIE", "has_live_cookie"]
+__all__ = ["LINKEDIN_SESSION_COOKIE", "NAUKRI_SESSION_COOKIE", "has_live_cookie"]
 
 LINKEDIN_SESSION_COOKIE = ("linkedin.com", "li_at")
 """LinkedIn's signed-in session cookie: (host, name)."""
+
+NAUKRI_SESSION_COOKIE = ("naukri.com", "nauk_at")
+"""Naukri's signed-in session cookie: (host, name)."""
 
 _COOKIE_FILES = ("Default/Network/Cookies", "Default/Cookies")
 """Where Chromium keeps the cookie database (newer versions first)."""

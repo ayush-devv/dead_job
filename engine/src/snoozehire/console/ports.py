@@ -54,6 +54,7 @@ __all__ = [
     "RunReports",
     "SignInLauncher",
     "SiteApprovalBook",
+    "WaitingAnswers",
 ]
 
 
@@ -302,4 +303,19 @@ class SiteApprovalBook(Protocol):
 
     async def revoke(self, member_id: str, site: str, domain: str) -> bool:
         """Remove one approval; False when it was not there."""
+        ...
+
+
+@runtime_checkable
+class WaitingAnswers(Protocol):
+    """Questions a site asked after the application went out (Naukri's drawer) that no
+    saved answer covered: skipped there, answered here once for the next job (ON8)."""
+
+    async def waiting(self, member_id: str) -> list[tuple[str, str]]:
+        """Each waiting question with where it was asked, newest first."""
+        ...
+
+    async def answer(self, member_id: str, question: str, answer: str) -> bool:
+        """Save ``answer`` to the Q&A bank and drop the question; False when it was not
+        waiting (nothing saved)."""
         ...

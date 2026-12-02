@@ -19,9 +19,14 @@ from snoozehire.contracts.resume import (
     ProfileSource,
     ScreeningQuestion,
 )
-from snoozehire.profile import FileQaBankStore, ProfileAnswerProvider, WaitingQuestions
+from snoozehire.profile import (
+    FileQaBankStore,
+    ProfileAnswerProvider,
+    WaitingQuestions,
+    question_key,
+)
 
-__all__ = ["AnswerProviders", "StoredAnswerProvider"]
+__all__ = ["AnswerProviders", "FileWaitingAnswers", "StoredAnswerProvider"]
 
 
 class StoredAnswerProvider:
@@ -69,6 +74,37 @@ class StoredAnswerProvider:
         """Keep a question a site asked after sending the application (Naukri's drawer)
         that no saved answer covered: the member answers it once in the console (ON8)."""
         await asyncio.to_thread(self._waiting.add, self.member_id, question.text, where)
+
+
+class FileWaitingAnswers:
+    """The console's waiting questions (``WaitingAnswers``): questions a site asked after
+    the application went out (Naukri) that no saved answer covered (ON8)."""
+
+    def __init__(self, qa_banks: FileQaBankStore) -> None:
+        self._qa_banks = qa_banks
+        self._waiting = WaitingQuestions(qa_banks.root)
+
+    async def waiting(self, member_id: MemberId) -> list[tuple[str, str]]:
+        """Each waiting question with where it was asked, newest first."""
+        items = await asyncio.to_thread(self._waiting.load, member_id)
+        return [(w.question, w.where) for w in items]
+
+    async def answer(self, member_id: MemberId, question: str, answer: str) -> bool:
+        """Save ``answer`` to the Q&A bank (replacing a saved one: the member just
+        answered this very question), then drop the question; False when it was not
+        waiting."""
+
+        def save() -> bool:
+            key = question_key(question)
+            if not any(question_key(w.question) == key for w in self._waiting.load(member_id)):
+                return False
+            bank = self._qa_banks.load(member_id)
+            bank.add(question, answer, overwrite=True)
+            self._qa_banks.save(bank)
+            self._waiting.remove(member_id, question)
+            return True
+
+        return await asyncio.to_thread(save)
 
 
 class AnswerProviders:

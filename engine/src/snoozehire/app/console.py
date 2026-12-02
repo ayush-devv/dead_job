@@ -53,7 +53,11 @@ from filelock import FileLock
 from sqlalchemy import text
 
 from snoozehire.adapters.base import needs_answer_question
-from snoozehire.browser.cookies import LINKEDIN_SESSION_COOKIE, has_live_cookie
+from snoozehire.browser.cookies import (
+    LINKEDIN_SESSION_COOKIE,
+    NAUKRI_SESSION_COOKIE,
+    has_live_cookie,
+)
 from snoozehire.browser.runtime import default_profile_dir
 from snoozehire.browser.settings import BrowserMode
 from snoozehire.config import FileConfigProvider
@@ -101,6 +105,7 @@ from snoozehire.store.db import Database
 from snoozehire.store.runlog import SqlRunLog
 from snoozehire.vault import open_secret_store
 
+from .answers import FileWaitingAnswers
 from .engine import Engine, EngineSettings, build_engine
 from .modules import SqlMailCounts
 from .notifications import (
@@ -694,9 +699,13 @@ class EngineHealthProbe:
             results.append(ConnectorHealth(name="store", ok=False, detail=type(exc).__name__))
         if member_id is None:
             return results
-        linkedin = await self._linkedin(member_id)
-        if linkedin is not None:
-            results.append(linkedin)
+        for site, cookie in (
+            ("linkedin", LINKEDIN_SESSION_COOKIE),
+            ("naukri", NAUKRI_SESSION_COOKIE),
+        ):
+            signed_in = await self._signed_in(member_id, site, cookie)
+            if signed_in is not None:
+                results.append(signed_in)
         if not live:
             return results
         mail = self._engine.mail(member_id)
@@ -707,10 +716,12 @@ class EngineHealthProbe:
             results.append(await driver.check(member_id))
         return results
 
-    async def _linkedin(self, member_id: MemberId) -> ConnectorHealth | None:
-        """Signed in to LinkedIn in the member's persistent profile (a cookie check, no
-        browser). None for a worker's browser (CDP) or an ephemeral one: not knowable
-        from here."""
+    async def _signed_in(
+        self, member_id: MemberId, site: str, cookie: tuple[str, str]
+    ) -> ConnectorHealth | None:
+        """Signed in to ``site`` (LinkedIn, Naukri) in the member's persistent profile (a
+        cookie check, no browser). None for a worker's browser (CDP) or an ephemeral
+        one: not knowable from here."""
         try:
             settings = self._engine.sessions.browser_settings(member_id)
         except Exception:
@@ -720,10 +731,10 @@ class EngineHealthProbe:
         profile = settings.profile_dir or default_profile_dir(
             self._engine.settings.data_dir, member_id
         )
-        host, name = LINKEDIN_SESSION_COOKIE
+        host, name = cookie
         signed_in = await asyncio.to_thread(has_live_cookie, profile, host, name, now=utc_now())
         detail = "signed in" if signed_in else "not signed in in the SnoozeHire browser"
-        return ConnectorHealth(name="linkedin", ok=signed_in, detail=detail)
+        return ConnectorHealth(name=site, ok=signed_in, detail=detail)
 
 
 def open_database(settings: EngineSettings) -> Database:
@@ -875,6 +886,8 @@ def build_console(
         policy_notifies=True,
         sheet_sync=sheets,
         runs=SqlRunLog(engine.db),
+        # ON8: questions skipped after a Naukri application went out, answered once.
+        waiting=FileWaitingAnswers(engine.qa_banks),
         # Served on its own port by ``console serve --server`` (Funnel), never mounted
         # on the console app itself.
         whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,

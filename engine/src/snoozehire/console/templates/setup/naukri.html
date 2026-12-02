@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Setup: {{ step.title }}{% endblock %}
+{% block content %}
+{% include "setup/_head.html" %}
+<section class="card">
+  <p>SnoozeHire can apply to jobs that apply inside Naukri, in your own signed-in browser, at most {{ config.caps.naukri_applications_per_day }} a day and at least {{ config.caps.naukri_min_seconds_between_applies // 60 }} minutes apart.</p>
+  <p>On Naukri the <strong>Apply</strong> click sends the application at once; the recruiter's questions come after it. SnoozeHire answers them from your saved answers and skips any question it has no answer for (it is then listed on Needs attention, so you answer it once for next time).</p>
+  <p class="muted">Automated use may go against Naukri's terms of use. SnoozeHire never gets around a CAPTCHA or a block: it stops and waits for you.</p>
+  <h3>1. Sign in</h3>
+  <p>Sign in to Naukri yourself, including any code. SnoozeHire never sees your password; it reuses the browser session.</p>
+  {% if novnc_url %}
+  <iframe class="novnc" src="{{ novnc_url }}" title="Your SnoozeHire browser" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe>
+  {% elif can_launch %}
+  <form method="post" action="/setup/naukri/open" class="inline">
+    {% include "_csrf.html" %}
+    <button type="submit">Sign in to Naukri</button>
+  </form>
+  {% else %}
+  <p class="muted">The sign-in browser is not available here yet. Run <code>snoozehire doctor</code> for details.</p>
+  {% endif %}
+  {% if status.naukri_signed_in %}<p class="flash ok">You are signed in to Naukri.</p>{% else %}<p class="muted">Not signed in to Naukri yet.</p>{% endif %}
+  <h3>2. Turn it on</h3>
+  <form method="post" action="/setup/naukri">
+    {% include "_csrf.html" %}
+    <label><input type="checkbox" name="enabled" {% if config.naukri.enabled %}checked{% endif %}> Apply to jobs inside Naukri</label>
+    <button type="submit">Save</button>
+  </form>
+</section>
+{% endblock %}

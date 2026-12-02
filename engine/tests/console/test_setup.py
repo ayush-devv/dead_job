@@ -398,7 +398,23 @@ def test_linkedin_status_comes_from_health(laptop: TestClient, env: Env) -> None
     assert "Your LinkedIn session looks healthy" in laptop.get("/setup/linkedin").text
     token = csrf_of(laptop, "/setup/linkedin")
     response = laptop.post("/setup/linkedin", data={"csrf_token": token})
-    assert response.headers["location"] == "/setup/alerts"
+    assert response.headers["location"] == "/setup/naukri"
+
+
+def test_naukri_applying_turns_on_only_after_signing_in(laptop: TestClient, env: Env) -> None:
+    page = laptop.get("/setup/naukri").text
+    assert "Sign in to Naukri" in page
+    assert "Not signed in to Naukri yet" in page
+    token = csrf_of(laptop, "/setup/naukri")
+    refused = laptop.post("/setup/naukri", data={"csrf_token": token, "enabled": "on"})
+    assert refused.status_code == 422
+    assert "Sign in to Naukri first" in refused.text
+    env.health._member["asha"] = [ConnectorHealth(name="naukri", ok=True)]  # pyright: ignore[reportPrivateUsage]
+    assert "You are signed in to Naukri" in laptop.get("/setup/naukri").text
+    token = csrf_of(laptop, "/setup/naukri")
+    saved = laptop.post("/setup/naukri", data={"csrf_token": token, "enabled": "on"})
+    assert saved.headers["location"] == "/setup/alerts"
+    assert "checked" in laptop.get("/setup/naukri").text
 
 
 def test_setup_pages_run_only_the_local_health_checks(laptop: TestClient, env: Env) -> None:

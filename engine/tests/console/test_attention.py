@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from collections.abc import Mapping
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from snoozehire.app.answers import FileWaitingAnswers
 from snoozehire.console.app import create_app
 from snoozehire.console.settings import ConsoleSettings
 from snoozehire.contracts.connectors import Notification, NotificationKind
@@ -22,6 +24,7 @@ from snoozehire.contracts.policy import (
     SideEffectOutcome,
     SideEffectRequest,
 )
+from snoozehire.profile import FileQaBankStore, WaitingQuestions
 from tests.console.conftest import (
     ASHA,
     BO,
@@ -369,3 +372,34 @@ def test_resume_reparks_when_the_spine_refuses(env: Env, laptop_settings: Consol
     assert stored.parked.step == "fill_form"
     assert "it stays parked" in client.get("/attention").text
     assert env.audit.events[-1].outcome == "failed"
+
+
+def test_a_question_skipped_on_naukri_is_answered_once_for_next_time(
+    env: Env, laptop_settings: ConsoleSettings, tmp_path: Path
+) -> None:
+    """ON8: a question Naukri asked after the Apply click went out, skipped there for
+    want of a saved answer, waits in Needs attention; the answer goes to the Q&A bank."""
+    qa_banks = FileQaBankStore(tmp_path)
+    WaitingQuestions(tmp_path).add(
+        "asha", "Describe your favourite side project in one line", "Globex: Backend (Naukri)"
+    )
+    deps = dataclasses.replace(env.deps, waiting=FileWaitingAnswers(qa_banks))
+    client = laptop_client(create_app(deps, laptop_settings))
+    page = client.get("/attention").text
+    assert "Describe your favourite side project in one line" in page
+    assert "Globex: Backend (Naukri) (skipped there, sent without it)" in page
+    token = csrf_of(client, "/attention")
+    response = client.post(
+        "/attention/answer",
+        data={
+            "csrf_token": token,
+            "question": "Describe your favourite side project in one line",
+            "answer": "A paper-trading bot",
+        },
+    )
+    assert response.status_code in {200, 303}
+    assert "Saved your answer for the next jobs" in client.get("/attention").text
+    bank = qa_banks.load("asha")
+    found = bank.find("Describe your favourite side project in one line")
+    assert found is not None
+    assert "side project" not in client.get("/attention").text

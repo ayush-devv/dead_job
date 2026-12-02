@@ -109,6 +109,7 @@ async def attention_page(request: Request, principal: CurrentUser) -> Response:
     offers: dict[str, tuple[str, str]] = {}
     if deps.site_approvals is not None:
         offers = {o.id: offer for o in parked if (offer := site_offer(o)) is not None}
+    skipped = await deps.waiting.waiting(member) if deps.waiting is not None else []
     return render(
         request,
         "attention.html",
@@ -117,15 +118,19 @@ async def attention_page(request: Request, principal: CurrentUser) -> Response:
             "alerts": alerts,
             "site_offers": offers,
             "fresh_budget": {o.id for o in parked if fresh_budget_offer(o)},
-            "questions": waiting_questions(parked),
+            "questions": waiting_questions(parked, skipped),
         },
         principal=principal,
     )
 
 
-def waiting_questions(parked: Sequence[Opportunity]) -> list[tuple[str, list[str]]]:
+def waiting_questions(
+    parked: Sequence[Opportunity], skipped: Sequence[tuple[str, str]] = ()
+) -> list[tuple[str, list[str]]]:
     """ON8, ask once: each question parked jobs wait on, with the jobs (company: title)
-    that need it, most-waited first. One answer continues all of them."""
+    that need it, plus each question a site asked after an application went out and
+    no saved answer covered (``skipped``: question and where), most-waited first. One
+    answer continues all the jobs and is saved for the next ones."""
     groups: dict[str, list[str]] = {}
     for opp in parked:
         info = opp.parked
@@ -134,6 +139,8 @@ def waiting_questions(parked: Sequence[Opportunity]) -> list[tuple[str, list[str
         question = needs_answer_question(info.detail)
         if question:
             groups.setdefault(question, []).append(f"{opp.posting.company}: {opp.posting.title}")
+    for question, where in skipped:
+        groups.setdefault(question, []).append(f"{where} (skipped there, sent without it)")
     return sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
 
 
@@ -156,7 +163,13 @@ async def answer_everywhere(request: Request, principal: CurrentUser) -> Respons
         and o.parked.reason is ParkReason.NEEDS_ANSWER
         and needs_answer_question(o.parked.detail) == question
     ]
+    saved = (
+        await deps.waiting.answer(member, question, answer) if deps.waiting is not None else False
+    )
     if not waiting:
+        if saved:
+            await audit(request, principal, "console.attention.answer_skipped")
+            return _respond(request, "Saved your answer for the next jobs that ask it.", ok=True)
         return _respond(request, "No job is waiting on that question any more.", ok=False)
     resumed = 0
     try:

@@ -114,6 +114,7 @@ STEPS: tuple[Step, ...] = (
     Step("claude", "Claude Code token", True),
     Step("gmail", "Gmail", False),
     Step("linkedin", "LinkedIn sign-in", True),
+    Step("naukri", "Naukri (optional)", False),
     Step("alerts", "Alerts and sheet", False),
 )
 _BY_SLUG = {s.slug: s for s in STEPS}
@@ -171,6 +172,8 @@ async def _status(deps: ConsoleDeps, member_id: str, config: SnoozeHireConfig) -
         ),
         "gmail": config.mail.enabled and await deps.secrets.exists(mail_secret),
         "linkedin": health.get("linkedin", False),
+        "naukri": health.get("naukri", False) and config.naukri.enabled,
+        "naukri_signed_in": health.get("naukri", False),
         "alerts": bool(config.notify.whatsapp_number) or config.sheet.sync_enabled,
     }
 
@@ -238,7 +241,7 @@ async def _step_context(
                 config=config,
             )
         )
-    if step.slug == "linkedin":
+    if step.slug in {"linkedin", "naukri"}:
         laptop = console.settings.mode is RunMode.LAPTOP
         context["novnc_url"] = None if laptop else console.settings.novnc_url(principal.member_id)
         context["can_launch"] = laptop and deps.sign_in is not None
@@ -267,6 +270,20 @@ async def open_linkedin(request: Request, principal: CurrentUser) -> Response:
     await audit(request, principal, "console.setup.linkedin_open")
     flash(request, message, "info")
     return see_other("/setup/linkedin")
+
+
+@router.post("/setup/naukri/open")
+async def open_naukri(request: Request, principal: CurrentUser) -> Response:
+    """Laptop: open Naukri's sign-in page in the member's own browser (TM4); the member
+    signs in themself, SnoozeHire never sees the password."""
+    deps = get_console(request).deps
+    if deps.sign_in is None:
+        flash(request, "The local browser is not available in this mode.", "error")
+        return see_other("/setup/naukri")
+    message = await deps.sign_in.open_sign_in(principal.member_id, "naukri")
+    await audit(request, principal, "console.setup.naukri_open")
+    flash(request, message, "info")
+    return see_other("/setup/naukri")
 
 
 @router.post("/setup/resume/ai")
@@ -371,6 +388,12 @@ async def _save(
         return ["claude_token"]
     if slug == "linkedin":
         return ["linkedin_confirmed"]
+    if slug == "naukri":
+        enabled = form_bool(form, "enabled")
+        if enabled and not (await _status(deps, principal.member_id, config))["naukri_signed_in"]:
+            raise _StepError(["Sign in to Naukri first, then turn applying on."])
+        await deps.configs.save(updated_config(config, {"naukri": {"enabled": enabled}}))
+        return ["naukri.enabled"]
     patch, fields = _patch_for(slug, config, form)
     try:
         new_config = updated_config(config, patch)

@@ -31,6 +31,7 @@ from .ports import (
     RunReports,
     SignInLauncher,
     SiteApprovalBook,
+    WaitingAnswers,
 )
 from .ratelimit import SlidingWindowLimiter
 from .settings import ConsoleSettings
@@ -74,6 +75,9 @@ class ConsoleDeps:
     site_approvals: SiteApprovalBook | None = None
     """Sites the member allowed per employer (approve once, ADR-0005): the "Allow and
     continue" action in Needs attention and the list on the settings page; None hides both."""
+    waiting: WaitingAnswers | None = None
+    """Questions skipped after an application went out (Naukri), for Needs attention;
+    None hides them."""
     whatsapp_webhook: WhatsAppWebhook | None = None
     live: LiveBoard | None = None
     """What the engine is doing right now (in memory), for the live view; None: the

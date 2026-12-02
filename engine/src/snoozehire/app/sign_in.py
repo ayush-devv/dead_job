@@ -31,7 +31,12 @@ __all__ = ["SIGN_IN_URLS", "LocalSignInLauncher"]
 
 _log = logging.getLogger(__name__)
 
-SIGN_IN_URLS: Mapping[str, str] = MappingProxyType({"linkedin": "https://www.linkedin.com/login"})
+SIGN_IN_URLS: Mapping[str, str] = MappingProxyType(
+    {
+        "linkedin": "https://www.linkedin.com/login",
+        "naukri": "https://www.naukri.com/nlogin/login",
+    }
+)
 """Where each site's sign-in starts."""
 
 _WINDOW_SIZE = "--window-size=1280,900"
