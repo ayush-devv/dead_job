@@ -357,13 +357,12 @@ def test_factory_registers_only_configured_sources(
     assert full.names() == [
         "linkedin_search",
         "jobspy_indeed",
-        "jobspy_naukri",
         "jobspy_google",
         "job_alert_email",
         "ats_board_api",
     ]
     bare = build_registry(config)
-    assert bare.names() == ["jobspy_indeed", "jobspy_naukri", "jobspy_google"]
+    assert bare.names() == ["jobspy_indeed", "jobspy_google"]
     none = build_registry(asha_config)
     assert none.names() == []
     alerts_only = asha_config.model_copy(update={"searches": SEARCHES[2:3]})

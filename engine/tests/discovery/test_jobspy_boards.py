@@ -209,7 +209,9 @@ def test_live_scraper_never_passes_proxies() -> None:
 
 
 def test_default_sites_follow_country_packs() -> None:
-    assert default_sites(["IN"]) == ["indeed", "naukri", "google"]
+    # Naukri is never read through JobSpy by default (its signed internal API); the
+    # member's own browser searches it (naukri_search).
+    assert default_sites(["IN"]) == ["indeed", "google"]
     assert "zip_recruiter" in default_sites(["US"])
     assert default_sites(["ZZ"]) == ["indeed", "google"]
     assert default_sites([]) == ["indeed", "google"]

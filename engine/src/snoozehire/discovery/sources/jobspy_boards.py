@@ -120,7 +120,10 @@ _JOBSPY_COUNTRY: Mapping[str, str] = {
 }
 
 _COUNTRY_SITES: Mapping[str, tuple[str, ...]] = {
-    "IN": ("indeed", "naukri", "google"),
+    # Never Naukri by default: JobSpy reads it through Naukri's internal search API with a
+    # signed header made to look like the site's own app. Naukri jobs come from the
+    # member's own signed-in browser instead (the naukri_search source).
+    "IN": ("indeed", "google"),
     "US": ("indeed", "zip_recruiter", "glassdoor", "google"),
     "CA": ("indeed", "zip_recruiter", "glassdoor", "google"),
     "GB": ("indeed", "glassdoor", "google"),
