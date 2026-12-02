@@ -7,12 +7,16 @@
 2. buttons whose accessible name matches submit, apply, send, finish or complete,
    when they sit inside a form (strong phrases such as "Submit application" count
    anywhere on the page);
-3. on a step after a "Review your application" screen, every forward button of the form.
+3. on a step after a "Review your application" screen, every forward button of the form;
+4. a site's own Submit control, named by its element id on that site
+   (:data:`SITE_SUBMIT_IDS`: Naukri's "Apply").
 
 A *control* here is anything that can act on a click: buttons, submit inputs,
 ``role=button`` elements (even with an ``href``), scripted elements (an ``onclick``
 attribute or their own pointer cursor), and **links that do not just navigate**: a
 same-document ``href`` (``#``, empty, ``javascript:``) or a link inside a form or dialog.
+Controls that only hold a value (checkboxes, radios, text boxes, selects, and their
+``role`` equivalents) are never controls in this sense, even when scripted.
 An anchor styled as "Submit application" is therefore gated like a button, while an
 ordinary "Apply now" link to another page is not. Containers (forms, dialogs, groups,
 headings, alerts) are never click targets: a click on one lands on whatever control sits
@@ -40,14 +44,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 __all__ = [
     "CONTAINER_ROLES",
+    "SITE_SUBMIT_IDS",
     "ElementFacts",
     "GateVerdict",
     "VerdictReason",
     "classify_control",
     "is_review_step",
+    "is_site_submit",
     "is_step_control",
     "is_step_name",
     "normalise_name",
@@ -95,6 +102,8 @@ _REVIEW_HEADING = re.compile(
     r"|\bpreview (your )?application\b|\bfinal review\b|^review$|\bconfirm (your )?details\b"
 )
 _BUTTON_ROLES = frozenset({"button", "link", "menuitem", "tab", "option"})
+_VALUE_ROLES = frozenset({"checkbox", "radio", "switch", "textbox", "searchbox", "spinbutton"})
+"""Roles of controls that only hold a value: a click toggles or focuses, never submits."""
 CONTAINER_ROLES = frozenset(
     {"form", "dialog", "alertdialog", "group", "radiogroup", "heading", "alert"}
 )
@@ -145,6 +154,8 @@ class ElementFacts:
     password_fields: int = 0
     """Password inputs in the element's form: one in a sign-in form, two (choose and
     retype) in a create-account form."""
+    dom_id: str = ""
+    """The element's ``id`` attribute (may repeat on a page, so never a selector)."""
 
     @property
     def is_link(self) -> bool:
@@ -170,8 +181,13 @@ class ElementFacts:
         """Anything a click can make act: see the module docstring."""
         if self.tag == "button":
             return True
-        if self.tag == "input" and self.type in {"submit", "button", "image", "reset"}:
-            return True
+        if self.tag == "input":
+            # A checkbox, radio or text box only holds a value, even with an onclick or a
+            # pointer cursor (seen live: a SuccessFactors "I hereby confirm ..." checkbox
+            # was refused as a Submit for the word "confirm"). The backstop still runs.
+            return self.type in {"submit", "button", "image", "reset"}
+        if self.tag in {"select", "textarea"} or self.role in _VALUE_ROLES:
+            return False
         if self.role == "button":
             return True  # an explicit role=button, even on an anchor with an href
         if self.is_link:
@@ -188,6 +204,7 @@ class VerdictReason(StrEnum):
     REVIEW_STEP = "review_step"
     LABEL_FOR_SUBMIT = "label_for_submit"
     STEP_ADVANCE = "step_advance"
+    SITE_SUBMIT = "site_submit"
     ORDINARY = "ordinary"
 
 
@@ -226,6 +243,24 @@ def is_step_control(facts: ElementFacts) -> bool:
     return facts.password_fields > 0 and bool(_ACCOUNT_STEP.fullmatch(name))
 
 
+SITE_SUBMIT_IDS: dict[str, frozenset[str]] = {"naukri.com": frozenset({"apply-button"})}
+"""Per site, the element ids of a Submit that no name or form rule can see: Naukri's
+"Apply" sends the application at once and sits outside any form, under a word ("Apply")
+the gate cannot treat as a submit everywhere. Keyed to the id, never to the name, so
+"Apply on company site" (``company-site-button``) stays an ordinary control."""
+
+
+def is_site_submit(facts: ElementFacts) -> bool:
+    """True for a site's own Submit control (:data:`SITE_SUBMIT_IDS`) on that site."""
+    if not facts.dom_id:
+        return False
+    host = (urlsplit(facts.frame_url).hostname or "").lower()
+    return any(
+        (host == site or host.endswith("." + site)) and facts.dom_id in ids
+        for site, ids in SITE_SUBMIT_IDS.items()
+    )
+
+
 def _names_submit(name: str, *, in_form: bool) -> bool:
     """Rule 2. A strong submit phrase wins over everything; the code and verification
     phrases are exempt only as themselves: a submit or apply verb elsewhere in the name
@@ -244,6 +279,8 @@ def classify_control(
     """Classify one control for the submit gate (ADR-0005 decision 4)."""
     if facts.label_for_submit:
         return GateVerdict(True, VerdictReason.LABEL_FOR_SUBMIT)
+    if is_site_submit(facts):
+        return GateVerdict(True, VerdictReason.SITE_SUBMIT)
     if not facts.is_button_like:
         return GateVerdict(False, VerdictReason.NOT_A_CONTROL)
     name = normalise_name(facts.name)

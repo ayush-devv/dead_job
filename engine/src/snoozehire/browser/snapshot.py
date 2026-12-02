@@ -39,13 +39,40 @@ const isVisible = (el) => {
   return r.width > 0 && r.height > 0;
 };
 const textOf = (el) => norm((el && (el.innerText || el.textContent)) || '');
-const byIds = (ids) => ids.split(/\s+/).map((id) => document.getElementById(id))
-  .filter(Boolean).map(textOf).join(' ');
+// Web components (SAP UI5 date pickers, seen live) keep their inputs in open shadow
+// roots: these helpers walk through them; closed roots stay out of reach.
+const hostOf = (el) => { const r = el.getRootNode(); return (r instanceof ShadowRoot) ? r.host : null; };
+const parentDeep = (el) => el.parentElement || hostOf(el);
+const closestDeep = (el, sel) => {
+  for (let n = el; n; n = hostOf(n)) { const c = n.closest(sel); if (c) return c; }
+  return null;
+};
+const containsDeep = (a, b) => { for (let n = b; n; n = parentDeep(n)) if (n === a) return true; return false; };
+const deepAll = (sel, root, out = []) => {
+  if (root.shadowRoot) deepAll(sel, root.shadowRoot, out);
+  for (const el of root.querySelectorAll('*')) {
+    if (el.matches(sel)) out.push(el);
+    if (el.shadowRoot) deepAll(sel, el.shadowRoot, out);
+  }
+  return out;
+};
+const hostLabel = (el) => {
+  for (let h = hostOf(el); h; h = hostOf(h)) {
+    const t = h.getAttribute('accessible-name') || h.getAttribute('aria-label') || h.getAttribute('title');
+    if (t && t.trim()) return norm(t);
+  }
+  return '';
+};
+const byIds = (el, ids) => {
+  const root = el.getRootNode();
+  return ids.split(/\s+/).map((id) => (root.getElementById ? root.getElementById(id) : null) ||
+    document.getElementById(id)).filter(Boolean).map(textOf).join(' ');
+};
 const typeOf = (el) => (el.getAttribute('type') || '').toLowerCase();
 const tagOf = (el) => el.tagName.toLowerCase();
 const accName = (el) => {
   const lb = el.getAttribute('aria-labelledby');
-  if (lb) { const t = byIds(lb); if (t) return norm(t); }
+  if (lb) { const t = byIds(el, lb); if (t) return norm(t); }
   const al = el.getAttribute('aria-label');
   if (al && al.trim()) return norm(al);
   const tag = tagOf(el); const type = typeOf(el);
@@ -58,6 +85,7 @@ const accName = (el) => {
       const t = [...el.labels].map(textOf).join(' '); if (t) return norm(t);
     }
     const wrap = el.closest('label'); if (wrap) return textOf(wrap);
+    const host = hostLabel(el); if (host) return host;
     return norm(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '');
   }
   if (['fieldset'].includes(tag)) { const lg = el.querySelector('legend'); if (lg) return textOf(lg); }
@@ -110,6 +138,11 @@ const isScripted = (el) => {
 };
 const stableSelector = (el) => {
   const tag = tagOf(el);
+  if (hostOf(el)) {
+    // Inside a shadow root ids and names are local: only the role and name are stable.
+    const r0 = roleOf(el); const n0 = accName(el);
+    return (r0 && n0) ? 'role=' + r0 + '[name="' + n0.replace(/"/g, '\\"') + '"]' : '';
+  }
   const id = el.getAttribute('id');
   if (id && document.querySelectorAll('#' + CSS.escape(id)).length === 1) return 'css=#' + CSS.escape(id);
   const aid = el.getAttribute('data-automation-id');
@@ -136,7 +169,7 @@ const factsOf = (raw) => {
   const t2 = tagOf(el); const ty2 = typeOf(el);
   const labels = el.labels ? [...el.labels] : [];
   // The attribute, not form.action: an input named "action" would clobber the property.
-  const owner = el.form || el.closest('form');
+  const owner = el.form || closestDeep(el, 'form');
   let formAction = '';
   try {
     // A submit button's own formaction attribute overrides its form's action.
@@ -147,8 +180,8 @@ const factsOf = (raw) => {
   return {
     tag: t2, type: t2 === 'button' ? (ty2 || (el.form ? 'submit' : 'button')) : ty2,
     role: roleOf(el), name: accName(el),
-    in_form: !!(el.form || el.closest('form')),
-    in_dialog: !!el.closest('dialog,[role=dialog],[role=alertdialog]'),
+    in_form: !!owner,
+    in_dialog: !!closestDeep(el, 'dialog,[role=dialog],[role=alertdialog]'),
     href: (t2 === 'a' && el.href) ? el.href : null,
     editable: (['input', 'textarea'].includes(t2) && !['checkbox', 'radio', 'file', 'submit',
       'button', 'image', 'reset', 'hidden'].includes(ty2)) || el.isContentEditable,
@@ -166,6 +199,7 @@ const factsOf = (raw) => {
     haspopup: (el.getAttribute('aria-haspopup') || '').toLowerCase().slice(0, 20),
     max_length: (t2 === 'input' && typeof el.maxLength === 'number') ? el.maxLength : -1,
     password_fields: owner ? owner.querySelectorAll('input[type=password]').length : 0,
+    dom_id: (el.getAttribute('id') || '').slice(0, 80),
   };
 };
 """
@@ -178,8 +212,8 @@ COLLECT_JS = (
     'checkbox', 'radio', 'file', 'slider', 'spinbutton', 'switch', 'heading', 'form', 'dialog',
     'alertdialog', 'group', 'radiogroup', 'alert', 'option', 'menuitem', 'tab']);
   const CONTAINERS = new Set(['form', 'dialog', 'alertdialog', 'group', 'radiogroup']);
-  const all = document.querySelectorAll('a[href],button,input,select,textarea,[role],' +
-    '[contenteditable=""],[contenteditable="true"],h1,h2,h3,h4,h5,h6,form,dialog,fieldset');
+  const all = deepAll('a[href],button,input,select,textarea,[role],' +
+    '[contenteditable=""],[contenteditable="true"],h1,h2,h3,h4,h5,h6,form,dialog,fieldset', document);
   const elements = []; const info = []; const kept = new Set(); let truncated = false;
   for (const el of all) {
     const role = roleOf(el);
@@ -192,8 +226,8 @@ COLLECT_JS = (
     if (!shown) continue;
     if (role === 'group' && !el.querySelector('input,select,textarea,button')) continue;
     if (elements.length >= maxNodes) { truncated = true; break; }
-    let depth = 0; let p = el.parentElement;
-    while (p) { if (kept.has(p)) depth += 1; p = p.parentElement; }
+    let depth = 0; let p = parentDeep(el);
+    while (p) { if (kept.has(p)) depth += 1; p = parentDeep(p); }
     if (CONTAINERS.has(role)) kept.add(el);
     let value = null; let checked = null; let options = [];
     if (tag === 'select') {
@@ -250,8 +284,8 @@ PAGE_JS = (
     if (el.getBoundingClientRect().height < 30) continue;
     widgets.push(el.id || (typeof el.className === 'string' ? el.className.split(' ')[0] : 'captcha'));
   }
-  const password = [...document.querySelectorAll('input[type=password]')].some(isVisible);
-  const vals = [...document.querySelectorAll('input,select,textarea')].map((e) => {
+  const password = deepAll('input[type=password]', document).some(isVisible);
+  const vals = deepAll('input,select,textarea', document).map((e) => {
     const ty = typeOf(e);
     if (ty === 'checkbox' || ty === 'radio') return e.checked ? '1' : '0';
     if (ty === 'password') return String((e.value || '').length);
@@ -273,19 +307,24 @@ CLICK_POINT_JS = (
     + r"""
   if (e.scrollIntoViewIfNeeded) e.scrollIntoViewIfNeeded(true);
   else e.scrollIntoView({ block: 'center', inline: 'center' });
-  const inner = [...e.querySelectorAll('button,input,a,label,[role],[onclick]')]
-    .slice(0, 80).map(factsOf);
+  const inner = deepAll('button,input,a,label,[role],[onclick]', e).slice(0, 80).map(factsOf);
   const r = e.getBoundingClientRect();
   const left = Math.max(r.left, 0); const top = Math.max(r.top, 0);
   const right = Math.min(r.right, window.innerWidth);
   const bottom = Math.min(r.bottom, window.innerHeight);
   if (right <= left || bottom <= top) return { point: null, hit: null, inside: false, inner };
   const x = (left + right) / 2; const y = (top + bottom) / 2;
-  const hit = document.elementFromPoint(x, y);
+  // The document answers with a shadow host: follow it down to the element really hit.
+  let hit = document.elementFromPoint(x, y);
+  while (hit && hit.shadowRoot) {
+    const d = hit.shadowRoot.elementFromPoint(x, y);
+    if (!d || d === hit) break;
+    hit = d;
+  }
   const cs = getComputedStyle(e);
   const bl = parseFloat(cs.borderLeftWidth) || 0; const bt = parseFloat(cs.borderTopWidth) || 0;
   return { point: { x: x - r.left - bl, y: y - r.top - bt }, hit: hit ? factsOf(hit) : null,
-    inside: !!hit && (hit === e || e.contains(hit)), inner };
+    inside: !!hit && containsDeep(e, hit), inner };
 }"""
 )
 """Where a click on one element lands: the centre of its visible box (relative to its
@@ -426,6 +465,7 @@ def facts_from_js(raw: object) -> ElementFacts:
         haspopup=_str(data, "haspopup"),
         max_length=max_length if isinstance(max_length, int) else -1,
         password_fields=password_fields if isinstance(password_fields, int) else 0,
+        dom_id=_str(data, "dom_id"),
     )
 
 

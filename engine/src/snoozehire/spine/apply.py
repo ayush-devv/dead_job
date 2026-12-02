@@ -33,7 +33,13 @@ from snoozehire.adapters.base import (
 from snoozehire.browser.hosts import employer_domain, host_matches, host_of
 from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.browser.posting import closed_notice
-from snoozehire.browser.services import ObservedSession, RefusedNavigations, VisibleRetry
+from snoozehire.browser.services import (
+    HoldsSubmit,
+    ObservedSession,
+    RefusedNavigations,
+    VisibleRetry,
+    is_held,
+)
 from snoozehire.browser.values import KnownValues, TracesAnswers
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
@@ -422,6 +428,34 @@ class RecordingSession:
     async def submit_application(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
         """Delegate and record the gate's answer."""
         output = await self._watch(self._inner.submit_application(request))
+        self.record.submits.append(output)
+        return output
+
+    async def begin_submit(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
+        """Delegate to a session that can hold its Submit (:class:`HoldsSubmit`); any
+        other session presses it the ordinary way. A held outcome is recorded by
+        :meth:`settle_submit`."""
+        inner = self._inner
+        if not isinstance(inner, HoldsSubmit):
+            return await self.submit_application(request)
+        output = await self._watch(inner.begin_submit(request))
+        if not is_held(output):
+            self.record.submits.append(output)
+        return output
+
+    async def settle_submit(self) -> SubmitApplicationOutput:
+        """Delegate and record the held Submit's outcome. Never refused for an earlier
+        engine park: the press happened, so its outcome must be recorded (BF2, R1)."""
+        inner = self._inner
+        if not isinstance(inner, HoldsSubmit):
+            return SubmitApplicationOutput(
+                status=SubmitStatus.REFUSED, refusal="unknown_target", detail="nothing is held"
+            )
+        try:
+            output = await inner.settle_submit()
+        except Parked as exc:
+            self.record.engine_parks.append(exc.info)
+            raise
         self.record.submits.append(output)
         return output
 

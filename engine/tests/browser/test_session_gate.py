@@ -68,6 +68,28 @@ async def test_an_account_forms_create_button_is_a_step_not_the_submit(harness: 
     assert by_name["Register"].submit_like
 
 
+async def test_fields_in_open_shadow_roots_are_seen_and_stay_gated(harness: Harness) -> None:
+    """Seen live on SuccessFactors: a UI5 date picker keeps its input in a shadow root,
+    so the run never saw "Date Of Birth" and the form was refused. The snapshot walks
+    open shadow roots; a Submit inside one is still a Submit."""
+    session = await harness.open("pages/shadow_fields.html")
+    snapshot = await session.observe(ObserveInput())
+    by_name = {n.name: n for n in snapshot.nodes}
+    assert by_name["Date Of Birth"].role == "textbox"
+    assert by_name["Submit application"].submit_like
+    out = await session.act(
+        ActInput(target=by_name["Date Of Birth"].ref, action=ActAction.TYPE, value="01/02/1990")
+    )
+    assert out.ok, out
+    inner = "document.querySelector('#dob').shadowRoot.querySelector('input').value"
+    assert await session.page.evaluate(inner) == "01/02/1990"
+    out = await session.act(
+        ActInput(target=by_name["Submit application"].ref, action=ActAction.CLICK)
+    )
+    assert out.refused is GateRefusalCode.SUBMIT_LIKE_CONTROL
+    assert harness.site.state.posts("/profile/saved") == []
+
+
 async def test_act_refuses_submit_and_never_posts(harness: Harness) -> None:
     session = await harness.open("pages/form.html")
     ref = await _ref(session, "Submit application")

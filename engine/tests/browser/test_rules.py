@@ -193,6 +193,52 @@ def _kind(url: str, text: str, **kw: Any) -> WallKind | None:
             True,
         ),
         (_facts(tag="div", role="", type="", name="Submit application"), False, False),
+        # Value controls hold a value even when scripted (seen live: a declaration box).
+        (
+            _facts(
+                tag="input",
+                type="checkbox",
+                role="checkbox",
+                name="I hereby confirm that all information is true",
+                scripted=True,
+            ),
+            True,
+            False,
+        ),
+        (_facts(tag="div", type="", role="checkbox", name="Confirm", scripted=True), True, False),
+        (_facts(tag="select", type="", role="combobox", name="Apply for role"), False, False),
+        (_facts(tag="input", type="submit", role="button", name="Confirm"), False, True),
+        # Naukri's Apply: out of any form, gated by its id on naukri.com only.
+        (
+            _facts(
+                in_form=False,
+                name="Apply",
+                dom_id="apply-button",
+                frame_url="https://www.naukri.com/job-listings-x-1",
+            ),
+            False,
+            True,
+        ),
+        (
+            _facts(
+                in_form=False,
+                name="Apply on company site",
+                dom_id="company-site-button",
+                frame_url="https://www.naukri.com/job-listings-x-1",
+            ),
+            False,
+            False,
+        ),
+        (
+            _facts(
+                in_form=False,
+                name="Apply",
+                dom_id="apply-button",
+                frame_url="https://naukri.com.example.org/job",
+            ),
+            False,
+            False,
+        ),
         (_facts(tag="a", role="link", name="Next", raw_href="#"), True, True),
         (_facts(tag="a", role="link", name="Next", raw_href="#"), False, False),
         (
@@ -481,6 +527,11 @@ def test_submission_interception_patterns() -> None:
     )
     assert not is_submission_request("GET", "https://jobs.lever.co/acme/0a1b/apply")
     assert not is_submission_request("POST", "https://jobs.lever.co/acme/0a1b/upload-resume")
+    naukri = (
+        "https://www.naukri.com/cloudgateway-workflow/workflow-services/apply-workflow/v1/apply"
+    )
+    assert is_submission_request("POST", naukri)
+    assert not is_submission_request("POST", "https://www.naukri.com/jobapi/v3/search?k=x")
     extra = [re.compile(r"/tb/submit$")]
     assert is_submission_request("POST", "http://127.0.0.1/tb/submit", extra)
 

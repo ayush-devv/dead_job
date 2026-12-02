@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Profile</title></head>
+<body>
+<h1>Candidate profile</h1>
+<!-- Seen live on SuccessFactors: a UI5 date picker keeps its input in an open shadow
+     root, named only by the host's accessible-name. -->
+<form id="profile" action="/profile/saved" method="post">
+  <label for="first">First Name</label><input id="first" name="first" type="text">
+  <span>Date Of Birth</span>
+  <x-date-picker id="dob" accessible-name="Date Of Birth"></x-date-picker>
+  <x-action-button id="send" label="Submit application"></x-action-button>
+</form>
+<script>
+  customElements.define('x-date-picker', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = '<div class="wrap"><input id="inner" type="text" placeholder="DD/MM/YYYY"></div>';
+      root.querySelector('input').addEventListener('change', (e) => {
+        this.setAttribute('value', e.target.value);
+      });
+    }
+  });
+  customElements.define('x-action-button', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = '<button type="button"></button>';
+      const button = root.querySelector('button');
+      button.textContent = this.getAttribute('label');
+      button.addEventListener('click', () => this.closest('form').requestSubmit());
+    }
+  });
+</script>
+</body>
+</html>

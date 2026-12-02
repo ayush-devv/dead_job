@@ -42,6 +42,11 @@ from snoozehire.contracts.policy import (
     SideEffectOutcome,
     SideEffectRequest,
 )
+from snoozehire.contracts.tools import (
+    SubmitApplicationInput,
+    SubmitApplicationOutput,
+    SubmitStatus,
+)
 
 from .hosts import host_matches
 
@@ -70,12 +75,14 @@ def new_portal_password() -> str:
 
 
 __all__ = [
+    "HELD_PREFIX",
     "PASSWORD_LENGTH",
     "AccountLookup",
     "ApplyEvents",
     "AtsGate",
     "ConfirmsAccounts",
     "FindsAccounts",
+    "HoldsSubmit",
     "KnowsSignUpEmail",
     "ObservedSession",
     "ProvenanceAtsGate",
@@ -83,6 +90,7 @@ __all__ = [
     "StoreApplyEvents",
     "VaultAccountService",
     "VisibleRetry",
+    "is_held",
     "new_portal_password",
 ]
 
@@ -107,6 +115,30 @@ class ObservedSession(Protocol):
     @property
     def untraced_fields(self) -> list[str]:
         """Labels of fields whose value was refused as untraced (QA1, BF11)."""
+        ...
+
+
+HELD_PREFIX = "held:"
+"""How the ``unknown`` result of a held Submit (:class:`HoldsSubmit`) starts its detail."""
+
+
+def is_held(output: SubmitApplicationOutput) -> bool:
+    """True when ``output`` is a pressed Submit whose outcome is held for settling."""
+    return output.status is SubmitStatus.UNKNOWN and output.detail.startswith(HELD_PREFIX)
+
+
+@runtime_checkable
+class HoldsSubmit(Protocol):
+    """A gated session that can press Submit and record its outcome later, for a site
+    that asks its questions only after the press (Naukri). See
+    ``GatedSession.begin_submit`` and ``GatedSession.settle_submit``."""
+
+    async def begin_submit(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
+        """Press Submit through every gate check; the outcome may be held open."""
+        ...
+
+    async def settle_submit(self) -> SubmitApplicationOutput:
+        """Record the held Submit once: ``submitted`` or ``unknown``."""
         ...
 
 

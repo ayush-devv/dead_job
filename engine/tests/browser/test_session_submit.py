@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from snoozehire.browser.services import is_held
 from snoozehire.browser.session import GatedSession
 from snoozehire.contracts.adapters import ApplyStatus
 from snoozehire.contracts.errors import GateRefusalCode
@@ -86,7 +87,7 @@ async def test_engine_error_after_the_click_records_uncertain_not_reserved(
     # finish it: it becomes "uncertain" and the job "unknown", for a re-check.
     session = await _open_filled(harness)
 
-    async def broken(detail: str) -> Any:
+    async def broken(detail: str, **_: Any) -> Any:
         raise RuntimeError("engine failed while waiting for the confirmation")
 
     monkeypatch.setattr(session, "_await_confirmation", broken)
@@ -108,7 +109,7 @@ async def test_cancellation_after_the_click_records_uncertain(
 ) -> None:
     session = await _open_filled(harness)
 
-    async def cancelled(detail: str) -> Any:
+    async def cancelled(detail: str, **_: Any) -> Any:
         raise asyncio.CancelledError
 
     monkeypatch.setattr(session, "_await_confirmation", cancelled)
@@ -218,6 +219,70 @@ async def test_no_confirmation_is_unknown_and_keeps_the_key(harness: Harness) ->
     again = await session.submit_application(SUBMIT)
     assert again.status is SubmitStatus.REFUSED
     assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_begin_submit_with_a_confirmation_settles_at_once(harness: Harness) -> None:
+    session = await _open_filled(harness)
+    out = await session.begin_submit(SUBMIT)
+    assert out.status is SubmitStatus.SUBMITTED, out
+    assert not is_held(out)
+    settle = await session.settle_submit()
+    assert settle.status is SubmitStatus.REFUSED  # nothing is held
+    assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_held_submit_is_recorded_once_by_settle(harness: Harness) -> None:
+    """Naukri: Apply sends the application, then the site asks its questions. The
+    press holds its outcome open; settling records it exactly once (R1, BF2)."""
+    harness.site.state.post_routes["/submit"] = "/pages/form.html"
+    session = await _open_filled(harness)
+    out = await session.begin_submit(SUBMIT)
+    assert is_held(out), out
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert await harness.policy.key_status(MEMBER, key) == "reserved"
+    assert session.submit_status is None
+    assert "unknown" not in [c for c, _ in harness.events.calls]
+    again = await session.begin_submit(SUBMIT)
+    assert again.refusal == GateRefusalCode.ALREADY_SUBMITTED.value  # one press only
+    settled = await session.settle_submit()
+    assert settled.status is SubmitStatus.UNKNOWN
+    assert not is_held(settled)
+    assert harness.policy.keys[key] is SideEffectOutcome.UNCERTAIN
+    assert [c for c, _ in harness.events.calls].count("unknown") == 1
+    assert (await session.settle_submit()).status is SubmitStatus.REFUSED
+    assert (await session.submit_application(SUBMIT)).status is SubmitStatus.REFUSED
+    assert len(harness.site.state.posts("/submit")) == 1
+
+
+async def test_confirmation_after_the_questions_is_the_held_submit(harness: Harness) -> None:
+    """The confirmation an answer's Save shows is the held press's outcome: never a
+    second, unplanned submit."""
+    harness.site.state.post_routes["/submit"] = "/pages/held_questions.html"
+    session = await _open_filled(harness)
+    assert is_held(await session.begin_submit(SUBMIT))
+    typed = await session.act(ActInput(target="css=#notice", action=ActAction.TYPE, value="30"))
+    assert typed.ok, typed
+    saved = await session.act(ActInput(target="css=#save", action=ActAction.CLICK))
+    assert saved.ok, saved
+    assert not saved.submitted_unplanned
+    settled = await session.settle_submit()
+    assert settled.status is SubmitStatus.SUBMITTED, settled
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.DONE
+    calls = [c for c, _ in harness.events.calls]
+    assert calls.count("submitted") == 1
+    assert "submitted_unplanned" not in calls
+    assert session.submit_status is ApplyStatus.SUBMITTED
+
+
+async def test_a_held_submit_left_open_is_unknown_on_close(harness: Harness) -> None:
+    harness.site.state.post_routes["/submit"] = "/pages/form.html"
+    session = await _open_filled(harness)
+    assert is_held(await session.begin_submit(SUBMIT))
+    await session.close()
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys[key] is SideEffectOutcome.UNCERTAIN
+    assert [c for c, _ in harness.events.calls].count("unknown") == 1
 
 
 async def test_hidden_submit_next_is_caught_by_the_backstop(harness: Harness) -> None:

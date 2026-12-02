@@ -154,6 +154,7 @@ from .hosts import (
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
 from .services import (
+    HELD_PREFIX,
     AccountLookup,
     ApplyEvents,
     AtsGate,
@@ -265,6 +266,9 @@ _CLICK_LIKE = frozenset({ActAction.CLICK, ActAction.CHECK, ActAction.UNCHECK})
 _TYPING = frozenset({ActAction.TYPE, ActAction.SELECT, ActAction.UPLOAD})
 _OTP_MASK = "input[autocomplete='one-time-code']"
 _MASK = "[secret]"
+_HOLD_WAIT_MS = 6000
+"""How long begin_submit looks for a confirmation before holding the outcome: a site
+with no questions confirms at once; one that asks them opens its questions instead."""
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _FIELDS_WINDOW = "fields"
 """Dry-run write window of a field action (type, select, check, upload): XHR (autosave,
@@ -428,6 +432,19 @@ class _Ref:
     frame: Frame
 
 
+@dataclass(slots=True)
+class _HeldSubmit:
+    """A pressed Submit waiting for :meth:`GatedSession.settle_submit`."""
+
+    auth: Authorization
+    target: str
+    facts: ElementFacts
+    evidence: list[EvidenceRef]
+    detail: str
+    confirmation: Confirmation | None = None
+    """A confirmation an action showed while held (the site's last question's Save)."""
+
+
 class _Refused(Exception):
     """Internal: the gate refused an act (turned into an ActOutput)."""
 
@@ -481,6 +498,10 @@ class GatedSession:
         self._choices: dict[str, tuple[str, list[str]]] = {}
         """Label and options of each choice field in the last ``observe``, by ref."""
         self._gate_open = False
+        self._held: _HeldSubmit | None = None
+        """A Submit pressed with :meth:`begin_submit` whose outcome is not recorded yet:
+        the site asks its questions after the press (Naukri). While held, the job's own
+        submission endpoint may carry the answers; clicks stay gated."""
         self._blocked_navigations: list[str] = []
         self._refused_links: list[str] = []
         self._account_in_use: PortalAccount | None = None
@@ -552,6 +573,11 @@ class GatedSession:
         if self._closed:
             return
         self._closed = True
+        held, self._held = self._held, None
+        if held is not None:
+            # A Submit pressed with begin_submit and never settled (the run failed in
+            # between): it may have gone out, so it is unknown, never retried (BF2, R1).
+            await self._unknown_after_error(held.auth)
         with contextlib.suppress(PlaywrightError):
             await self._context.unroute("**/*", self._route)
         for cdp in self._cdp_sessions:
@@ -707,7 +733,11 @@ class GatedSession:
             if scheme in {"http", "https"} and not self._pin.reachable(host_of(url)):
                 await route.abort(code)
                 return
-            if not self._gate_open and is_submission_request(request.method, url, self._endpoints):
+            if (
+                not self._gate_open
+                and self._held is None
+                and is_submission_request(request.method, url, self._endpoints)
+            ):
                 self._blocked_submissions.append(url[:300])
                 _log.info("blocked submission request to %s (gate closed)", host_of(url))
                 await route.abort(code)
@@ -1700,6 +1730,11 @@ class GatedSession:
         conf = self._confirmations.check(documents)
         if conf is None:
             return False
+        if self._held is not None:
+            # The gated press is still open: this confirmation is its outcome, which
+            # settle_submit records; it is not a second, unplanned submit.
+            self._held.confirmation = self._held.confirmation or conf
+            return False
         await self._record_unplanned(conf, state)
         return True
 
@@ -1812,6 +1847,41 @@ class GatedSession:
 
     async def submit_application(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
         """Press Submit after every check (ADR-0005, R1, A6, A7, BF2, BF3, H4)."""
+        return await self._submit(request, hold=False)
+
+    async def begin_submit(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
+        """Press Submit with every check of :meth:`submit_application`, for a site that
+        asks its questions only after the press (seen live: Naukri's Apply sends the
+        application, then a question drawer opens). A confirmation within a few seconds
+        settles it at once (``submitted``); otherwise the outcome is held, nothing is
+        recorded yet, and :meth:`settle_submit` must follow once the questions are done.
+        Held, the result's ``status`` is ``unknown`` with a ``held:`` detail."""
+        return await self._submit(request, hold=True)
+
+    async def settle_submit(self) -> SubmitApplicationOutput:
+        """Record the held Submit once: ``submitted`` when a confirmation shows, else
+        ``unknown`` (BF2, R1). Refused when nothing is held."""
+        async with self._lock:
+            held, self._held = self._held, None
+            if held is None:
+                return self._submit_refused(
+                    GateRefusalCode.UNKNOWN_TARGET.value, "no Submit is waiting to be settled"
+                )
+            try:
+                if held.confirmation is not None:
+                    conf, detail = held.confirmation, held.detail
+                else:
+                    conf, detail = await self._await_confirmation(held.detail)
+            except BaseException:
+                await self._unknown_after_error(held.auth)
+                raise
+            return await self._finish_submit(
+                conf, detail, held.auth, held.target, held.facts, held.evidence
+            )
+
+    async def _submit(
+        self, request: SubmitApplicationInput, *, hold: bool
+    ) -> SubmitApplicationOutput:
         async with self._lock:
             try:
                 await self._guard()
@@ -1820,6 +1890,10 @@ class GatedSession:
             if self._status is not None:
                 return self._submit_refused(
                     GateRefusalCode.ALREADY_SUBMITTED.value, f"already {self._status.value}"
+                )
+            if self._held is not None:
+                return self._submit_refused(
+                    GateRefusalCode.ALREADY_SUBMITTED.value, "a pressed Submit is not settled yet"
                 )
             events = self._deps.events
             if events is not None and await events.already_submitted(self._job):
@@ -1889,7 +1963,9 @@ class GatedSession:
                 # Nothing was pressed yet: release the key and refund the caps (R1).
                 await self._settle_grant(auth, SideEffectOutcome.NOT_PERFORMED)
                 raise
-            return await self._press_submit(handle, request.target, facts, auth, evidence)
+            return await self._press_submit(
+                handle, request.target, facts, auth, evidence, hold=hold
+            )
 
     def _submit_pin_refusal(self, urls: list[str]) -> str | None:
         """Why Submit may not be pressed for a page, frame or form at ``urls`` (or None)."""
@@ -1923,32 +1999,57 @@ class GatedSession:
         facts: ElementFacts,
         auth: Authorization,
         evidence: list[EvidenceRef],
+        *,
+        hold: bool = False,
     ) -> SubmitApplicationOutput:
-        policy = self._deps.policy
-        events = self._deps.events
         self._gate_open = True
         conf: Confirmation | None = None
         detail = ""
-        settled = False
         try:
             try:
                 try:
                     await handle.click(timeout=self._settings.action_timeout_ms)
                 except PlaywrightError as exc:
                     detail = f"click raised after authorisation: {exc.message[:120]}"
-                conf, detail = await self._await_confirmation(detail)
+                wait_ms = min(self._settings.confirmation_wait_ms, _HOLD_WAIT_MS) if hold else None
+                conf, detail = await self._await_confirmation(detail, wait_ms=wait_ms)
             finally:
                 self._gate_open = False
-            if conf is not None:
-                await policy.complete(auth, SideEffectOutcome.DONE)
-                settled = True
         except BaseException:
-            if not settled:
-                # Any other error or a cancellation after the click may have been pressed:
-                # never leave the key "reserved" with nobody to finish it (BF2, R1, H3).
-                await self._unknown_after_error(auth)
+            # Any other error or a cancellation after the click may have been pressed:
+            # never leave the key "reserved" with nobody to finish it (BF2, R1, H3).
+            await self._unknown_after_error(auth)
             raise
+        if conf is None and hold:
+            # The site asks its questions now; the outcome is recorded by settle_submit
+            # (or as unknown when the session closes first). The grant stays open.
+            self._held = _HeldSubmit(auth, target, facts, evidence, detail)
+            self._trace("submit_application", target=target, facts=facts, outcome="held")
+            return SubmitApplicationOutput(
+                status=SubmitStatus.UNKNOWN,
+                detail=f"{HELD_PREFIX} pressed; answer the site's questions, then settle it",
+                evidence=evidence,
+            )
+        return await self._finish_submit(conf, detail, auth, target, facts, evidence)
+
+    async def _finish_submit(
+        self,
+        conf: Confirmation | None,
+        detail: str,
+        auth: Authorization,
+        target: str,
+        facts: ElementFacts,
+        evidence: list[EvidenceRef],
+    ) -> SubmitApplicationOutput:
+        """Record a pressed Submit once: ``submitted`` with a confirmation, else ``unknown``."""
+        policy = self._deps.policy
+        events = self._deps.events
         if conf is not None:
+            try:
+                await policy.complete(auth, SideEffectOutcome.DONE)
+            except BaseException:
+                await self._unknown_after_error(auth)
+                raise
             self._status = ApplyStatus.SUBMITTED
             await self._confirm_account()  # an application through it went out (B3)
             self._trace("submit_application", target=target, facts=facts, detail=conf.summary)
@@ -2006,9 +2107,12 @@ class GatedSession:
         except Exception:
             _log.exception("could not record the unknown submit")
 
-    async def _await_confirmation(self, detail: str) -> tuple[Confirmation | None, str]:
+    async def _await_confirmation(
+        self, detail: str, *, wait_ms: int | None = None
+    ) -> tuple[Confirmation | None, str]:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._settings.confirmation_wait_ms / 1000
+        limit = self._settings.confirmation_wait_ms if wait_ms is None else wait_ms
+        deadline = loop.time() + limit / 1000
         nav_before = len(self._blocked_navigations)
         while True:
             await self._settle()
