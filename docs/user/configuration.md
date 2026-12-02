@@ -53,7 +53,7 @@ A list; names must be unique.
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | required | A unique label |
-| `source` | `linkedin_search` | `linkedin_search`, `jobspy`, `job_alert_email`, `ats_board_api`, `company_page`, ... |
+| `source` | `linkedin_search` | `linkedin_search`, `naukri_search`, `jobspy`, `job_alert_email`, `ats_board_api`, `company_page`, ... |
 | `keywords` | `[]` | Search words; a search needs keywords or companies |
 | `locations` | `[]` | Passed to the source's own location filter; results are re-checked (LOC6) |
 | `remote` | unset | Ask the source for remote jobs only |
@@ -100,6 +100,9 @@ every module** (search, opening jobs, applying, posts, inbox), not just applicat
 | `applications_per_day` | `25` *[A]* | All sources combined |
 | `emails_per_day` | `25` *[A]* | Cold outreach emails |
 | `linkedin_actions_per_day` | `220` *[A]* | The shared LinkedIn budget (S1) |
+| `naukri_applications_per_day` | `15` | Applications sent inside Naukri (at most 50, Naukri's own limit); also counted in `applications_per_day` |
+| `naukri_actions_per_day` | `150` | Every Naukri page and action, search and apply alike (S1) |
+| `naukri_min_seconds_between_applies` | `240` | The least time between two Naukri Apply clicks; fixed, never random |
 | `post_scans_per_day` | `1` | Hiring-post collector runs |
 | `posts_per_scan` | `100` | Posts read per run |
 | `inbox_checks_per_day` | `4` | LinkedIn inbox reads (E4) |
@@ -408,3 +411,32 @@ idempotency keys stay, so nobody is emailed twice.
 | `mode` | `laptop` | `laptop` or `server` |
 | `host` | `127.0.0.1` | Laptop mode must stay on localhost |
 | `port` | `8765` | |
+
+## `naukri`
+
+Applying to jobs that apply **inside** Naukri, in your own signed-in SnoozeHire browser.
+Jobs whose Naukri page only says "Apply on company site" move to the employer's site
+and are applied to there whatever this says.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turn on in Setup, once you are signed in to Naukri. While off, Naukri jobs wait in Needs attention |
+
+How it works, and what to expect:
+
+* On Naukri the **Apply** click sends the application at once; the recruiter's
+  questions come after it, one at a time. SnoozeHire answers them from your saved
+  answers and presses Naukri's own "Skip this question" for one it has no answer for.
+  The application still goes out; the question is listed under "Questions waiting for
+  your answer" in Needs attention, so you answer it once for the next jobs.
+* A job is `submitted` only on Naukri's confirmation page. Anything else after the
+  Apply click is `unknown`: check it on Naukri (My Applications), then mark it in Needs
+  attention. It is never retried on its own.
+* Caps and pacing come from `caps` (`naukri_applications_per_day`,
+  `naukri_actions_per_day`, `naukri_min_seconds_between_applies`). When Naukri says its
+  own daily limit is reached, the job waits for tomorrow. A CAPTCHA, "unusual
+  activity" or a block pauses applying until you release it on Run controls; it is
+  never worked around.
+* Search Naukri with a saved search whose `source` is `naukri_search`: it reads
+  Naukri's ordinary result pages in your browser, within `naukri_actions_per_day`.
+* Automated use may go against Naukri's terms of use. Keep the caps low.

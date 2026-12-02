@@ -49,6 +49,31 @@ Rules the engine enforces (your adapter can't get around them):
 - Adapters can't read secrets beyond what their contract grants (SEC3): there is no
   vault access in `ApplyContext`.
 
+### Questions after the Submit (the Naukri adapter)
+
+Some sites ask their questions only after the click that sends the application. On
+Naukri the Apply click sends it, then a chat drawer asks the recruiter's questions one
+at a time; closing the drawer does not take the application back. `adapters/naukri.py`
+is the example to copy for such a site:
+
+- `ctx.session.begin_submit(...)` presses Submit with every check of
+  `submit_application` but holds the outcome open (`is_held(output)`); nothing is
+  recorded yet. Then answer the site's questions with ordinary `act` calls (they are not
+  Submits: the application already went out).
+- `ctx.session.settle_submit()` records the outcome exactly once: `submitted` on the
+  site's confirmation, else `unknown`. A confirmation an answer's Save brings up is the
+  held press's outcome, never a second, unplanned submit. If the run dies before
+  settling, closing the session records `unknown`.
+- Everything after `begin_submit` must end in `settle_submit`: catch errors in the
+  question loop, settle, and return the settled outcome. Never park after the press: the
+  job could then be tried again although it was sent.
+- A question with no saved answer is skipped with the site's own "skip" control, never
+  guessed, and kept for the member with `ctx.answers.note_waiting(...)` when the answer
+  provider supports it (`NotesWaiting`).
+- A site whose Submit has no submit-like name and sits outside any form gets a gate rule
+  keyed to its element id on its host (`SITE_SUBMIT_IDS` in `browser/classify.py`), and
+  its apply request goes in `SUBMISSION_ENDPOINTS` so nothing else can send it.
+
 If the portal's resume upload takes only some formats, say so with a `resume_formats`
 property, most preferred first (with `BaseFormAdapter`, set the class attribute
 `accepted_resume_formats`). A portal that rejects PDF declares `(OutputFormat.DOCX,)`, and

@@ -11,6 +11,7 @@ has offline fixture tests that run in CI on every change (X4).
 | `lever` | lever | untested | never | 0 |
 | `workday` | workday | untested | never | 0 |
 | `ashby` | ashby | untested | never | 0 |
+| `naukri` | naukri | untested | never | 0 |
 | `testbed` | testbed | untested | never | 0 |
 
 **Status meanings**

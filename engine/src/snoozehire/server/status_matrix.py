@@ -26,6 +26,7 @@ KNOWN_ADAPTERS: tuple[tuple[str, PortalKind], ...] = (
     ("lever", PortalKind.LEVER),
     ("workday", PortalKind.WORKDAY),
     ("ashby", PortalKind.ASHBY),
+    ("naukri", PortalKind.NAUKRI),
     ("testbed", PortalKind.TESTBED),
 )
 """Tier-1 adapters shipped with SnoozeHire (ADR-0005), in display order."""

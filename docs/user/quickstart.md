@@ -87,6 +87,17 @@ budget", and each unanswered question is listed once for all the jobs waiting on
 After that SnoozeHire is fully automatic inside your caps and run window (Q3). Each
 autonomy switch can be turned off in the config ([configuration.md](configuration.md)).
 
+**Naukri (optional, India).** In Setup, open the Naukri step, press "Sign in to Naukri"
+and sign in yourself in the window that opens (SnoozeHire never sees the password), then
+turn on applying inside Naukri. Add a saved search with `source: naukri_search` to find
+Naukri jobs. On Naukri the Apply click sends the application at once and the
+recruiter's questions come after it: SnoozeHire answers them from your saved answers and
+skips any it has no answer for (you answer those once in Needs attention). It applies
+to at most 15 Naukri jobs a day, at least four minutes apart, and stops at any CAPTCHA
+or warning. Automated use may go against Naukri's terms of use: start with one job
+(`dry_run: true` first, then one real application) and keep the caps low. See the
+`naukri` section of [configuration.md](configuration.md).
+
 ### Every-day commands
 
 | Command | What it does |

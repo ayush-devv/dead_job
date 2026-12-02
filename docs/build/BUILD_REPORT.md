@@ -680,6 +680,20 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
 
     `active()` skips them, so mail never makes a job "being worked on".
   - **Deviation from the plan:** no stars at night. The isometric camera never shows the sky, so fireflies light the plaza instead.
+- **Applying inside Naukri.** Naukri's Apply click sends the application; the recruiter's questions come after it in a chat drawer. Built in the member's own signed-in browser only (Naukri's internal API needs a forged signed header: ruled out).
+  - **Gate:** `begin_submit` / `settle_submit` hold a pressed Submit open while the site asks its questions and record it once (a confirmation an answer brings up is the press's outcome; closing the session while held records `unknown`; `submit_status` reads `unknown` while held). `#apply-button` on naukri.com is a Submit (`SITE_SUBMIT_IDS`, keyed to the id); Naukri's apply call is in `SUBMISSION_ENDPOINTS`. A 403/406/429 answer to that call (the page shows only a generic error) means nothing went out: the key is released and the caps refunded.
+  - **Adapter** `adapters/naukri.py`: page checks before Apply (signed out, closed, already applied, "Apply on company site" moves the job to the employer's page), then the drawer: saved answers only; a question without one is skipped with the drawer's own Skip and kept for the member (`profile/waiting.py`, listed in Needs attention); errors after the press settle, never park. Off by default (`naukri.enabled`), and while off it still claims Naukri pages so none falls to a model run.
+  - **Budgets:** `naukri_applications_per_day` 15 (charged in the key's authorisation), `naukri_actions_per_day` 150 through `NaukriMeter`, 240 s between Apply clicks. **Deviation from the plan:** the plan said "plus jitter"; requirements §5.3 forbid random pacing, so the gap is fixed. Naukri's daily-limit and warning pages are walls; a warning pauses applying. Naukri pages skip the plain-HTTP posting check.
+  - **Discovery:** `naukri_search` reads Naukri's ordinary result pages in the member's browser; JobSpy no longer searches Naukri by default.
+  - **Console:** an optional Setup step signs in to Naukri (the `nauk_at` cookie shows the status) and turns applying on.
+  - **Tests:** fictional Naukri-style pages served over HTTPS on loopback (Chromium opens the name over HTTPS only; a throwaway certificate): `engine/tests/browser/test_naukri.py`, `test_naukri_units.py`, `test_session_submit.py` (held submits), `engine/tests/discovery/test_naukri_search.py`, `engine/tests/console/test_setup.py`, `test_attention.py`. Not verified on the real site yet (status matrix: untested).
+- **Found while finishing a SuccessFactors application** (a live run that reached the form):
+  - a checkbox, radio or text box is never a "scripted control", so a declaration's label saying "confirm" no longer makes it a Submit;
+  - the snapshot walks open shadow roots (a UI5 date picker kept "Date of Birth" out of sight); form, dialog and click checks cross them too;
+  - an option starting with the answer wins over one containing it ("Graduate/University", not "Post Graduate"), in the provider and the browser;
+  - "No Selection" counts as a placeholder, so the free-text fallback runs;
+  - **a run's dropdown options never reached `lookup_answer`**: the run registers the spine's recorder, which did not pass `field_choices` on. Fixed, with a test on the real wrapper.
+- **T7 turn budget enforced by the engine.** A step told `--max-turns 38` made 68 tool calls; the job ended at 131 of its 100 turns. The tool server now serves no more calls than the application has turns left (`StepSpec.max_tool_calls`), and parks the job on its budget past that.
   - **Tests:**
     - `engine/tests/console/test_live_city.py`;
     - `engine/tests/core/test_live_mail.py`;

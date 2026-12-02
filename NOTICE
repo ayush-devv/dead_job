@@ -12,6 +12,14 @@ Resume-Matcher (https://github.com/srbhr/Resume-Matcher), which is licensed unde
 Apache License, Version 2.0. SnoozeHire's scorer is an independent implementation; no
 Resume-Matcher code is copied.
 
+The Naukri adapter and search source (snoozehire.adapters.naukri,
+snoozehire.discovery.sources.naukri_search) rely on facts about Naukri's pages (element
+names of the job page, the question drawer and the result cards, the confirmation
+page, the daily limit's error) documented by these MIT-licensed projects:
+Morrow (https://github.com/GuptaSoujanya/Morrow, its naukri_bot/ directory) and
+naukri-autopilot (https://github.com/karanveeraghuvanshi2-hash/naukri-autopilot).
+SnoozeHire's code is an independent implementation; no code of theirs is copied.
+
 Bundled third-party files (engine/src/snoozehire/console/static/live/, the console's
 live view), each kept unchanged next to its own licence file:
 
