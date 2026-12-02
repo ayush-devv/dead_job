@@ -78,6 +78,9 @@ async def test_limits_are_clamped_to_what_is_left() -> None:
     await metered.run(_spec(max_turns=40))
     assert fake.calls[1].max_turns == 3
     assert fake.calls[1].max_output_tokens == 25_000 - 100
+    # The engine's own cap on tool calls: what is left of the application's turns.
+    assert fake.calls[0].max_tool_calls == 15
+    assert fake.calls[1].max_tool_calls == 3
 
 
 async def test_unknown_portal_gets_forty_turns() -> None:

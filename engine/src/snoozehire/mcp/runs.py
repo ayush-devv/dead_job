@@ -22,8 +22,9 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from snoozehire.contracts.adapters import ApplySession
-from snoozehire.contracts.errors import ToolAuthError
-from snoozehire.contracts.jobs import ParkInfo
+from snoozehire.contracts.errors import BudgetExceeded, ToolAuthError
+from snoozehire.contracts.jobs import ParkInfo, ParkReason
+from snoozehire.contracts.policy import BudgetKind
 from snoozehire.contracts.resume import AnswerValue
 from snoozehire.contracts.tools import (
     ActOutput,
@@ -77,6 +78,11 @@ class ActiveRun:
     session: ApplySession | None = None
     record: RunRecord = field(default_factory=RunRecord)
     answers: AnswerSink | None = None
+    max_calls: int | None = None
+    """The turns left of the application's budget (T7): every tool call takes a model
+    turn, so no more calls than this are served, whatever the model CLI's own limit does
+    (seen live: a step asked for at most 38 turns made 68 tool calls)."""
+    calls: int = 0
 
 
 class ActiveRuns:
@@ -93,8 +99,10 @@ class ActiveRuns:
         job: GetJobOutput | None = None,
         session: ApplySession | None = None,
         answers: AnswerSink | None = None,
+        max_calls: int | None = None,
     ) -> ActiveRun:
-        """Open the run for ``claims``; a token can back only one run."""
+        """Open the run for ``claims``; a token can back only one run. ``max_calls``
+        caps the tool calls served (the step's turn limit, T7)."""
         if job is not None and job.opportunity_id != claims.opportunity_id:
             msg = "the run's job must be the token's opportunity"
             raise ValueError(msg)
@@ -103,13 +111,44 @@ class ActiveRuns:
         ):
             msg = "the run's browser session must belong to the token's member and opportunity"
             raise ValueError(msg)
-        run = ActiveRun(claims=claims, job=job, session=session, answers=answers)
+        run = ActiveRun(
+            claims=claims, job=job, session=session, answers=answers, max_calls=max_calls
+        )
         with self._lock:
             if claims.token_id in self._runs:
                 msg = f"a run is already open for token {claims.token_id}"
                 raise ValueError(msg)
             self._runs[claims.token_id] = run
         return run
+
+    def count_call(self, ctx: ToolContext) -> None:
+        """Count one tool call of the caller's run; raise :class:`BudgetExceeded` past
+        the run's turn limit (T7). The first refusal parks the job on its budget (the
+        member may give it a fresh one); a call outside any run is not counted."""
+        with self._lock:
+            run = self._runs.get(ctx.claims.token_id)
+            if run is None or run.claims != ctx.claims or run.max_calls is None:
+                return
+            run.calls += 1
+            if run.calls <= run.max_calls:
+                return
+            info = ParkInfo(
+                reason=ParkReason.BUDGET_EXCEEDED,
+                detail=f"the AI turn budget of this step ({run.max_calls}) is used up",
+                action="give the job a fresh AI budget, or apply by hand",
+                step="apply",
+            )
+            if not any(
+                (p.reason, p.detail) == (info.reason, info.detail) for p in run.record.engine_parks
+            ):
+                run.record.engine_parks.append(info)
+            limit = float(run.max_calls)
+        raise BudgetExceeded(
+            BudgetKind.LLM_TURNS_PER_APPLICATION,
+            limit=limit,
+            used=limit,
+            detail="no turns left: stop now and reply with a one-line summary",
+        )
 
     def close(self, token_id: str) -> ActiveRun | None:
         """Close and return the run (None when it was not open)."""

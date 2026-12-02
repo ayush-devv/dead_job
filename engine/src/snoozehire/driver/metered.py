@@ -128,7 +128,13 @@ class MeteredDriver:
         return self._persisted_left(BudgetKind.LLM_TURNS_PER_APPLICATION, local)
 
     def _clamp(self, spec: StepSpec) -> StepSpec:
-        update: dict[str, object] = {"max_turns": min(spec.max_turns, self.remaining_turns)}
+        update: dict[str, object] = {
+            "max_turns": min(spec.max_turns, self.remaining_turns),
+            # The engine serves no more tool calls than the application has turns left
+            # (seen live: the CLI's own limit let a 38-turn step make 68 calls). Parallel
+            # calls in one turn count one each, so this is never looser than the budget.
+            "max_tool_calls": self.remaining_turns,
+        }
         out_left = self._persisted_left(
             BudgetKind.OUTPUT_TOKENS_PER_APPLICATION, self._max_output - self.used.output_tokens
         )

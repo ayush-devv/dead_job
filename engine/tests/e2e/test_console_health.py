@@ -56,11 +56,11 @@ async def test_local_checks_report_the_linkedin_session(tmp_path: Path) -> None:
     try:
         health = console.deps.health
         before = {h.name: h.ok for h in await health.check("local", live=False)}
-        assert before == {"store": True, "linkedin": False}
+        assert before == {"store": True, "linkedin": False, "naukri": False}
 
         _sign_in_to_linkedin(default_profile_dir(data_dir, "local"))
         after = {h.name: h.ok for h in await health.check("local", live=False)}
-        assert after == {"store": True, "linkedin": True}
+        assert after == {"store": True, "linkedin": True, "naukri": False}
 
         # The server-wide check (admin page) has no member, so no LinkedIn entry.
         assert [h.name for h in await health.check(None)] == ["store"]

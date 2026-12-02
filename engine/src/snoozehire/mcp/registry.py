@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -75,11 +75,18 @@ class HandlerRegistry:
     """Maps tool names to handlers and dispatches calls (implements ``ToolRegistry``)."""
 
     def __init__(
-        self, *, audit: AuditSink | None = None, kill_switch: KillSwitch | None = None
+        self,
+        *,
+        audit: AuditSink | None = None,
+        kill_switch: KillSwitch | None = None,
+        count_call: Callable[[ToolContext], None] | None = None,
     ) -> None:
+        """``count_call`` counts each authorised call against its run's turn limit and
+        raises past it (``ActiveRuns.count_call``, T7)."""
         self._handlers: dict[ToolName, ToolHandler[Any, BaseModel]] = {}
         self._audit = audit
         self._kill_switch = kill_switch
+        self._count_call = count_call
 
     def register[I: BaseModel, O: BaseModel](
         self, name: ToolName, handler: ToolHandler[I, O]
@@ -129,6 +136,12 @@ class HandlerRegistry:
             await self._record(ctx, name, arguments, "refused:tool_not_registered")
             msg = f"no handler is registered for {name.value}"
             raise ToolNotRegistered(msg)
+        if self._count_call is not None:
+            try:
+                self._count_call(ctx)
+            except SnoozeHireError as exc:
+                await self._record(ctx, name, arguments, f"refused:{exc.code}")
+                raise
         try:
             args = spec.input_model.model_validate(dict(arguments))
         except ValidationError as exc:

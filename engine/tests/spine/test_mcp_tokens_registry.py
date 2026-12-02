@@ -8,7 +8,12 @@ import pytest
 from pydantic import JsonValue
 
 from snoozehire.app.sessions import RunSessionProvider
-from snoozehire.contracts.errors import GateRefusalCode, GateRefused, ToolAuthError
+from snoozehire.contracts.errors import (
+    BudgetExceeded,
+    GateRefusalCode,
+    GateRefused,
+    ToolAuthError,
+)
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.tools import (
     MODEL_PARK_REASONS,
@@ -422,6 +427,32 @@ def test_field_choices_reach_through_the_runs_recording_wrapper() -> None:
     plain = tokens.issue("asha", "opp-2", [ToolName.LOOKUP_ANSWER]).claims
     runs.open(plain, session=RecordingSession(FakeSession("asha", "opp-2")))
     assert runs.field_choices(ToolContext(claims=plain), "e16") is None
+
+
+async def test_tool_calls_past_the_turn_budget_are_refused_by_the_engine() -> None:
+    """T7, seen live: a step the model CLI was told to stop at 38 turns made 68 tool
+    calls. The engine serves no more calls than the application has turns left; the
+    first refusal parks the job on its budget, which the member may renew."""
+    tokens = JobTokenService()
+    runs = ActiveRuns()
+    audit = InMemoryAuditSink()
+    registry = HandlerRegistry(audit=audit, count_call=runs.count_call)
+    register_spine_tools(registry, runs)
+    claims = tokens.issue("asha", "opp-1", [ToolName.GET_JOB]).claims
+    run = runs.open(claims, job=_job(), max_calls=2)
+    ctx = ToolContext(claims=claims)
+    await registry.call(ctx, ToolName.GET_JOB, {})
+    await registry.call(ctx, ToolName.GET_JOB, {})
+    for _ in range(2):
+        with pytest.raises(BudgetExceeded):
+            await registry.call(ctx, ToolName.GET_JOB, {})
+    assert [p.reason for p in run.record.engine_parks] == [ParkReason.BUDGET_EXCEEDED]
+    assert audit.events[-1].outcome == "refused:budget_exceeded"
+    # A run without a cap (a step outside an application's budget) is not counted.
+    free = tokens.issue("asha", "opp-2", [ToolName.GET_JOB]).claims
+    runs.open(free, job=_job("opp-2"))
+    for _ in range(5):
+        await registry.call(ToolContext(claims=free), ToolName.GET_JOB, {})
 
 
 def test_run_must_match_its_token() -> None:

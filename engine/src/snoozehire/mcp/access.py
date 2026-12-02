@@ -134,6 +134,7 @@ class EngineToolAccess:
                 job=staged.job if staged else None,
                 session=staged.session if staged else None,
                 answers=staged.answers if staged else None,
+                max_calls=spec.max_tool_calls,  # T7, enforced by the engine itself
             )
         except Exception:
             self._tokens.revoke(issued.claims.token_id)

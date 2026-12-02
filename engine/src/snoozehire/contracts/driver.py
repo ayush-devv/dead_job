@@ -123,6 +123,15 @@ class StepSpec(ContractModel):
     output_schema: dict[str, JsonValue] | None = None
     model_tier: ModelTier = ModelTier.STANDARD
     max_turns: int = Field(default=15, ge=1, le=200)
+    max_tool_calls: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Engine tool calls the run is served at most (T7): the turns left of the "
+            "application's budget, set by the metered driver. The engine enforces it "
+            "itself; None: no cap beyond max_turns."
+        ),
+    )
     max_input_tokens: int | None = Field(default=None, ge=1)
     max_output_tokens: int | None = Field(default=None, ge=1)
     timeout_s: float = Field(default=600.0, gt=0)

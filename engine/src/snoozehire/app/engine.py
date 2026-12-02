@@ -494,7 +494,11 @@ def build_engine(
     tokens = JobTokenService(clock=clock)
     # H7: every tool call re-reads the kill switch, so an engage in any process stops a
     # running model run's tools at once.
-    registry = HandlerRegistry(audit=audit, kill_switch=policy.kill_switch)
+    # T7: the engine serves no more tool calls than a step's turn limit, whatever the
+    # model CLI's own limit does.
+    registry = HandlerRegistry(
+        audit=audit, kill_switch=policy.kill_switch, count_call=runs.count_call
+    )
     register_spine_tools(registry, runs)
     register_browser_tools(registry, RunSessionProvider(runs))
     # QA1/S2: every answer lookup_answer gives a run is recorded on it, so the gated
