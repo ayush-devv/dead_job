@@ -101,7 +101,7 @@ from snoozehire.discovery.normalize import detect_portal
 from snoozehire.driver.claude_code import TOKEN_INVALID
 from snoozehire.driver.metered import MeteredDriver
 from snoozehire.mcp.access import EngineToolAccess
-from snoozehire.mcp.runs import RunRecord
+from snoozehire.mcp.runs import ChoiceFields, RunRecord
 from snoozehire.profile.derived import found_on
 
 from .approvals import FileSiteApprovals, approvable_domain, approval_site
@@ -354,6 +354,12 @@ class RecordingSession:
         """Hosts the gated session refused to open (ADR-0005)."""
         inner = self._inner
         return inner.refused_hosts if isinstance(inner, RefusedNavigations) else []
+
+    def field_choices(self, ref: str) -> tuple[str, list[str]] | None:
+        """The label and options the gated session's last snapshot showed for ``ref``,
+        for ``lookup_answer`` (a run registers this wrapper, never the session itself)."""
+        inner = self._inner
+        return inner.field_choices(ref) if isinstance(inner, ChoiceFields) else None
 
     @property
     def refused_urls(self) -> list[str]:

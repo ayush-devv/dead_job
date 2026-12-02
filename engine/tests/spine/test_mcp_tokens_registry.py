@@ -31,6 +31,7 @@ from snoozehire.mcp import (
     ToolNotRegistered,
     register_spine_tools,
 )
+from snoozehire.spine.apply import RecordingSession
 from tests.contracts.fakes import InMemoryAuditSink
 from tests.spine.browser_fakes import FakeSession
 
@@ -404,6 +405,23 @@ def test_field_choices_come_only_from_the_callers_own_session() -> None:
     bare = tokens.issue("asha", "opp-3", [ToolName.LOOKUP_ANSWER]).claims
     runs.open(bare)
     assert runs.field_choices(ToolContext(claims=bare), "e16") is None
+
+
+def test_field_choices_reach_through_the_runs_recording_wrapper() -> None:
+    """A model run registers the spine's RecordingSession, never the gated session
+    itself (seen live: the options never reached lookup_answer and a phone-code
+    dropdown the member's country answers parked the job)."""
+    tokens = JobTokenService()
+    runs = ActiveRuns()
+    asha = tokens.issue("asha", "opp-1", [ToolName.LOOKUP_ANSWER]).claims
+    runs.open(asha, session=RecordingSession(_ChoiceSession("asha", "opp-1")))
+    assert runs.field_choices(ToolContext(claims=asha), "e16") == (
+        "Country/Region Code:",
+        ["India (+91)"],
+    )
+    plain = tokens.issue("asha", "opp-2", [ToolName.LOOKUP_ANSWER]).claims
+    runs.open(plain, session=RecordingSession(FakeSession("asha", "opp-2")))
+    assert runs.field_choices(ToolContext(claims=plain), "e16") is None
 
 
 def test_run_must_match_its_token() -> None:
