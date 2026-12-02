@@ -73,6 +73,8 @@ class SourceKind(StrEnum):
     """Where a posting was found (X1, A1, D1, BF16, BF21, BF22, ON10)."""
 
     LINKEDIN_SEARCH = "linkedin_search"
+    NAUKRI_SEARCH = "naukri_search"
+    """Naukri's own result pages, read in the member's signed-in browser (S1)."""
     LINKEDIN_POST = "linkedin_post"
     JOBSPY = "jobspy"
     JOB_ALERT_EMAIL = "job_alert_email"

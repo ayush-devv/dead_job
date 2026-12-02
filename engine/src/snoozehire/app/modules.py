@@ -82,6 +82,9 @@ from snoozehire.discovery.fetch import FetchedPage, PageFetcher
 from snoozehire.discovery.registry import SourceRegistry
 from snoozehire.discovery.runner import DiscoveryReport, DiscoveryRunner
 from snoozehire.discovery.sources.jobspy_boards import JobSpyScraper
+from snoozehire.discovery.sources.naukri_search import (
+    SEARCH_READY_SELECTOR as NAUKRI_READY_SELECTOR,
+)
 from snoozehire.inbox.reader import InboxCheckReport, LinkedInInboxReader
 from snoozehire.inbox.store import InboxStore
 from snoozehire.live import LiveBoard
@@ -94,7 +97,7 @@ from snoozehire.spine.runtime import ModuleRunner, ScheduledModule
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import InboxRepository
 
-from .linkedin import BrowserPageFetcher, BrowserPages
+from .linkedin import BrowserPageFetcher, BrowserPages, SitePageFetcher
 from .outreach import EngineOutreach
 from .sessions import BrowserSessionFactory
 
@@ -118,6 +121,8 @@ MAIL_LOOKBACK = timedelta(days=7)
 before the last successful one. Message-IDs are deduplicated, so overlap is harmless."""
 
 _LINKEDIN_SEARCH_KINDS = frozenset({SourceKind.LINKEDIN_SEARCH, SourceKind.JOB_ALERT_EMAIL})
+_NAUKRI_HOSTS = ("www.naukri.com", "naukri.com")
+"""The hosts Naukri search pages are pinned to."""
 _ALERT_KINDS: dict[MessageClass, NotificationKind] = {
     MessageClass.OFFER: NotificationKind.OFFER,
     MessageClass.INTERVIEW: NotificationKind.INTERVIEW,
@@ -262,11 +267,17 @@ class EngineModules:
                     else _SnapshotFetcher(pages)
                 )
         mail = self._mail(member_id) if SourceKind.JOB_ALERT_EMAIL in kinds else None
+        naukri: PageFetcher | None = None
+        if SourceKind.NAUKRI_SEARCH in kinds:
+            # Naukri's result pages, in the member's own signed-in browser (S1).
+            pages = BrowserPages(self._sessions, member_id, hosts=_NAUKRI_HOSTS)
+            if pages.reachable("https://www.naukri.com/"):
+                naukri = SitePageFetcher(pages, ready_selector=NAUKRI_READY_SELECTOR)
         if SourceKind.ATS_BOARD_API not in kinds:
-            yield self._build(config, fetcher, mail, None)
+            yield self._build(config, fetcher, mail, None, naukri)
             return
         async with httpx.AsyncClient(timeout=30.0) as client:
-            yield self._build(config, fetcher, mail, client)
+            yield self._build(config, fetcher, mail, client, naukri)
 
     def _build(
         self,
@@ -274,6 +285,7 @@ class EngineModules:
         fetcher: PageFetcher | None,
         mail: MailConnector | None,
         client: httpx.AsyncClient | None,
+        naukri: PageFetcher | None = None,
     ) -> SourceRegistry:
         return build_registry(
             config,
@@ -283,6 +295,7 @@ class EngineModules:
             jobspy_scraper=self._jobspy,
             linkedin_base_url=self._base,
             linkedin_hosts=self._hosts,
+            naukri_fetcher=naukri,
             sleep=self._sleep,
         )
 

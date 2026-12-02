@@ -35,7 +35,7 @@ from snoozehire.discovery.sources.linkedin_search import JOB_READY_TEXT, SEARCH_
 
 from .sessions import BrowserSessionFactory
 
-__all__ = ["BrowserPageFetcher", "BrowserPages", "linkedin_hosts"]
+__all__ = ["BrowserPageFetcher", "BrowserPages", "SitePageFetcher", "linkedin_hosts"]
 
 _SCROLL_PIXELS = 1400
 _READY_SCROLLS = 5
@@ -122,6 +122,24 @@ class BrowserPages:
         await page.mouse.move(640, 450)
         await page.mouse.wheel(0, _SCROLL_PIXELS)
         await page.wait_for_timeout(settle_ms)
+
+
+class SitePageFetcher:
+    """A discovery :class:`~snoozehire.discovery.fetch.PageFetcher` on :class:`BrowserPages`
+    for another site's result pages (Naukri): waits for ``ready_selector`` (the cards)."""
+
+    def __init__(self, pages: BrowserPages, *, ready_selector: str) -> None:
+        self._pages = pages
+        self._ready = ready_selector
+
+    async def fetch(self, url: str) -> FetchedPage:
+        """Load ``url`` and wait for its result cards; a browser failure becomes
+        :class:`FetchError`."""
+        try:
+            snapshot = await self._pages.fetch(url, ready_selector=self._ready)
+        except PlaywrightError as exc:
+            raise FetchError(f"{type(exc).__name__}: {exc.message.splitlines()[0]}") from exc
+        return FetchedPage(url=snapshot.url, status=snapshot.status, html=snapshot.html)
 
 
 class BrowserPageFetcher:

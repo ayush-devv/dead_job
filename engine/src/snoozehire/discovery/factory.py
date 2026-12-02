@@ -25,6 +25,7 @@ from .sources.ats_boards import AtsBoardSource
 from .sources.job_alerts import JobAlertEmailSource
 from .sources.jobspy_boards import JobSpyBoardSource, JobSpyScraper, default_sites, run_jobspy
 from .sources.linkedin_search import LinkedInSearchSource
+from .sources.naukri_search import NaukriSearchSource
 
 __all__ = ["build_registry"]
 
@@ -39,6 +40,8 @@ def build_registry(
     jobspy_sites: list[str] | None = None,
     linkedin_base_url: str = "https://www.linkedin.com",
     linkedin_hosts: Sequence[str] = ("linkedin.com",),
+    naukri_fetcher: PageFetcher | None = None,
+    naukri_base_url: str = "https://www.naukri.com",
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> SourceRegistry:
     """Register the sources the member's enabled searches need.
@@ -63,6 +66,13 @@ def build_registry(
                 allowed_hosts=linkedin_hosts,
                 resolver=resolver,
                 sleep=sleep,
+            )
+        )
+    if naukri_fetcher is not None and SourceKind.NAUKRI_SEARCH in kinds:
+        # The member's own signed-in browser reads Naukri's result pages (S1).
+        registry.register(
+            NaukriSearchSource(
+                naukri_fetcher, base_url=naukri_base_url, resolver=resolver, sleep=sleep
             )
         )
     if SourceKind.JOBSPY in kinds:
