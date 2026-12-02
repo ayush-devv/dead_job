@@ -690,6 +690,16 @@ async def test_a_dropdown_without_options_from_the_page_keeps_the_safe_answers()
     assert await _value(_lookup_handler(page=False), _PHONE_CODE_CALL) is None
 
 
+@pytest.mark.parametrize("placeholder", ["No Selection", "Nothing selected", "-- Select --"])
+async def test_a_placeholder_sent_as_the_only_option_is_no_option_list(placeholder: str) -> None:
+    """Seen live on SuccessFactors: the run sent "No Selection" as the only option of a
+    "Currency" list whose options load when opened; the answer is given as free text
+    (chosen by its label on the page) instead of not at all."""
+    handler = _lookup_handler(page=False)
+    call = {"text": "* Currency", "field_type": "select", "options": [placeholder]}
+    assert await _value(handler, call) == "INR"
+
+
 # Seen live on a SuccessFactors application form: these fields went unanswered although
 # the resume states them. rich_bank(): "B.Tech in Computer Science, Example University"
 # (2017-2021), a full-time role since 2022-07 and an internship.

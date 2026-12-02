@@ -50,8 +50,14 @@ _CUT_OPTIONS = 60
 """An option list this long may have been cut short by an older page snapshot."""
 
 _CHOICE_FIELDS = frozenset({FieldType.SELECT, FieldType.RADIO, FieldType.MULTISELECT})
-_PLACEHOLDER = re.compile(r"^[\W_]*(?:(?:please\s+)?(?:select|choose)\b.*)?$", re.IGNORECASE)
-"""An option that only asks for a choice: "- Select -", "Please select", "--"."""
+_PLACEHOLDER = re.compile(
+    r"^[\W_]*(?:(?:please\s+)?(?:select|choose)\b.*|"
+    r"(?:no|nothing|none|not)\s+(?:selection|selected|chosen))?[\W_]*$",
+    re.IGNORECASE,
+)
+"""An option that only asks for a choice: "- Select -", "Please select", "--", and
+SuccessFactors' "No Selection" (seen live: a run sent it as the only option of a
+"Currency" list whose options load when opened, and the answer was not found)."""
 
 type ProviderFactory = Callable[[str], Awaitable[AnswerProvider | None]]
 """Returns the answer provider of one member (or None before setup)."""
