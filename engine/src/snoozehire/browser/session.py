@@ -1683,8 +1683,10 @@ class GatedSession:
 
     async def _find_option(self, value: str) -> tuple[ElementHandle | None, str]:
         """The one visible option naming ``value`` (an exact name first, then the one
-        name containing it), waiting briefly for the list to render. ``(None, why)``
-        when there is none or several: never the closest guess (QA1)."""
+        name starting with it, then the one containing it), waiting briefly for the
+        list to render. ``(None, why)`` when there is none or several at the first
+        tier that has any: never the closest guess (QA1). Seen live: "Graduate" is
+        "Graduate/University", not "Post Graduate"."""
         wanted = _option_key(value)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._settings.action_timeout_ms / 1000
@@ -1699,8 +1701,9 @@ class GatedSession:
                     continue
                 named.append((option, " ".join(label.split())))
             exact = [(h, n) for h, n in named if _option_key(n) == wanted]
+            leading = [(h, n) for h, n in named if wanted and _option_key(n).startswith(wanted)]
             partial = [(h, n) for h, n in named if wanted and wanted in _option_key(n)]
-            for found in (exact, partial):
+            for found in (exact, leading, partial):
                 if len(found) == 1:
                     return found[0]
                 if len(found) > 1:

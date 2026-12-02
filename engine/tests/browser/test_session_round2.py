@@ -419,6 +419,10 @@ async def test_select_never_picks_among_several_matches(harness: Harness) -> Non
     assert not twin.ok
     assert "2 options match" in twin.detail
     assert (await session.page.inner_text("#twin")).strip() == "Please Select"
+    # Seen live: the one option starting with the answer wins over one containing it.
+    qual = await session.act(_select("css=#qual", "Graduate"))
+    assert qual.ok, qual.detail
+    assert (await session.page.inner_text("#qual")).strip() == "Graduate/University"
     missing = await session.act(_select("css=#code", "Atlantis (+00)"))
     assert not missing.ok
     assert "no option" in missing.detail

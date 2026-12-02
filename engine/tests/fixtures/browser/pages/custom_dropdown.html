@@ -26,6 +26,14 @@
     <li role="option">Pune North</li>
     <li role="option">Pune South</li>
   </ul>
+
+  <label id="qual-label">Academic/Professional Qualifications</label>
+  <button type="button" id="qual" aria-haspopup="listbox" aria-labelledby="qual-label">Please Select</button>
+  <ul role="listbox" id="qual-list" hidden>
+    <li role="option">Post Graduate</li>
+    <li role="option">Graduate/University</li>
+    <li role="option">Diploma</li>
+  </ul>
 </form>
 <script>
   function wireButton(buttonId, listId) {
@@ -38,6 +46,7 @@
   }
   wireButton('code', 'code-list');
   wireButton('twin', 'twin-list');
+  wireButton('qual', 'qual-list');
 
   const sources = ['Globex Career Site', 'LinkedIn', 'Indeed', 'LinkedIn Learning'];
   const input = document.getElementById('source');
