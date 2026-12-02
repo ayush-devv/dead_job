@@ -435,12 +435,12 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Real JDs ran past the AI step limits.** One JD extraction used 2,084 output tokens against a 2,000 limit. The step limits are now sized for real postings; the member's per-application budget still caps them.
   - **A real resume's "∼" broke the PDF.** The renderer spells out ∼, ₹, ★, ● and similar characters, and still refuses unknown ones instead of dropping them.
   - **Background browser.** `console serve --headless` (`SNOOZEHIRE_BROWSER_HEADLESS=1`) runs the engine's browser with no window, in Chromium's new headless mode with the full browser. It was checked live: LinkedIn reads work with the saved session. The sign-in window stays visible.
-  - **Employer sign-in subdomains.** An employer's Apply moves from `www.example.jobs` to `passport.example.jobs`.
+  - **Employer sign-in subdomains.** One employer's Apply moves from `www.example.jobs` to `passport.example.jobs`.
     - The pin and the run's `allowed_hosts` now include the employer's own registrable domain, using the same rule as OTP scoping.
     - They never include a multi-tenant ATS domain or a platform that hosts anyone's pages.
     - The apply instructions say that each allowed host covers its subdomains, and that credentials and codes go only through `fill_credential` and `fill_otp`.
   - **Still open from these runs:**
-    - ~~An employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.~~ Fixed; see "Approve once" below.
+    - ~~That employer's sign-in then moves to another domain, `example.dev`; this needs an approve-once flow.~~ Fixed; see "Approve once" below.
     - ~~Accounts are saved before the site confirms them.~~ Fixed; see "Engine-made accounts wait for the site" below.
     - ~~On a Phenom portal, Next stays inert after step 1.~~ Diagnosed and fixed; see "Forms that stall on routine questions" below.
     - ~~A LinkedIn job without Easy Apply parks instead of following "Apply on company website".~~ Fixed; see the next entry.
@@ -453,7 +453,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **No loops:** a link back onto LinkedIn is refused, and the move happens at most once.
   - Tests: `test_company_website_apply_behind_a_button_comes_from_the_embedded_data`, `test_a_linkedin_job_without_easy_apply_moves_to_the_company_site`, `test_a_moved_apply_route_is_stored`.
   - **The move is stored even when the company site fails to load.** The retry then goes there directly.
-- **Approve once: an employer's other sign-in domain (`spine/approvals.py`).** Some employers sign in on another domain of their own: An employer's Apply goes from `example.jobs` to an identity service on `example.dev`.
+- **Approve once: an employer's other sign-in domain (`spine/approvals.py`).** Some employers sign in on another domain of their own: one employer's Apply goes from `example.jobs` to an identity service on `example.dev`.
   - **Parking:** the gated session records each host it refused (`refused_hosts`, the browser's own record). A tier-2 run that ends without a submit parks as `site_not_allowed`, with that host in `ParkInfo.host`.
     - The host is never taken from the model's words. A CAPTCHA or other wall the engine saw, and a question for the member, still come first.
     - LinkedIn, IP addresses and loopback hosts are never offered.
@@ -503,7 +503,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - **Not measured yet:** the turns saved by batching fields.
   - Tests: `engine/tests/resume/test_derived_answers.py`, `test_lookup_answer_says_where_the_engine_found_the_job`, `test_a_step_that_does_not_move_on_says_what_blocks_it`, `test_select_drives_custom_dropdowns_in_one_step`, `test_select_never_picks_among_several_matches`, `test_after_an_engine_park_every_further_step_is_refused_at_once`.
 - **Walls, budgets and questions (1 December 2026, evening, the owner's plan).**
-  - **A wall gets one visible retry.** A bot wall or CAPTCHA the engine met in the background browser is tried once more in the standard, visible window before the job parks (`VisibleRetry.prefer_visible`, `_engine_wall`). Only engine-observed walls qualify, never a model's word. Seen live: An employer's sign-in answered the background browser with 403.
+  - **A wall gets one visible retry.** A bot wall or CAPTCHA the engine met in the background browser is tried once more in the standard, visible window before the job parks (`VisibleRetry.prefer_visible`, `_engine_wall`). Only engine-observed walls qualify, never a model's word. Seen live: an employer's sign-in answered the background browser with 403.
   - **Handoff in the visible window (`browser.handoff_wait_seconds`, default 180).** When a CAPTCHA, a bot check or a sign-in wall appears in a visible window:
     - the member gets a high-priority alert ("Solve the check on <site> in the SnoozeHire window");
     - the gated session waits, polling every 3 seconds; the kill switch or a pause still ends the wait;
@@ -546,7 +546,7 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - Tests: `engine/tests/spine/test_lessons.py`.
 - **The sdist could not build a wheel.** The wheel's static force-include of `../skills` does not exist inside an unpacked sdist, so `uv build` and any source install failed. `engine/hatch_build.py` now takes `skills/` from the sdist root or from `../skills`, and the sdist carries `skills/`. Checked: `uv build` produces a wheel from the sdist with the same 17 skill files and 6 Alembic files as a direct wheel build.
 - **Fewer jobs wait on the member.**
-  - **Hiring-platform tenants are allowed without asking.** Seen live: one employer's apply flow went to `career2.sapsf.com`, and another employer's Apply link pointed to `acme.taleo.net`. `on_job_platform` (SuccessFactors, Taleo, Workday, iCIMS, Greenhouse, Lever, Oracle Cloud and about 30 others, subdomains only, never `www`) feeds two rules:
+  - **Hiring-platform tenants are allowed without asking.** Seen live: one employer's apply flow went to a SuccessFactors tenant (`career2.sapsf.com`), and another's Apply link pointed to a Taleo tenant (`acme.taleo.net`). `on_job_platform` (SuccessFactors, Taleo, Workday, iCIMS, Greenhouse, Lever, Oracle Cloud and about 30 others, subdomains only, never `www`) feeds two rules:
     - `approvable_domain` keeps such a host exact, where it used to widen to e.g. `sapsf.com`;
     - `auto_allowable` allows it under `allow_employer_domains`, and the workflow reruns the job at once.
   - **A refused link is a reason too.** That click was refused before any navigation, so the park said "low confidence" with nothing to allow. `GatedSession` now also records refused links, but only to a hiring-platform tenant or to a domain carrying the employer's name, never a policy or social page. `refused_hosts` lists them, so the park names the site and approve-once can allow it.

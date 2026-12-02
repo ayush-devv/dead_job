@@ -81,12 +81,12 @@ def _pins(url: str, portal: PortalKind = PortalKind.UNKNOWN) -> HostPin:
 
 
 def test_an_employers_own_domain_covers_its_sign_in_subdomain() -> None:
-    """First live run (1 December 2026): An employer's Apply on www.example.jobs moves to
+    """First live run (1 December 2026): an employer's Apply on www.example.jobs moved to
     passport.example.jobs to sign in, and the exact-host pin parked the job."""
-    amazon = _pins("https://www.example.jobs/en/jobs/3000001/sde-1")
-    assert amazon.allows_url("https://passport.example.jobs/sign-in")
-    assert amazon.allows_url("https://www.example.jobs/applicant/jobs/3000001/apply")
-    assert not amazon.allows_url("https://example.jobs.evil.example/sign-in")
+    employer = _pins("https://www.example.jobs/en/jobs/3000001/sde-1")
+    assert employer.allows_url("https://passport.example.jobs/sign-in")
+    assert employer.allows_url("https://www.example.jobs/applicant/jobs/3000001/apply")
+    assert not employer.allows_url("https://example.jobs.evil.example/sign-in")
     company = _pins("https://careers.acme.co.in/jobs/7")
     assert company.allows_url("https://login.acme.co.in/")
     assert not company.allows_url("https://other.co.in/")  # never widened to a suffix

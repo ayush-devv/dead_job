@@ -228,7 +228,7 @@ these say.
 ### Sites allowed per employer (approve once)
 
 The browser opens only a job's own sites. When an employer's apply flow moves to another
-of its domains (An employer's Apply goes from `example.jobs` to a sign-in service on
+of its domains (an employer's Apply goes from `example.jobs` to a sign-in service on
 `example.dev`), the job waits in **Needs attention** with "Allow example.dev for
 example.jobs and continue". The approval holds for that employer's jobs only and is
 listed on the **Settings** page, where you can remove it.
