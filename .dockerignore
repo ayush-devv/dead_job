@@ -1,0 +1,17 @@
+# The images copy only pyproject.toml, uv.lock, README.md, LICENSE, engine/, skills/
+# and worker/ (see deploy/engine.Dockerfile and worker/Dockerfile). Everything else
+# stays out of the build context: found live, a context with .venv and agent worktrees
+# was several GB and filled the build machine's disk.
+.git
+.github
+.claude
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/node_modules
+**/*.pyc
+dist
+build
+docs

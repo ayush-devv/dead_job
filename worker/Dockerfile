@@ -41,9 +41,10 @@ RUN apt-get update \
       python3 \
  && rm -rf /var/lib/apt/lists/*
 
+# npm links `claude` to the package's native binary itself (bin/claude.exe, set up by
+# its postinstall); current versions ship no JavaScript entry point to link to.
 RUN npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && npm cache clean --force \
- && ln -sf "$(npm root --global)/@anthropic-ai/claude-code/cli.js" /usr/local/bin/claude \
  && claude --version
 
 # The run supervisor is one standard-library file from the engine package.

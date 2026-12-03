@@ -24,6 +24,9 @@ def test_worker_image_pins_claude_code_and_runs_unprivileged() -> None:
     text = _text(WORKER / "Dockerfile")
     assert re.search(r"^ARG CLAUDE_CODE_VERSION$", text, re.MULTILINE), "no default version"
     assert '@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"' in text
+    # Found live: linking cli.js (gone in current versions) broke npm's working link.
+    assert "cli.js" not in text
+    assert "&& claude --version" in text
     assert "exit 1" in text  # an empty version fails the build
     assert "COPY engine/src/snoozehire/server/supervisor.py /opt/snoozehire/supervisor.py" in text
     assert re.search(r"^USER 10001$", text, re.MULTILINE)
@@ -37,6 +40,9 @@ def test_engine_image_installs_the_lock_exactly_and_runs_unprivileged() -> None:
     assert "--no-deps" in text  # the wheel never pulls unpinned dependencies
     assert re.search(r"^USER 10001$", text, re.MULTILINE)
     assert "COPY skills/ /opt/snoozehire/skills/" in text
+    # Found live: the wheel build needs ../skills too (engine/hatch_build.py), so the
+    # build stage copies it before `uv build`.
+    assert text.index("COPY skills/ skills/") < text.index("uv build --wheel")
     assert "SNOOZEHIRE_SKILLS_DIR=/opt/snoozehire/skills" in text
     assert "docker.sock" not in text
     # The console, the engine tools and the WhatsApp webhook app each have their own port.

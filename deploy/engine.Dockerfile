@@ -23,6 +23,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /src
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY engine/ engine/
+# The wheel ships the playbooks (engine/hatch_build.py reads ../skills).
+COPY skills/ skills/
 # The exact locked versions of the engine's runtime dependencies, then the wheel.
 RUN uv export --frozen --no-dev --no-emit-workspace --no-hashes --package snoozehire \
       -o /requirements.txt \
