@@ -20,6 +20,7 @@ from snoozehire.adapters import (
 from snoozehire.adapters.base import BaseFormAdapter
 from snoozehire.contracts.adapters import ApplyAdapter, ApplyContext, ApplyJob, ApplyStatus
 from snoozehire.contracts.connectors import PortalAccount, SecretRef
+from snoozehire.contracts.errors import AlreadyApplied
 from snoozehire.contracts.jobs import JobPosting, ParkReason, PortalKind
 from snoozehire.contracts.policy import BudgetKind, IdempotencyKey
 from snoozehire.contracts.resume import OutputFormat, ResumeArtifact
@@ -342,3 +343,17 @@ def test_adapters_declare_the_contract() -> None:
         assert isinstance(adapter, ApplyAdapter)
         assert isinstance(adapter, BaseFormAdapter)
         assert adapter.contract_version == CONTRACT_VERSION
+
+
+async def test_a_linkedin_job_applied_outside_snoozehire_says_so(harness: Harness) -> None:
+    """Seen live: LinkedIn showed "Application submitted" on jobs the member had applied
+    to before SnoozeHire found them; they waited in Needs attention as "other". The
+    adapter says so (the executor closes the job: tests/spine/test_apply_executors.py)
+    and nothing on the page is touched."""
+    with pytest.raises(AlreadyApplied, match="already applied"):
+        await _run(
+            harness,
+            LinkedInEasyApplyAdapter(),
+            "portals/linkedin/applied.html",
+            portal=PortalKind.LINKEDIN,
+        )

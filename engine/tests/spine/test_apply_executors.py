@@ -30,6 +30,7 @@ from snoozehire.contracts.driver import (
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
     AdapterError,
+    AlreadyApplied,
     Blocked,
     FailureKind,
     Parked,
@@ -628,6 +629,8 @@ async def test_tier1_unanswered_questions_park(job: ApplyJob) -> None:
             ParkReason.ADAPTER_FAILED,
         ),
         (AdapterError("testbed", FailureKind.RETRIABLE, "502"), ApplyStatus.FAILED, None),
+        # Applied outside SnoozeHire: closed, never parked or retried (seen live).
+        (AlreadyApplied("already applied: the site shows it"), ApplyStatus.CLOSED, None),
     ],
 )
 async def test_tier1_errors(

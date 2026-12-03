@@ -63,6 +63,7 @@ from snoozehire.contracts.driver import (
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
     AdapterError,
+    AlreadyApplied,
     FailureKind,
     GateRefused,
     Parked,
@@ -1146,6 +1147,10 @@ class AdapterApplyExecutor:
                     # refused click): filled up to there is all a dry run does.
                     return ready.model_copy(update={"evidence": list(outcome.evidence)})
                 return outcome
+        except AlreadyApplied as exc:
+            # Applied outside SnoozeHire: closed with the reason, never retried, and not
+            # counted as an application of SnoozeHire's.
+            return ApplyOutcome(status=ApplyStatus.CLOSED, reason=exc.message[:500])
         except Parked as exc:
             if recorder is not None and recorder.submit_status is ApplyStatus.SUBMITTED_UNPLANNED:
                 return _unplanned(recorder.record)

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AccountHealthWarning",
     "AdapterError",
+    "AlreadyApplied",
     "AutonomyDisabled",
     "Blocked",
     "BudgetExceeded",
@@ -122,6 +123,15 @@ class InvalidTransition(SnoozeHireError):
         super().__init__(f"lifecycle transition {current.value} -> {target.value} is not allowed")
         self.current = current
         self.target = target
+
+
+class AlreadyApplied(SnoozeHireError):
+    """The site shows the member already applied to this job, outside SnoozeHire: there
+    is nothing to do. The job is closed with this reason, never retried, and never
+    counted as SnoozeHire's application (seen live: LinkedIn's "Application submitted"
+    on jobs the member had applied to; they waited in Needs attention as "other")."""
+
+    code = "already_applied"
 
 
 class Parked(SnoozeHireError):

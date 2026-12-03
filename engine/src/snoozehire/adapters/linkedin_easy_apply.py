@@ -19,6 +19,7 @@ from typing import ClassVar
 
 from snoozehire.browser.confirm import detect_confirmation
 from snoozehire.contracts.adapters import ApplyContext, ApplyJob, PostingExtra
+from snoozehire.contracts.errors import AlreadyApplied
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.tools import ActAction, ActInput
 from snoozehire.discovery.sources.linkedin_search import parse_job_page
@@ -75,9 +76,11 @@ class LinkedInEasyApplyAdapter(MultiStepAdapter):
         if target is None:
             text = text_of(soup.body)
             if detect_confirmation(await ctx.session.current_url(), text, portal=self.portal):
-                return ParkInfo(
-                    reason=ParkReason.OTHER, detail="LinkedIn shows this job as applied"
+                msg = (
+                    "already applied: LinkedIn shows the application as submitted "
+                    "(applied outside SnoozeHire)"
                 )
+                raise AlreadyApplied(msg)
             offsite = parse_job_page(html, _job_id(ctx.job)).apply_url
             if offsite:
                 raise AppliesOffsite(offsite)
