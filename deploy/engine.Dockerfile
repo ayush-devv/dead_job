@@ -12,7 +12,7 @@
 # Dependencies are installed from uv.lock exactly (SEC3); BASE_IMAGE and UV_IMAGE may be
 # pinned by digest and are kept current by Dependabot.
 
-ARG BASE_IMAGE=python:3.12-slim-bookworm
+ARG BASE_IMAGE=python:3.12-slim-trixie
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.9
 
 FROM ${UV_IMAGE} AS uv

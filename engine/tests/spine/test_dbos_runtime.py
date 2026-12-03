@@ -52,6 +52,7 @@ from snoozehire.spine.ats_loop import jd_sha256
 from snoozehire.spine.dbos_runtime import (
     SPINE_WORKFLOW_VERSION,
     DbosSpine,
+    check_sqlite,
     module_tick_workflow,
     schedule_name,
 )
@@ -525,3 +526,14 @@ async def test_store_delete_erases_the_members_workflow_history(
     assert _member_history(database, "asha") == []
     assert _member_history(database, "ravi") == ravi_before
     assert purge_member_workflows(f"sqlite:///{database.as_posix()}", "asha") == 0
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="DBOS needs subsec only on 3.12+")
+def test_a_sqlite_too_old_for_dbos_is_refused_with_a_clear_message() -> None:
+    """Found live: on SQLite 3.40 (Debian 12) DBOS's unixepoch('subsec') is NULL and
+    the engine crash-looped on a NOT NULL constraint. It now says what is wrong."""
+    with pytest.raises(RuntimeError, match=r"SQLite is 3\.40\.1; SnoozeHire needs 3\.42"):
+        check_sqlite("sqlite:///data/dbos.sqlite", (3, 40, 1))
+    check_sqlite("sqlite:///data/dbos.sqlite", (3, 42, 0))
+    check_sqlite("postgresql://db/snoozehire", (3, 40, 1))  # not SQLite: not checked
+    check_sqlite("sqlite:///data/dbos.sqlite")  # this Python's own SQLite is new enough

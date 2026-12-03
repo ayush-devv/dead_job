@@ -38,6 +38,8 @@ def test_engine_image_installs_the_lock_exactly_and_runs_unprivileged() -> None:
     text = _text(DEPLOY / "engine.Dockerfile")
     assert "uv export --frozen" in text
     assert "--no-deps" in text  # the wheel never pulls unpinned dependencies
+    # Found live: bookworm's SQLite 3.40 is too old for DBOS on Python 3.12 (needs 3.42).
+    assert "ARG BASE_IMAGE=python:3.12-slim-trixie" in text
     assert re.search(r"^USER 10001$", text, re.MULTILINE)
     assert "COPY skills/ /opt/snoozehire/skills/" in text
     # Found live: the wheel build needs ../skills too (engine/hatch_build.py), so the

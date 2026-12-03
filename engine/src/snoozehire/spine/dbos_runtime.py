@@ -30,6 +30,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import sqlite3
+import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -68,9 +70,11 @@ from .workflow import JobRunReport, JobWorkflow
 
 __all__ = [
     "ACTIVE_STATUSES",
+    "MIN_SQLITE",
     "SPINE_WORKFLOW_VERSION",
     "DbosSpine",
     "DbosStepRunner",
+    "check_sqlite",
     "job_workflow",
     "job_workflow_prefix",
     "module_tick_workflow",
@@ -88,6 +92,27 @@ update would strand unfinished jobs. Pinned instead: bump it only when the seque
 named steps in :class:`JobWorkflow` changes incompatibly."""
 
 _active: DbosSpine | None = None
+
+MIN_SQLITE = (3, 42, 0)
+"""DBOS stamps its rows with ``unixepoch('subsec')`` on Python 3.12+, which SQLite
+added in 3.42. Older SQLite returns NULL there and every insert fails (found live:
+Debian 12's 3.40.1 made the server's engine crash-loop at start)."""
+
+
+def check_sqlite(
+    database_url: str, version: tuple[int, int, int] = sqlite3.sqlite_version_info
+) -> None:
+    """Refuse to start the spine on a SQLite too old for DBOS, with a clear message."""
+    if not database_url.startswith("sqlite") or sys.version_info < (3, 12):
+        return
+    if version < MIN_SQLITE:
+        found = ".".join(str(part) for part in version)
+        msg = (
+            f"this Python's SQLite is {found}; SnoozeHire needs 3.42 or newer. Install "
+            "SnoozeHire with a newer Python (e.g. `uv tool install` uses its own) or on a "
+            "newer OS (Debian 13, Ubuntu 24.04)."
+        )
+        raise RuntimeError(msg)
 
 
 def _spine() -> DbosSpine:
@@ -192,6 +217,7 @@ class DbosSpine:
         if _active is not None:
             msg = "a DBOS spine is already running in this process"
             raise RuntimeError(msg)
+        check_sqlite(self._database_url)
         config = cast(
             "DBOSConfig",
             {
