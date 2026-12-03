@@ -41,6 +41,7 @@ from snoozehire.profile import (
     parse_money,
     register_tools,
 )
+from snoozehire.profile.answers import DEFAULT_SKILL_YEARS, current_role
 from snoozehire.profile.converters import (
     annual_to_interval,
     days_to_months,
@@ -893,3 +894,79 @@ async def test_lookup_answers_a_dropdown_whose_options_were_cut_short() -> None:
     assert result.answer.value == "India"
     short = question.model_copy(update={"options": cut[:5]})
     assert not (await handler(ctx(), LookupAnswerInput(question=short))).found
+
+
+async def test_a_skill_without_years_uses_the_members_default_only_when_set() -> None:
+    """Seen live: every "years with <skill>" question parked when the fact bank had no
+    years for that skill. The member may declare one default for such skills; without
+    it the question is still asked, and a figure in the fact bank or a saved answer
+    always wins over the default."""
+    mongo = "How many years of work experience do you have with MongoDB?"
+    assert await ask(mongo) is None  # no default declared: asked, never guessed
+
+    standing = {"eeo_gender": "Prefer not to say", DEFAULT_SKILL_YEARS: "1"}
+    with_default = provider(profile(standing_answers=standing))
+    answer = await ask(mongo, p=with_default)
+    assert answer is not None
+    assert float(str(answer.value)) == 1.0
+    assert answer.source is AnswerSource.STANDING_ANSWER
+
+    # A saved answer for that exact question wins over the default.
+    with_default.qa_bank.add(mongo, "2")
+    saved = await ask(mongo, p=with_default)
+    assert saved is not None
+    assert str(saved.value) == "2"
+
+    # Total experience is not a skill question: it comes from the roles, never the default.
+    total = await ask("How many years of total work experience do you have?", p=with_default)
+    assert total is not None
+    assert total.source is AnswerSource.FACT_BANK
+
+
+@pytest.mark.parametrize("bad", ["one", "-1", "99"])
+async def test_a_default_that_is_not_a_sensible_number_is_ignored(bad: str) -> None:
+    standing = {DEFAULT_SKILL_YEARS: bad}
+    answer = await ask(
+        "How many years of work experience do you have with MongoDB?",
+        p=provider(profile(standing_answers=standing)),
+    )
+    assert answer is None
+
+
+@pytest.mark.parametrize(
+    ("text", "key", "expected"),
+    [
+        ("Current Company", None, "Example Corp"),
+        ("Current Employer", None, "Example Corp"),
+        ("Company", None, "Example Corp"),
+        ("Job Title", None, "Software Engineer"),
+        ("Current Designation", None, "Software Engineer"),
+        ("Employer", "current_company", "Example Corp"),
+        ("Your title", "current_title", "Software Engineer"),
+    ],
+)
+async def test_current_company_and_title_come_from_the_current_role(
+    text: str, key: str | None, expected: str
+) -> None:
+    """Seen live: "Current Company" and "Job Title" parked applications although the
+    fact bank holds the current role ("Software Engineer, Example Corp", to present)."""
+    data: dict[str, object] = {"text": text}
+    if key:
+        data["key"] = key
+    answer = await provider().answer(ScreeningQuestion.model_validate(data), country="IN")
+    assert answer is not None
+    assert answer.value == expected
+    assert answer.source is AnswerSource.FACT_BANK
+
+
+async def test_no_current_role_means_the_question_is_asked() -> None:
+    """Only roles that ended (and internships) in the fact bank: no current company."""
+    bank = rich_bank()
+    ended = [
+        item.model_copy(update={"end": "2024-01"}) if item.kind is FactKind.ROLE else item
+        for item in bank.items
+    ]
+    qa = QaBank("asha")
+    p = ProfileAnswerProvider(profile(), qa, fact_bank=bank.model_copy(update={"items": ended}))
+    assert await p.answer(ScreeningQuestion(text="Current Company"), country="IN") is None
+    assert current_role(bank.model_copy(update={"items": ended})) is None

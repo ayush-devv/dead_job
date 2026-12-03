@@ -58,7 +58,11 @@ from .education import currency_answer, education_answer, experience_level_answe
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
 
-__all__ = ["ProfileAnswerProvider", "fit_answer"]
+__all__ = ["DEFAULT_SKILL_YEARS", "ProfileAnswerProvider", "fit_answer"]
+
+DEFAULT_SKILL_YEARS = "default_skill_years"
+"""Standing answer the member may set: their years for a skill the fact bank has no
+years for (answers "years of experience with <skill>" instead of asking each time)."""
 
 _YES = ("yes", "y", "true", "i am", "i do", "i will", "agree", "i agree", "accept")
 _NO = ("no", "n", "false", "i am not", "i do not", "i don't", "i will not", "decline")
@@ -260,8 +264,19 @@ class ProfileAnswerProvider:
         studied = education_answer(question, self.fact_bank, self._today())
         if studied is not None:
             return AnswerSource.FACT_BANK, studied
+        role = current_role_answer(question, key, self.fact_bank)
+        if role is not None:
+            return AnswerSource.FACT_BANK, role
         level = experience_level_answer(question, self.fact_bank)
-        return None if level is None else (AnswerSource.FACT_BANK, level)
+        if level is not None:
+            return AnswerSource.FACT_BANK, level
+        if field is FieldKey.SKILL_EXPERIENCE:
+            # Last resort, after the fact bank and the member's own saved answers: the
+            # member's declared answer for a skill the fact bank has no years for.
+            default = self._default_skill_years()
+            if default is not None:
+                return AnswerSource.STANDING_ANSWER, default
+        return None
 
     def _pay_currency(self, country: str | None) -> str | None:
         """The currency pay questions are answered in for ``country`` (see :meth:`_pay`)."""
@@ -288,6 +303,20 @@ class ProfileAnswerProvider:
         }
         value = values.get(key)
         return value.strip() or None if value else None
+
+    def _default_skill_years(self) -> float | None:
+        """The member's own answer to "years of experience with <skill>" when the fact
+        bank records no years for that skill: the standing answer
+        :data:`DEFAULT_SKILL_YEARS`, set only by the member. Without it (or when it is
+        not a number) the question is asked, never guessed (ON9, BF11)."""
+        raw = self.profile.standing_answers.get(DEFAULT_SKILL_YEARS)
+        if raw is None:
+            return None
+        try:
+            years = float(raw)
+        except ValueError:
+            return None
+        return years if 0 <= years <= 50 else None
 
     def _eeo_standing(self, text: str) -> str | None:
         for name in ("gender", "race", "ethnicity", "veteran", "disability", "orientation"):
@@ -425,6 +454,57 @@ class ProfileAnswerProvider:
             return None
         years = known.get(next(iter(mentioned)))
         return None if years is None else float(years)
+
+
+_CURRENT_COMPANY = re.compile(
+    r"\bcurrent (?:company|employer|organi[sz]ation)\b|^(?:company|employer|organi[sz]ation)(?: name)?$",
+    re.IGNORECASE,
+)
+_CURRENT_TITLE = re.compile(
+    r"\bcurrent (?:job )?(?:title|designation|position)\b|^(?:job )?title$|^designation$",
+    re.IGNORECASE,
+)
+_PRESENT = frozenset({"", "present", "current", "now"})
+
+
+def current_role(fact_bank: FactBank | None) -> tuple[str, str] | None:
+    """``(title, company)`` of the member's current role in the fact bank: a role with
+    no end date that is not an internship, the latest started. None when there is no
+    current role or its text is not "Title, Company" (then the question is asked)."""
+    if fact_bank is None:
+        return None
+    current = [
+        item
+        for item in fact_bank.items
+        if item.kind is FactKind.ROLE
+        and (item.end or "").strip().casefold() in _PRESENT
+        and "intern" not in item.text.casefold()
+    ]
+    if not current:
+        return None
+    latest = max(current, key=lambda item: item.start or "")
+    title, comma, company = latest.text.rpartition(",")
+    if not comma or not title.strip() or not company.strip():
+        return None
+    return title.strip(), company.strip()
+
+
+def current_role_answer(
+    question: ScreeningQuestion, key: str, fact_bank: FactBank | None
+) -> str | None:
+    """The current company or job title from the fact bank's current role (seen live:
+    "Current Company" and "Job Title" parked every application that asked, though the
+    resume says it). By the canonical keys the tier-1 adapters emit, else by wording."""
+    text = " ".join(question.text.split()).strip(" :*?")
+    wants_company = key == "current_company" or bool(_CURRENT_COMPANY.search(text))
+    wants_title = key == "current_title" or bool(_CURRENT_TITLE.search(text))
+    if wants_company == wants_title:  # neither, or a question naming both
+        return None
+    role = current_role(fact_bank)
+    if role is None:
+        return None
+    title, company = role
+    return company if wants_company else title
 
 
 _VERSION = re.compile(r"[\s-]*v?\d+(?:\.\d+)*\+?$", re.IGNORECASE)
