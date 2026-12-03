@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.errors import ServiceUnreachable
 from snoozehire.contracts.jobs import LifecycleState, Opportunity
 from snoozehire.contracts.policy import ModuleName
 
@@ -321,10 +322,24 @@ class Ticker:
         await self.log_open(member_id, run_id, module)
         try:
             result = await runner(member_id, scheduled_at)
+        except ServiceUnreachable as exc:
+            # No network (the laptop asleep or offline): nothing was done; the next
+            # scheduled run tries again. Not a failure of the module.
+            await self.log_close(member_id, run_id, "skipped", {"reason": "offline"})
+            return ModuleTickReport(
+                member_id=member_id, module=module, status="skipped", detail=exc.code
+            )
         except Exception as exc:
             # Only the error type: a message can carry page or mail text (SEC1).
             await self.log_close(member_id, run_id, "failed", {"error": type(exc).__name__})
             raise
+        if result is None:
+            # The module had nothing to do (no saved search of its kind, or the site it
+            # reads cannot be reached): say so, never "finished".
+            await self.log_close(member_id, run_id, "skipped", {"reason": "nothing to do"})
+            return ModuleTickReport(
+                member_id=member_id, module=module, status="skipped", detail="nothing to do"
+            )
         try:
             summary = report_summary(result)
         except Exception as exc:  # a report shape the summary does not know

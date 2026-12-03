@@ -234,8 +234,9 @@ async def test_a_run_log_failure_never_stops_the_run(h: Harness) -> None:
     services = dataclasses.replace(h.services(), run_log=BrokenLog())  # type: ignore[arg-type]
     ran: list[str] = []
 
-    async def monitor(member_id: str, scheduled_at: datetime) -> None:
+    async def monitor(member_id: str, scheduled_at: datetime) -> dict[str, int]:
         ran.append(member_id)
+        return {"events": 0}
 
     ticker = Ticker(services, RecordingSubmit(), {ScheduledModule.MAIL_MONITOR: monitor})
     assert (await ticker.tick("asha", ScheduledModule.MAIL_MONITOR, AT)).status == "ran"

@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import imaplib
 import re
+import socket
 import ssl
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ from typing import Any, Self, cast
 
 from pydantic import SecretStr
 
-from snoozehire.contracts.errors import SnoozeHireError
+from snoozehire.contracts.errors import ServiceUnreachable, SnoozeHireError
 
 from .settings import MailServerSettings, TransportSecurity
 
@@ -52,6 +53,14 @@ class MailTransportError(SnoozeHireError):
     """IMAP or SMTP failed (connect, login, protocol). Never carries a secret (SEC1)."""
 
     code = "mail_transport"
+
+
+class MailUnreachable(MailTransportError, ServiceUnreachable):
+    """The mail server could not be reached at all (DNS or network down): nothing was
+    read or sent; a scheduled check skips this time (seen live: a third of the mail
+    checks "failed" while the laptop was offline)."""
+
+    code = "mail_unreachable"
 
 
 def imap_date(day: date) -> str:
@@ -176,6 +185,9 @@ class ImapSession:
         """Connect and log in with the app password."""
         try:
             conn = self._connect()
+        except (socket.gaierror, ConnectionError, TimeoutError) as exc:
+            msg = f"imap connect to {self._settings.imap_host} failed: {type(exc).__name__}"
+            raise MailUnreachable(msg) from None
         except (OSError, imaplib.IMAP4.error) as exc:
             msg = f"imap connect to {self._settings.imap_host} failed: {type(exc).__name__}"
             raise MailTransportError(msg) from None

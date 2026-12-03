@@ -40,6 +40,7 @@ __all__ = [
     "Parked",
     "PolicyRefused",
     "SecretUnavailable",
+    "ServiceUnreachable",
     "SnoozeHireError",
     "ToolAuthError",
 ]
@@ -281,6 +282,13 @@ class SecretUnavailable(SnoozeHireError):
     """A secret is missing or cannot be decrypted. Never include the secret (SEC1)."""
 
     code = "secret_unavailable"
+
+
+class ServiceUnreachable(SnoozeHireError):
+    """A service could not be reached at all (no network, DNS failing, the machine just
+    woke up). A scheduled run then skips this time instead of failing; nothing was done."""
+
+    code = "service_unreachable"
 
 
 class ToolAuthError(SnoozeHireError):

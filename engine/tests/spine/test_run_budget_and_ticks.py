@@ -19,6 +19,7 @@ from snoozehire.contracts.jobs import (
 )
 from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason
 from snoozehire.contracts.resume import FactBank, JdExtraction, Profile
+from snoozehire.mail.imap import MailUnreachable
 from snoozehire.spine.lanes import Lane
 from snoozehire.spine.runtime import JobTicket, ScheduledModule, Ticker, run_id_for
 from snoozehire.spine.workflow import JobRunStatus, JobWorkflow
@@ -161,8 +162,9 @@ async def test_ticks_stop_for_kill_switch_pause_and_window(
 async def test_module_pause_maps_to_its_module(h: Harness) -> None:
     ran: list[str] = []
 
-    async def monitor(member_id: str, scheduled_at: datetime) -> None:
+    async def monitor(member_id: str, scheduled_at: datetime) -> dict[str, int]:
         ran.append(member_id)
+        return {"events": 0}
 
     ticker = Ticker(h.services(), RecordingSubmit(), {ScheduledModule.MAIL_MONITOR: monitor})
     await h.policy.pause("asha", ModuleName.MONITOR, PauseReason.MANUAL)
@@ -171,3 +173,26 @@ async def test_module_pause_maps_to_its_module(h: Harness) -> None:
     await h.policy.resume("asha", ModuleName.MONITOR)
     assert (await ticker.tick("asha", ScheduledModule.MAIL_MONITOR, now)).status == "ran"
     assert ran == ["asha"]
+
+
+async def test_offline_and_nothing_to_do_are_skips_not_failures(h: Harness) -> None:
+    """Seen live: a third of the mail checks were logged "failed" while the laptop was
+    offline, and a collector with no post search was logged "finished" though it never
+    read a post. Both are skips now, with the reason."""
+
+    async def offline(member_id: str, scheduled_at: datetime) -> dict[str, int]:
+        raise MailUnreachable("imap connect to imap.example failed: gaierror")
+
+    async def idle(member_id: str, scheduled_at: datetime) -> None:
+        return None
+
+    ticker = Ticker(
+        h.services(),
+        RecordingSubmit(),
+        {ScheduledModule.MAIL_MONITOR: offline, ScheduledModule.COLLECTOR: idle},
+    )
+    now = datetime.now(UTC)
+    mail = await ticker.tick("asha", ScheduledModule.MAIL_MONITOR, now)
+    assert (mail.status, mail.detail) == ("skipped", "mail_unreachable")
+    collector = await ticker.tick("asha", ScheduledModule.COLLECTOR, now)
+    assert (collector.status, collector.detail) == ("skipped", "nothing to do")
