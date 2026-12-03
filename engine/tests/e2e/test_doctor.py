@@ -309,6 +309,35 @@ async def test_public_cdp_url_is_refused_without_a_request(tmp_path: Path) -> No
     assert "not on an internal network" in results["browser"].detail
 
 
+async def test_a_site_not_signed_in_is_a_warning_under_its_own_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen live: the optional Naukri sign-in check was reported as a failed "mail"
+    check with the Gmail fix. Each site's sign-in is its own warning."""
+    import snoozehire.app.console as console_module
+
+    class Probe:
+        def __init__(self, engine: object) -> None:
+            del engine
+
+        async def check(self, member_id: str | None, *, live: bool = True) -> list[object]:
+            del member_id, live
+            return [
+                ConnectorHealth(name="store", ok=True, detail="database reachable"),
+                ConnectorHealth(name="naukri", ok=False, detail="not signed in"),
+                ConnectorHealth(name="mail", ok=True, detail="imap and smtp login ok"),
+            ]
+
+    monkeypatch.setattr(console_module, "EngineHealthProbe", Probe)
+    results = await _run(
+        _engine(tmp_path, mail=FakeMailConnector()),
+        browser=LocalBrowserProbe(transport=httpx.MockTransport(_cdp_ok)),
+    )
+    assert results["naukri"].status is CheckStatus.WARN
+    assert "Naukri step" in (results["naukri"].fix or "")
+    assert results["mail"].status is CheckStatus.OK
+
+
 async def test_pauses_and_missing_mail_and_latex_are_warnings(tmp_path: Path) -> None:
     engine = _engine(tmp_path, mail=None)
     await upgrade(engine.db)

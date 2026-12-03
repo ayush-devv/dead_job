@@ -116,9 +116,10 @@ class _Recorder:
     calls: list[tuple[MemberId, str]] = field(default_factory=list[tuple[MemberId, str]])
 
     def runner(self, module: ScheduledModule) -> ModuleRunner:
-        async def run(member_id: MemberId, scheduled_at: datetime) -> None:
+        async def run(member_id: MemberId, scheduled_at: datetime) -> dict[str, int]:
             del scheduled_at
             self.calls.append((member_id, module.value))
+            return {"events": 0}  # a runner that did its work (None means "nothing to do")
 
         return run
 

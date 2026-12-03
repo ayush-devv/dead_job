@@ -23,6 +23,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from testbed.catalog import job_posting
 
+import snoozehire
 from snoozehire.config import StaticConfigProvider
 from snoozehire.config.paths import DATABASE_FILE
 from snoozehire.contracts.config import SnoozeHireConfig
@@ -97,6 +98,7 @@ async def test_the_real_command_completes_initialize_and_serves_read_only_tools(
         init = await session.initialize()
         assert isinstance(init, types.InitializeResult)
         assert init.server_info.name == "snoozehire"
+        assert init.server_info.version == snoozehire.__version__  # was "" (seen live)
 
         listed = await session.list_tools()
         names = {tool.name for tool in listed.tools}

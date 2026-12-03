@@ -285,13 +285,15 @@ class Doctor:
 
         results: list[DoctorCheck] = []
         for health in await EngineHealthProbe(self._engine).check(self._member):
-            if health.name == "linkedin":
-                # Not signed in yet is normal before setup: a warning, never a failure.
-                fix = "sign in from the console's setup (LinkedIn step)"
+            if health.name in {"linkedin", "naukri"}:
+                # Not signed in yet is normal before setup (and Naukri is optional): a
+                # warning, never a failure, and never taken for the mail check.
+                site = "LinkedIn" if health.name == "linkedin" else "Naukri"
+                fix = f"sign in from the console's setup ({site} step)"
                 results.append(
-                    _ok("linkedin", health.detail)
+                    _ok(health.name, health.detail)
                     if health.ok
-                    else _warn("linkedin", health.detail, fix)
+                    else _warn(health.name, health.detail, fix)
                 )
                 continue
             name = {"store": "store", "claude_code": "claude token"}.get(health.name, "mail")
