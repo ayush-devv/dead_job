@@ -52,8 +52,9 @@ from snoozehire.live import LiveBoard
 from snoozehire.mail.otp import otp_sender_domains
 from snoozehire.mcp.runs import ActiveRuns
 from snoozehire.phone.source import TextCodes
+from snoozehire.spine.approvals import approvable_domain
 
-__all__ = ["BrowserSessionFactory", "RunSessionProvider", "SessionServices"]
+__all__ = ["BrowserSessionFactory", "RunSessionProvider", "SessionServices", "off_pin_park"]
 
 _log = logging.getLogger(__name__)
 
@@ -69,6 +70,30 @@ def _no_mail(member_id: MemberId) -> MailConnector | None:
 def _no_texts(member_id: MemberId) -> TextCodes | None:
     del member_id
     return None
+
+
+def off_pin_park(host: str) -> Parked:
+    """The park for an apply link that redirects off the job's pinned hosts. A host
+    approve-once may allow (the employer's tenant on a hiring platform, a domain of its
+    own) parks ``site_not_allowed`` naming it, so the member can allow it with one click
+    and the opt-in may allow it on its own (ADR-0005). Seen live: a link to the
+    employer's Workday tenant parked as "other" with only "apply by hand". Any other
+    host keeps that park."""
+    if approvable_domain(host) is not None:
+        return Parked(
+            ParkReason.SITE_NOT_ALLOWED,
+            f"The apply link leads to {host}, a site this job may not open. Allow it only "
+            "if it belongs to this employer (for example its hiring platform).",
+            action="allow the site for this employer and continue, or apply by hand",
+            step="apply",
+            host=host,
+        )
+    return Parked(
+        ParkReason.OTHER,
+        f"the apply link leads to {host}, outside the job's pinned hosts",
+        action="check the apply link and apply by hand",
+        step="apply",
+    )
 
 
 def _default_apply_gap(member_id: MemberId) -> float:
@@ -389,13 +414,8 @@ class BrowserSessionFactory:
                     await opened.goto(job.apply_url)
             except DomainNotAllowed as exc:
                 # The apply link redirects off the job's pinned hosts (a shortlink, a
-                # redirector): the gate left that page; the member checks the link (S3).
-                raise Parked(
-                    ParkReason.OTHER,
-                    f"the apply link leads to {exc.host}, outside the job's pinned hosts",
-                    action="check the apply link and apply by hand",
-                    step="apply",
-                ) from exc
+                # redirector): the gate left that page (S3).
+                raise off_pin_park(exc.host) from exc
             yield opened
         finally:
             if session is not None:

@@ -488,3 +488,17 @@ async def test_a_hiring_platform_frame_embedded_by_the_job_page_is_offered_for_a
     note(embedded)
     note(embedded)  # read again on the next state: kept once
     assert session.refused_hosts == ["acme-careers.icims.com"]
+
+
+async def test_a_selector_matching_several_elements_acts_on_the_visible_one(
+    harness: Harness,
+) -> None:
+    """Seen live (LinkedIn): two "Easy Apply to this job" buttons, a collapsed (invisible)
+    copy first; the click went to the copy and failed, and the job parked as broken."""
+    session = await harness.open("pages/duplicate_buttons.html")
+    out = await session.act(
+        ActInput(target='role=button[name="Easy Apply to this job"]', action=ActAction.CLICK)
+    )
+    assert out.ok, out
+    assert await session.page.locator("#opened").is_visible()
+    assert await session.page.title() != "sticky"

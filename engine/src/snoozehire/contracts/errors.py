@@ -137,17 +137,26 @@ class Parked(SnoozeHireError):
         *,
         action: str | None = None,
         step: str | None = None,
+        host: str | None = None,
     ) -> None:
         self.reason: ParkReason = reason or self.default_reason
         super().__init__(f"parked ({self.reason.value}): {detail}" if detail else self.reason.value)
         self.detail = detail
         self.action = action
         self.step = step
+        self.host = host
+        """For ``site_not_allowed``: the refused host, from the browser's record (S3)."""
 
     @property
     def info(self) -> ParkInfo:
         """The :class:`ParkInfo` to store on the opportunity."""
-        return ParkInfo(reason=self.reason, detail=self.detail, action=self.action, step=self.step)
+        return ParkInfo(
+            reason=self.reason,
+            detail=self.detail,
+            action=self.action,
+            step=self.step,
+            host=self.host,
+        )
 
 
 class Blocked(Parked):

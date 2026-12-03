@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Globex Jobs Testbed - Job</title></head>
+<body>
+<h1>Backend Engineer</h1>
+<p>Fictional testbed posting. No real company.</p>
+<!-- As seen live on a job board: a collapsed sticky header holds a copy of the apply
+     button (accessible, but with an empty box, so not visible), ahead of the real one. -->
+<div id="sticky">
+  <button type="button" id="sticky-apply" aria-label="Easy Apply to this job"
+          style="width: 0; height: 0; padding: 0; border: 0; overflow: hidden"
+          onclick="document.title = 'sticky'"></button>
+</div>
+<button type="button" id="apply" aria-label="Easy Apply to this job"
+        onclick="document.getElementById('opened').hidden = false">Easy Apply</button>
+<div id="opened" hidden><p>Application window</p></div>
+</body>
+</html>

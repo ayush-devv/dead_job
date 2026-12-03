@@ -94,6 +94,7 @@ class TwoStepAdapter(MultiStepAdapter):
     adapter_name: ClassVar[str] = "two-step"
     form_scope: ClassVar[str | None] = "#apply"
     max_steps: ClassVar[int] = 2
+    load_wait_s: ClassVar[float] = 0.0
 
 
 STEP_WITH_NEXT = """<form id="apply">
@@ -452,3 +453,31 @@ async def test_a_type_ahead_whose_list_opens_only_after_typing_is_picked(job: Ap
     assert report.ready_to_submit, report
     typed = session.actions.index("act:type:css=#loc")
     assert session.actions[typed + 1] == "act:click:css=#o2"
+
+
+STEP_LOADING = """<div id="apply"><div class="spinner" role="progressbar"></div></div>"""
+
+
+class LoadsSlowly(PageFlow):
+    """A window that shows a spinner for its first two looks, then the step."""
+
+    def __init__(self, pages: Iterable[str]) -> None:
+        super().__init__(pages)
+        self._looks = 0
+
+    async def html(self) -> str:
+        self._looks += 1
+        return STEP_LOADING if self._looks <= 2 else await super().html()
+
+
+class PatientTwoStep(TwoStepAdapter):
+    load_wait_s: ClassVar[float] = 3.0
+
+
+async def test_a_step_still_loading_is_waited_for(job: ApplyJob) -> None:
+    """Seen live (LinkedIn): the Easy Apply window still showed its spinner, so there was
+    no Next or Submit control and the job was parked as broken."""
+    session = LoadsSlowly([STEP_WITH_NEXT, STEP_WITH_SUBMIT])
+    report = await PatientTwoStep().fill(_ctx(job, session))
+    assert report.ready_to_submit, report
+    assert "act:click:css=#next" in session.actions

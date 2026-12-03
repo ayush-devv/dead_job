@@ -328,6 +328,7 @@ async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> Ac
 
 _SUGGESTION_POLLS = 6
 _SUGGESTION_WAIT_S = 0.5
+_STEP_POLL_S = 0.5
 
 
 async def _repick(ctx: ApplyContext, form_field: FormField) -> bool:
@@ -639,6 +640,24 @@ class MultiStepAdapter(BaseFormAdapter):
     max_steps: ClassVar[int] = 12
     next_pattern: ClassVar[re.Pattern[str]] = _NEXT_TEXT
     next_selectors: ClassVar[tuple[str, ...]] = ()
+    load_wait_s: ClassVar[float] = 5.0
+    """How long a step may take to show its Next or Submit control (a loading window)."""
+
+    async def _loaded_step(self, ctx: ApplyContext) -> str:
+        """The step's HTML once it shows a Next or Submit control, waiting at most
+        :attr:`load_wait_s`; else as it is. Seen live (LinkedIn): the Easy Apply window was
+        still loading (a spinner, no controls) and the job was parked as broken."""
+        html = await self.page_html(ctx)
+        waited = 0.0
+        while waited < self.load_wait_s:
+            if await self.submit_target(ctx) is not None:
+                return html
+            if await self.next_target(ctx, html) is not None:
+                return html
+            await asyncio.sleep(_STEP_POLL_S)
+            waited += _STEP_POLL_S
+            html = await self.page_html(ctx)
+        return html
 
     async def before_step(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
         """Hook run on each step before its fields are filled."""
@@ -690,7 +709,7 @@ class MultiStepAdapter(BaseFormAdapter):
         for _ in range(self.max_steps):
             if progress.park is not None:
                 return report_from(progress, ready=False)
-            html = await self.page_html(ctx)
+            html = await self._loaded_step(ctx)
             progress.park = await self.before_step(ctx, html)
             if progress.park is not None:
                 break

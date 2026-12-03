@@ -1194,9 +1194,14 @@ class GatedSession:
         if not target.startswith(_SELECTOR_PREFIXES):
             return None
         try:
-            handle = await self._page.locator(target).first.element_handle(
-                timeout=self._settings.action_timeout_ms
-            )
+            locator = self._page.locator(target)
+            if await locator.count() > 1:
+                # Seen live (LinkedIn): two "Easy Apply" buttons, a hidden copy first; the
+                # click went to it and failed. With several matches, the first visible one.
+                visible = self._page.locator(f"{target} >> visible=true")
+                if await visible.count():
+                    locator = visible
+            handle = await locator.first.element_handle(timeout=self._settings.action_timeout_ms)
         except PlaywrightError:
             return None
         return handle, self._page.main_frame
