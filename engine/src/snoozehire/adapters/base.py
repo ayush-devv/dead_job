@@ -339,7 +339,7 @@ async def _repick(ctx: ApplyContext, form_field: FormField) -> bool:
 
 async def _pick_suggestion(ctx: ApplyContext, listbox_id: str, typed: str) -> bool:
     """Click the suggestion of a type-ahead field that starts with (else contains) what
-    was typed. Seen live (LinkedIn): the location field kept "Noida" typed but unpicked,
+    was typed. Seen live (LinkedIn): the location field kept the city typed but unpicked,
     the step never advanced and the job was set aside as stuck. False when no
     suggestion matched (the field stays as typed)."""
     wanted = _norm(typed)
@@ -395,7 +395,7 @@ async def fill_fields(
             continue
         answer = await _answer(ctx, form_field)
         if answer is None and form_field.suggestions and form_field.value.strip():
-            # Seen live (LinkedIn): the site pre-filled "Noida" from the member's profile
+            # Seen live (LinkedIn): the site pre-filled the city from the member's profile
             # into its location type-ahead but never picked it from the list, so the
             # step would not advance. The site's own text is typed again and picked.
             if await _repick(ctx, form_field):

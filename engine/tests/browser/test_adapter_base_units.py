@@ -360,7 +360,7 @@ STEP_WITH_TYPEAHEAD = """<form id="apply">
 
 
 async def test_a_type_ahead_field_picks_the_matching_suggestion(job: ApplyJob) -> None:
-    """Seen live (LinkedIn): the location field kept "Noida" typed but never picked from
+    """Seen live (LinkedIn): the location field kept the city typed but never picked from
     its list, so the step never advanced and the job was set aside as stuck."""
     session = PageFlow([STEP_WITH_TYPEAHEAD, STEP_WITH_SUBMIT])
     report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"city": "Pune"})))
@@ -371,7 +371,9 @@ async def test_a_type_ahead_field_picks_the_matching_suggestion(job: ApplyJob) -
 
 async def test_a_type_ahead_without_a_matching_suggestion_stays_as_typed(job: ApplyJob) -> None:
     session = PageFlow([STEP_WITH_TYPEAHEAD, STEP_WITH_SUBMIT])
-    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"city": "Agra"})))
+    report = await TwoStepAdapter().fill(
+        _ctx(job, session, StaticAnswerProvider({"city": "Chennai"}))
+    )
     assert report.ready_to_submit, report
     assert not any(a.startswith("act:click:css=#o") for a in session.actions)
 
@@ -416,7 +418,7 @@ STEP_WITH_PREFILLED_TYPEAHEAD = STEP_WITH_TYPEAHEAD.replace(
 
 
 async def test_a_type_ahead_the_site_prefilled_is_picked_from_its_list(job: ApplyJob) -> None:
-    """Seen live (LinkedIn): the site put "Noida" from the member's profile into its
+    """Seen live (LinkedIn): the site put the city from the member's profile into its
     location type-ahead without picking it, so the step would not advance."""
     session = PageFlow([STEP_WITH_PREFILLED_TYPEAHEAD, STEP_WITH_SUBMIT])
     report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({})))
