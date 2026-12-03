@@ -208,6 +208,8 @@ def test_not_sde_roles(title: str) -> None:
         ("SDE II", None, Level.SDE_2),
         ("Software Engineer 3", None, Level.SDE_3),
         ("Sr. Backend Engineer", None, Level.SENIOR),
+        # Seen live: a consulting grade in the title is a senior role.
+        ("Software Engineer - Manager", None, Level.SENIOR),
         ("Staff Engineer", None, Level.STAFF),
         ("Principal Engineer", None, Level.PRINCIPAL),
         ("Member of Technical Staff", None, None),

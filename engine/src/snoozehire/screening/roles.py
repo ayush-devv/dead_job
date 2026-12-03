@@ -139,7 +139,8 @@ _LEVEL_WORDS: tuple[tuple[re.Pattern[str], Level], ...] = (
     ),
     (re.compile(r"\bprincipal\b"), Level.PRINCIPAL),
     (re.compile(r"\bstaff\b"), Level.STAFF),
-    (re.compile(r"\b(?:senior|lead|tech lead)\b"), Level.SENIOR),
+    # "Software Engineer - Manager" (seen live): a senior grade, not an SDE role.
+    (re.compile(r"\b(?:senior|lead|tech lead|manager)\b"), Level.SENIOR),
     (re.compile(r"\bjunior\b|\bassociate software\b"), Level.SDE_1),
 )
 _LEVEL_NUMBER = re.compile(
