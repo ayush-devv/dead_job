@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from typing import cast
 
 import pytest
-from playwright.async_api import BrowserContext
+from playwright.async_api import BrowserContext, Frame
 from playwright.async_api import Error as PlaywrightError
 
 from snoozehire.browser.session import GatedSession
@@ -455,3 +456,35 @@ async def test_a_refused_link_to_a_hiring_platform_is_offered_for_allowing(
     apply = await session.act(_click("css=#apply"))
     assert apply.refused is GateRefusalCode.OFF_DOMAIN_NAVIGATION, apply
     assert session.refused_hosts == ["acme.taleo.net"]
+
+
+class _Frame:
+    """A stand-in child frame: its URL and its parent's."""
+
+    def __init__(self, url: str, parent: _Frame | None) -> None:
+        self.url = url
+        self.parent_frame = parent
+
+
+async def test_a_hiring_platform_frame_embedded_by_the_job_page_is_offered_for_allowing(
+    harness: Harness,
+) -> None:
+    """Seen live: the employer's careers page embedded its iCIMS application in an iframe
+    on its tenant host, which was not pinned, so the run saw an empty page and parked as
+    "low confidence". The tenant host is kept now, so the park names it and approve-once
+    can allow that exact host. Analytics frames and frames an unpinned page embeds are
+    not reasons the job stopped."""
+    session = await harness.open("pages/form.html")
+    note = session._note_platform_frame  # pyright: ignore[reportPrivateUsage]
+    page = _Frame(session.page.url, None)
+    note(cast("Frame", _Frame("https://www.googletagmanager.com/ns.html?id=GTM-1", page)))
+    assert session.refused_hosts == []
+    stranger = _Frame("https://elsewhere.example/", None)
+    note(cast("Frame", _Frame("https://acme-careers.icims.com/jobs/1/login", stranger)))
+    assert session.refused_hosts == []
+    embedded = cast(
+        "Frame", _Frame("https://acme-careers.icims.com/jobs/1/login?in_iframe=1", page)
+    )
+    note(embedded)
+    note(embedded)  # read again on the next state: kept once
+    assert session.refused_hosts == ["acme-careers.icims.com"]

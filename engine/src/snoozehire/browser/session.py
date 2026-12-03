@@ -695,6 +695,19 @@ class GatedSession:
         if host and (on_job_platform(host) or same_owner(host, host_of(self._job.apply_url))):
             self._refused_links.append(href[:300])
 
+    def _note_platform_frame(self, frame: Frame) -> None:
+        """Keep an unpinned child frame as a refused host when a pinned page embeds it
+        and it is the employer's tenant on a hiring platform. Seen live: an iCIMS
+        application embedded in the employer's careers page was invisible to the run;
+        now the job parks ``site_not_allowed`` for that exact host, and approve-once
+        (ADR-0005) can allow it. Other frames (analytics, video) are ignored."""
+        parent = frame.parent_frame
+        if parent is None or not self._pin.allows_url(parent.url):
+            return
+        url = frame.url[:300]
+        if on_job_platform(host_of(url)) and url not in self._refused_links:
+            self._refused_links.append(url)
+
     def _account_host(self, host: str) -> str:
         """Where the account for a sign-in on ``host`` is kept. An employer with a whole
         domain of its own keeps one account under that domain for every step of its
@@ -952,7 +965,10 @@ class GatedSession:
         children: list[PageState] = []
         limit = max(0.5, self._settings.settle_timeout_ms / 1000)
         for frame in self._page.frames:
-            if frame == self._page.main_frame or not self._pin.allows_url(frame.url):
+            if frame == self._page.main_frame:
+                continue
+            if not self._pin.allows_url(frame.url):
+                self._note_platform_frame(frame)
                 continue
             try:
                 raw: object = await asyncio.wait_for(
