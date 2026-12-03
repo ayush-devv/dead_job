@@ -11,8 +11,10 @@ site. The engine never solves or gets around one (requirements §5.3); it backs 
 * after the pause, before an apply run, the set-aside job is unparked and runs again,
   in the visible browser (where the member can solve a check if they happen to be
   there);
-* while a site has strikes, an apply run starts **at most one** of its jobs; while it
-  rests, none. Strikes older than the window drop off, and the pace is normal again.
+* while a site has strikes, the engine starts **at most one** of its jobs per
+  :data:`STRUCK_SITE_GAP` (a day); while it rests, none. Strikes older than the window
+  drop off, and the pace is normal again. The gap is kept by time, not per apply run:
+  apply now runs many times a day (after every search that finds jobs).
 
 LinkedIn and Naukri are never cooled down here: a check there pauses applying for the
 member's own account (S7), and only the member releases it.
@@ -40,6 +42,7 @@ from snoozehire.profile.store import atomic_write, member_dir
 
 __all__ = [
     "COOLED_REASONS",
+    "STRUCK_SITE_GAP",
     "SiteCooldowns",
     "SiteStatus",
     "paced",
@@ -56,6 +59,9 @@ _OWN_ACCOUNTS = ("linkedin.com", "naukri.com")
 """Sites of the member's own accounts: a check there pauses applying instead (S7)."""
 
 _MAX_COUNTED = 500
+
+STRUCK_SITE_GAP = timedelta(hours=24)
+"""At most one job per site with recent strikes starts within this time."""
 
 
 def site_of(posting: JobPosting) -> str | None:
@@ -76,16 +82,25 @@ class SiteStatus:
     """When its rest ends (None: not resting, or the engine gave up on it)."""
     gave_up: bool
     """More strikes than pauses: the engine no longer retries the site's jobs."""
+    last_try: datetime | None = None
+    """When the engine last started one of the site's jobs while it had strikes."""
 
     def resting(self, now: datetime) -> bool:
         """True while the site may not be tried."""
         return self.gave_up or (self.until is not None and now < self.until)
+
+    def waiting_its_turn(self, now: datetime) -> bool:
+        """True while a site with strikes had a job started within the gap."""
+        return (
+            self.strikes > 0 and self.last_try is not None and now - self.last_try < STRUCK_SITE_GAP
+        )
 
 
 @dataclass(slots=True)
 class _Site:
     strikes: list[datetime] = field(default_factory=list[datetime])
     visible: bool = False
+    last_try: datetime | None = None
 
 
 class SiteCooldowns:
@@ -123,7 +138,16 @@ class SiteCooldowns:
                         strikes.append(datetime.fromisoformat(item))
                     except ValueError:
                         continue
-            sites[host] = _Site(strikes=sorted(strikes), visible=entry.get("visible") is True)
+            last_try: datetime | None = None
+            raw_try = entry.get("last_try")
+            if isinstance(raw_try, str):
+                try:
+                    last_try = datetime.fromisoformat(raw_try)
+                except ValueError:
+                    last_try = None
+            sites[host] = _Site(
+                strikes=sorted(strikes), visible=entry.get("visible") is True, last_try=last_try
+            )
         counted_raw = data.get("counted")
         counted = [
             c for c in (cast("list[object]", counted_raw) if isinstance(counted_raw, list) else [])
@@ -136,6 +160,7 @@ class SiteCooldowns:
                 host: {
                     "strikes": [s.isoformat() for s in site.strikes],
                     "visible": site.visible,
+                    "last_try": site.last_try.isoformat() if site.last_try else None,
                 }
                 for host, site in sorted(sites.items())
             },
@@ -155,18 +180,25 @@ class SiteCooldowns:
         self._save(member_id, sites, [*counted, key])
         return True
 
+    def mark_tried(self, member_id: str, site: str, at: datetime) -> None:
+        """Record that one of a struck site's jobs was started at ``at``."""
+        sites, counted = self._load(member_id)
+        sites.setdefault(site, _Site()).last_try = at
+        self._save(member_id, sites, counted)
+
     def status(self, member_id: str, site: str, now: datetime, caps: CapsConfig) -> SiteStatus:
         """The site's cool-down now: strikes within the window and when its rest ends."""
         entry = self._load(member_id)[0].get(site)
         window = timedelta(days=caps.captcha_strike_window_days)
         recent = [s for s in (entry.strikes if entry else []) if now - s <= window]
+        last_try = entry.last_try if entry else None
         if not recent:
-            return SiteStatus(strikes=0, until=None, gave_up=False)
+            return SiteStatus(strikes=0, until=None, gave_up=False, last_try=last_try)
         pauses = caps.captcha_cooldown_hours
         if len(recent) > len(pauses):
-            return SiteStatus(strikes=len(recent), until=None, gave_up=True)
+            return SiteStatus(strikes=len(recent), until=None, gave_up=True, last_try=last_try)
         until = recent[-1] + timedelta(hours=pauses[len(recent) - 1])
-        return SiteStatus(strikes=len(recent), until=until, gave_up=False)
+        return SiteStatus(strikes=len(recent), until=until, gave_up=False, last_try=last_try)
 
     def visible_sites(self, member_id: str) -> set[str]:
         """Sites that showed a check: they open in the visible browser from the start."""
@@ -200,7 +232,7 @@ async def revive_cooled(
         key = f"{opp.id}@{at.isoformat()}"
         await asyncio.to_thread(cooldowns.strike, member_id, site, at, key)
         status = await asyncio.to_thread(cooldowns.status, member_id, site, now, caps)
-        if status.resting(now) or site in sites_taken:
+        if status.resting(now) or status.waiting_its_turn(now) or site in sites_taken:
             continue
         sites_taken.add(site)
         ready.append(opp)
@@ -215,7 +247,8 @@ async def paced(
     now: datetime,
 ) -> list[Opportunity]:
     """``due`` without jobs on resting sites, and with at most one job per site that has
-    recent strikes (the slower pace after a check)."""
+    recent strikes per :data:`STRUCK_SITE_GAP` (the slower pace after a check). Starting
+    such a job is recorded, so later apply runs the same day leave the site alone."""
     kept: list[Opportunity] = []
     taken: set[str] = set()
     for opp in due:
@@ -226,8 +259,10 @@ async def paced(
         status = await asyncio.to_thread(cooldowns.status, member_id, site, now, caps)
         if status.resting(now):
             continue
-        if status.strikes and site in taken:
+        if status.strikes and (site in taken or status.waiting_its_turn(now)):
             continue
         taken.add(site)
+        if status.strikes:
+            await asyncio.to_thread(cooldowns.mark_tried, member_id, site, now)
         kept.append(opp)
     return kept

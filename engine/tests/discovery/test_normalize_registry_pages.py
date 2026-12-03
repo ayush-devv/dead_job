@@ -33,7 +33,15 @@ from snoozehire.discovery.normalize import (
     to_aware_datetime,
     unwrap_redirect,
 )
-from snoozehire.discovery.pages import COUNTRIES_EXTRA, build_queries, build_query, suggest_pages
+from snoozehire.discovery.pages import (
+    COUNTRIES_EXTRA,
+    FRESH_WINDOW_HOURS,
+    build_fresh_queries,
+    build_queries,
+    build_query,
+    fresh_searches,
+    suggest_pages,
+)
 from snoozehire.discovery.registry import RegistryError, SourceRegistry, contract_compatible
 from tests.discovery.helpers import NOW, make_posting
 
@@ -264,3 +272,23 @@ def test_build_queries_skips_disabled(asha_config: SnoozeHireConfig) -> None:
     assert [s.name for s, _ in queries] == ["a", "c"]
     assert queries[0][1].pages == 3  # 5 pages over 2 enabled searches
     assert queries[1][1].companies == ["lever:acme"]
+
+
+def test_fresh_queries_are_one_page_of_the_last_hours(asha_config: SnoozeHireConfig) -> None:
+    """The frequent fresh-jobs run: only the sites' own newest-first searches and the
+    alert emails, one page each, over the last few hours; board scrapers wait for night."""
+    config = asha_config.model_copy(
+        update={
+            "searches": [
+                SearchConfig(name="li", keywords=["sde"], pages=4),
+                SearchConfig(name="alerts", source=SourceKind.JOB_ALERT_EMAIL),
+                SearchConfig(name="boards", source=SourceKind.JOBSPY, keywords=["sde"]),
+                SearchConfig(name="off", keywords=["sde"], enabled=False),
+            ]
+        }
+    )
+    queries = build_fresh_queries(config)
+    assert [s.name for s, _ in queries] == ["li", "alerts"]
+    assert all(q.pages == 1 for _, q in queries)
+    assert all(q.recency_hours == FRESH_WINDOW_HOURS for _, q in queries)
+    assert [s.name for s in fresh_searches(config)] == ["li", "alerts"]

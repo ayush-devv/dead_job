@@ -85,9 +85,10 @@ async def test_one_apply_tick_writes_one_row_with_outcomes_and_usage(
 ) -> None:
     log = SqlRunLog(db)
     services = dataclasses.replace(h.services(), run_log=log)
-    first = await h.eligible(sample_posting)
-    await h.eligible(_second(sample_posting))
-    # Job 1: tailored and submitted. Job 2: tailored, then the portal shows a CAPTCHA.
+    await h.eligible(sample_posting)
+    newer = await h.eligible(_second(sample_posting))
+    # Newest first: the newer job is tailored and submitted; then the older one is
+    # tailored and the portal shows a CAPTCHA.
     for tokens in (1200, 800):
         h.driver.queue(_jd(tokens), kind=StepKind.JD_EXTRACT)
         h.driver.queue(resume_result(), kind=StepKind.TAILOR)
@@ -116,7 +117,7 @@ async def test_one_apply_tick_writes_one_row_with_outcomes_and_usage(
     assert summary["applied"] == 1
     assert summary["parked"] == {"captcha": 1}
     assert summary["errors"] == 0
-    assert summary["jobs"][first.id]["status"] == "submitted"
+    assert summary["jobs"][newer.id]["status"] == "submitted"
     usage = run["usage"]
     assert usage["input_tokens"] == 2000  # the two JD steps
     assert usage["output_tokens"] == sum(r.usage.output_tokens for r in submit.reports) > 0

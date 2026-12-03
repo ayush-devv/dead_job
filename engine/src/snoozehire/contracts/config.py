@@ -501,6 +501,12 @@ class ScheduleConfig(ContractModel):
 
     apply: str = "0 23 * * *"
     discovery: str = "30 22 * * *"
+    fresh_jobs: str = Field(
+        default="*/30 8-21 * * *",
+        description="The light search for jobs posted in the last few hours (first page of "
+        "each LinkedIn/Naukri search, plus job-alert emails); eligible jobs are applied to "
+        "right away, newest first.",
+    )
     collector: str = "0 22 * * *"
     mail_monitor: str = "*/45 * * * *"
     linkedin_inbox: str = "0 9,13,18,22 * * *"

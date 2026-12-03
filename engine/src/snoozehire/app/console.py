@@ -100,7 +100,7 @@ from snoozehire.profile.importer import ImportResult
 from snoozehire.profile.readers import SourceLine
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.revive import revive_answerable
-from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker
+from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker, run_id_for
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.store.runlog import SqlRunLog
@@ -286,7 +286,11 @@ _RUN_ORDER: tuple[ScheduledModule, ...] = (
 """What "run everything now" runs, in order: find jobs first, apply last (H8)."""
 
 _SCHEDULE_FOR: dict[ModuleName, ScheduledModule] = {
-    module: scheduled for scheduled, module in MODULE_FOR.items()
+    module: scheduled
+    for scheduled, module in MODULE_FOR.items()
+    # The fresh-jobs run also belongs to discovery (one pause stops both), but "run
+    # discovery now" is the full search.
+    if scheduled is not ScheduledModule.FRESH_JOBS
 }
 
 
@@ -328,7 +332,9 @@ class EngineRunController:
         self._ticker = (
             runtime.spine.ticker
             if runtime is not None
-            else Ticker(engine.services, _no_submit, engine.modules.runners())
+            # Jobs a search selects come back to this controller (defer_submit), which
+            # runs them like every other job: queued on the spine, or inline.
+            else Ticker(engine.services, _no_submit, engine.modules.runners(), defer_submit=True)
         )
 
     # ------------------------------------------------------------------ background runs
@@ -432,10 +438,17 @@ class EngineRunController:
                 if not await self._apply_all(member_id, f"{run_id}:apply"):
                     return
                 continue
-            report = await self._ticker.tick(member_id, module, self._engine.services.clock())
+            at = self._engine.services.clock()
+            report = await self._ticker.tick(member_id, module, at)
             _log.info("%s: %s %s %s", run_id, module.value, report.status, report.detail)
             if report.status == "stopped":
                 return
+            # A search that found eligible jobs selected them for applying right away
+            # (newest first, within the cap); its apply run row is already open.
+            apply_run = run_id_for(member_id, ScheduledModule.APPLY, at)
+            for opportunity_id in report.apply_due:
+                if not await self._run_one(member_id, opportunity_id, apply_run):
+                    return
 
     async def run_now(self, member_id: MemberId, module: ModuleName | None) -> str:
         """Run ``module`` now (None: every module, discovery first and apply last).

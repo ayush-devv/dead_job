@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -537,3 +537,71 @@ def test_a_sqlite_too_old_for_dbos_is_refused_with_a_clear_message() -> None:
     check_sqlite("sqlite:///data/dbos.sqlite", (3, 42, 0))
     check_sqlite("postgresql://db/snoozehire", (3, 40, 1))  # not SQLite: not checked
     check_sqlite("sqlite:///data/dbos.sqlite")  # this Python's own SQLite is new enough
+
+
+# --------------------------------------------------------------------------- fresh jobs
+
+
+async def test_the_newest_posting_runs_first_in_the_linkedin_lane(
+    spine: DbosSpine, h: Harness, sample_posting: JobPosting
+) -> None:
+    """Early applicants are read first: while the member's LinkedIn lane is busy, DBOS
+    takes the job posted most recently next, even when an older one was queued first."""
+    h.executor.delay_s = 0.3
+    now = h.clock()
+
+    def posted(minutes: int) -> JobPosting:
+        return sample_posting.model_copy(update={"posted_at": now - timedelta(minutes=minutes)})
+
+    busy = await _prepared(h, posted(5), "asha", Lane.LINKEDIN, 0)
+    old = await _prepared(h, posted(3 * 24 * 60), "asha", Lane.LINKEDIN, 1)
+    new = await _prepared(h, posted(20), "asha", Lane.LINKEDIN, 2)
+    first = await spine.submit_job("asha", busy.id)
+    await _wait_until(_jobs_at_least(h, 1))  # the lane is busy
+    later = [await spine.submit_job("asha", old.id), await spine.submit_job("asha", new.id)]
+    await asyncio.gather(spine.wait(first), *(spine.wait(t) for t in later))
+    order = [job.opportunity_id for job in h.executor.jobs]
+    assert order == [busy.id, new.id, old.id]
+
+
+async def test_a_fresh_jobs_tick_that_finds_jobs_applies_right_away(
+    spine: DbosSpine, h: Harness, sample_posting: JobPosting
+) -> None:
+    """The search runs as a DBOS step (no enqueueing inside it): the workflow enqueues
+    the jobs the search selected, as the apply run of that moment."""
+    opp = await _prepared(h, sample_posting, "asha", Lane.PORTAL, 1)
+
+    class Found:
+        eligible = 1
+
+    async def fresh(member_id: str, scheduled_at: datetime) -> Found:
+        return Found()
+
+    spine.ticker.register(ScheduledModule.FRESH_JOBS, fresh)
+    handle = await DBOS.start_workflow_async(
+        module_tick_workflow, datetime.now(UTC), {"member_id": "asha", "module": "fresh_jobs"}
+    )
+    await handle.get_result()
+    await _wait_until(_in_state(h, opp.id, LifecycleState.SUBMITTED))
+
+
+async def test_the_scheduled_apply_run_selects_jobs_like_every_other_runtime(
+    spine: DbosSpine, h: Harness, sample_posting: JobPosting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found live: the DBOS apply run picked due jobs itself and skipped the revive and
+    CAPTCHA-pacing steps, so a site that showed a check was never slowed down."""
+    await _prepared(h, sample_posting, "asha", Lane.PORTAL, 1)
+    calls: list[str] = []
+
+    async def select_due(member_id: str, config: SnoozeHireConfig) -> list[Opportunity]:
+        calls.append(member_id)
+        return []  # e.g. every due job is on a resting site
+
+    monkeypatch.setattr(spine.ticker, "select_due", select_due)
+    handle = await DBOS.start_workflow_async(
+        module_tick_workflow, datetime.now(UTC), {"member_id": "asha", "module": "apply"}
+    )
+    await handle.get_result()
+    await asyncio.sleep(0.3)
+    assert calls == ["asha"]
+    assert h.executor.jobs == []

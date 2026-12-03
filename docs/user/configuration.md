@@ -186,10 +186,10 @@ resume:
 ## `run_window` (H10, S1)
 
 Optional. **Without a window, the `schedules` below are your active hours** (S1): by
-default the LinkedIn-heavy modules (collector 22:00, discovery 22:30, apply 23:00) run
-at night in your time zone, and only the mail monitor, the inbox reads and follow-ups run
-in the daytime. No window is set by default because a window holds back every
-scheduled module, the daytime mail monitor and follow-ups included.
+default the full sweep (collector 22:00, discovery 22:30, apply 23:00) runs at night in
+your time zone, while the light fresh-jobs search runs every 30 minutes by day, with the
+mail monitor, the inbox reads and follow-ups. No window is set by default because a
+window holds back every scheduled module, the daytime ones included.
 
 With a window, scheduled runs outside it are deferred, and applying is refused outside
 it by the policy layer.
@@ -210,10 +210,29 @@ Five-field cron expressions in your time zone.
 |---|---|
 | `apply` | `0 23 * * *` |
 | `discovery` | `30 22 * * *` |
+| `fresh_jobs` | `*/30 8-21 * * *` |
 | `collector` | `0 22 * * *` |
 | `mail_monitor` | `*/45 * * * *` |
 | `linkedin_inbox` | `0 9,13,18,22 * * *` |
 | `follow_ups` | `0 10 * * *` |
+
+**Applying early.** Recruiters read the first applicants first, so:
+
+* `fresh_jobs` repeats your `linkedin_search` and `naukri_search` searches for jobs
+  posted in the **last 3 hours**: one result page each (about one LinkedIn action per
+  search, plus one per new job it opens), newest first. It also reads your
+  `job_alert_email` alerts. Board scrapers (`jobspy`) and company pages stay in the
+  nightly `discovery` sweep, which looks back `recency_days`.
+* When a search (`fresh_jobs` or `discovery`) finds eligible jobs, **applying starts
+  right away** instead of waiting for `apply`. The caps, the site pacing after a
+  CAPTCHA, the kill switch and pauses apply as in the scheduled run; pausing discovery
+  pauses `fresh_jobs` too.
+* The apply queue runs **newest posting first**: a job found at noon goes ahead of last
+  night's backlog in your LinkedIn lane, and with a daily cap the freshest jobs get the
+  applications.
+* For the fastest route, turn on LinkedIn job alerts for your search (the most frequent
+  option LinkedIn offers), sent to the Gmail SnoozeHire reads, and add a search with
+  `source: job_alert_email`. Alerts cost no LinkedIn searches.
 
 ## `autonomy` (H6)
 

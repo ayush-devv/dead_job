@@ -284,7 +284,7 @@ class JobSpyBoardSource:
         countries = [c for c in query.extras.get(COUNTRIES_EXTRA, "").split(",") if c.strip()]
         allowed = _SITE_COUNTRIES.get(self.site)
         wanted = max(1, min(self._max_results, query.pages * self._per_page))
-        hours = query.recency_days * 24 if query.recency_days else None
+        hours = query.recency_hours or (query.recency_days * 24 if query.recency_days else None)
         plan: list[JobSpyRequest] = []
         for keyword in query.keywords:
             for location in query.locations or [None]:

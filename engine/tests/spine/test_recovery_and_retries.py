@@ -317,7 +317,7 @@ def _posting(base: JobPosting, n: int) -> JobPosting:
     )
 
 
-async def test_due_jobs_are_the_oldest_beyond_four_times_the_cap(
+async def test_due_jobs_are_the_newest_beyond_four_times_the_cap(
     h: Harness, sample_posting: JobPosting, sqlite_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = Database.for_sqlite_file(sqlite_path)
@@ -341,16 +341,18 @@ async def test_due_jobs_are_the_oldest_beyond_four_times_the_cap(
                 )
         monkeypatch.setattr("snoozehire.spine.runtime._DUE_PAGE", 3)  # several pages
 
+        # Newest first (early applicants are read first), across every page.
+        newest = list(reversed(ids))
         due = await due_opportunities(services, "asha", cap)
-        assert [o.id for o in due] == ids[:cap]
+        assert [o.id for o in due] == newest[:cap]
 
-        # The oldest jobs keep failing: while they back off, the next ones get the slots.
+        # The newest jobs keep failing: while they back off, the next ones get the slots.
         ledger = services.attempt_ledger()
-        for opp_id in ids[:3]:
+        for opp_id in newest[:3]:
             record = await ledger.get("asha", opp_id)
             later = h.clock.now + timedelta(hours=1)
             await ledger.save(record.model_copy(update={"failures": 1, "next_attempt_at": later}))
         due = await due_opportunities(services, "asha", cap)
-        assert [o.id for o in due] == ids[3 : 3 + cap]
+        assert [o.id for o in due] == newest[3 : 3 + cap]
     finally:
         await db.dispose()

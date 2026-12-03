@@ -152,3 +152,38 @@ def test_the_rests_are_configurable_and_bounded() -> None:
     assert CapsConfig(captcha_cooldown_hours=[]).captcha_cooldown_hours == []  # never retry
     with pytest.raises(ValueError, match="1-168"):
         CapsConfig(captcha_cooldown_hours=[0])
+
+
+async def test_a_struck_site_gets_one_job_a_day_however_often_apply_runs(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    """Apply now runs after every search that finds jobs (every 30 minutes by day). The
+    slower pace after a check is kept by time: one job of a struck site per day, not one
+    per apply run."""
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    book.strike("asha", SITE, T0 - timedelta(hours=8), "y@1")  # rested, still struck
+    due = [
+        await h.eligible(_posting(sample_posting, f"https://{SITE}/jobs/1", "B")),
+        await h.eligible(_posting(sample_posting, f"https://{SITE}/jobs/2", "C")),
+        await h.eligible(_posting(sample_posting, "https://boards.hooli.example/jobs/1", "D")),
+    ]
+    first = await paced(book, due, "asha", CAPS, T0)
+    assert [o.posting.title for o in first] == ["B", "D"]
+    half_hour = await paced(book, due[1:], "asha", CAPS, T0 + timedelta(minutes=30))
+    assert [o.posting.title for o in half_hour] == ["D"]  # the struck site waits its turn
+    next_day = await paced(book, due[1:], "asha", CAPS, T0 + timedelta(hours=24, minutes=1))
+    assert [o.posting.title for o in next_day] == ["C", "D"]
+
+
+async def test_a_rested_site_revives_one_job_a_day_not_one_per_run(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    one = await _parked(h, _posting(sample_posting, f"https://{SITE}/jobs/1"), T0)
+    two = await _parked(h, _posting(sample_posting, f"https://{SITE}/jobs/2", "SDE II"), T0)
+    # Two parks are two strikes: a 24 h rest; after it, one job of the site comes back.
+    ready = await revive_cooled(book, [one, two], "asha", CAPS, T0 + timedelta(hours=25))
+    assert [o.id for o in ready] == [one.id]
+    await paced(book, ready, "asha", CAPS, T0 + timedelta(hours=25))  # it is started
+    later = await revive_cooled(book, [two], "asha", CAPS, T0 + timedelta(hours=25, minutes=30))
+    assert later == []  # the second waits a day, though apply runs again

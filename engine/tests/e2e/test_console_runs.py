@@ -363,3 +363,39 @@ async def test_run_now_writes_run_reports_on_the_real_engine(light: _Light) -> N
     assert opp.id in apply["jobs"]
     assert "usage" in apply["jobs"][opp.id]
     assert by_module["apply"]["text"].startswith(by_module["apply"]["started_at"].strftime("%Y"))
+
+
+async def test_run_now_discovery_is_the_full_search_and_applies_what_it_found(
+    light: _Light,
+) -> None:
+    """ "Run discovery now" runs the full search, never the light fresh-jobs one (both
+    belong to discovery); the jobs it found eligible are applied right after, on the
+    apply run of that moment."""
+    ran: list[str] = []
+
+    class Found:
+        eligible = 1
+
+    async def full(member_id: MemberId, scheduled_at: datetime) -> Found:
+        ran.append("discovery")
+        await _eligible(light.engine)  # what the search found
+        return Found()
+
+    async def fresh(member_id: MemberId, scheduled_at: datetime) -> Found:
+        ran.append("fresh_jobs")
+        return Found()
+
+    runtime = EngineRuntime(
+        light.engine,
+        members=_members,
+        runners={ScheduledModule.DISCOVERY: full, ScheduledModule.FRESH_JOBS: fresh},
+    )
+    controller = EngineRunController(light.engine, runtime)  # not started: jobs run inline
+    await controller.run_now(MEMBER, ModuleName.DISCOVERY)
+    assert await controller.drain() == []
+
+    assert ran == ["discovery"]
+    runs = await SqlRunLog(light.engine.db).recent_runs(MEMBER)
+    apply = next(run for run in runs if run["module"] == "apply")
+    assert apply["summary"]["jobs_expected"] == 1
+    assert apply["summary"]["jobs_done"] == 1

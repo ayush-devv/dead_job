@@ -121,7 +121,7 @@ async def test_apply_tick_submits_due_jobs_with_one_run_id(
     report = await Ticker(h.services(), submit).tick("asha", ScheduledModule.APPLY, at)
 
     assert report.status == "ran"
-    assert [c[1] for c in submit.calls] == [first.id, second.id]  # oldest first
+    assert [c[1] for c in submit.calls] == [second.id, first.id]  # newest first
     assert {c[2] for c in submit.calls} == {"asha:apply:20261130T173000"}
 
 
@@ -196,3 +196,72 @@ async def test_offline_and_nothing_to_do_are_skips_not_failures(h: Harness) -> N
     assert (mail.status, mail.detail) == ("skipped", "mail_unreachable")
     collector = await ticker.tick("asha", ScheduledModule.COLLECTOR, now)
     assert (collector.status, collector.detail) == ("skipped", "nothing to do")
+
+
+class _Found:
+    """A search report: how many new jobs passed screening."""
+
+    def __init__(self, eligible: int) -> None:
+        self.eligible = eligible
+
+
+async def test_a_search_that_finds_eligible_jobs_starts_applying_at_once(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    """Early applicants are read first: a fresh-jobs run that found eligible jobs starts
+    the apply run right away (newest first), instead of waiting for the night."""
+    first = await h.eligible(sample_posting)
+    second = await h.eligible(_second(sample_posting))
+    found = {"n": 0}
+
+    async def fresh(member_id: str, scheduled_at: datetime) -> _Found:
+        return _Found(found["n"])
+
+    submit = RecordingSubmit()
+    ticker = Ticker(h.services(), submit, {ScheduledModule.FRESH_JOBS: fresh})
+    at = datetime(2026, 12, 3, 6, 30, tzinfo=UTC)
+
+    assert (await ticker.tick("asha", ScheduledModule.FRESH_JOBS, at)).status == "ran"
+    assert submit.calls == []  # nothing new was eligible: no apply run
+
+    found["n"] = 2
+    await ticker.tick("asha", ScheduledModule.FRESH_JOBS, at)
+    assert [c[1] for c in submit.calls] == [second.id, first.id]
+    assert {c[2] for c in submit.calls} == {run_id_for("asha", ScheduledModule.APPLY, at)}
+
+
+async def test_no_apply_after_finding_while_applying_is_paused_or_stopped(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    await h.eligible(sample_posting)
+
+    async def fresh(member_id: str, scheduled_at: datetime) -> _Found:
+        return _Found(1)
+
+    submit = RecordingSubmit()
+    ticker = Ticker(h.services(), submit, {ScheduledModule.FRESH_JOBS: fresh})
+    now = datetime.now(UTC)
+    await h.policy.pause("asha", ModuleName.APPLY, PauseReason.MANUAL)
+    assert (await ticker.tick("asha", ScheduledModule.FRESH_JOBS, now)).status == "ran"
+    assert submit.calls == []  # the search ran; applying stayed paused
+    await h.policy.resume("asha", ModuleName.APPLY)
+    await h.policy.kill_switch.engage(member_id="asha", reason="x", actor="member:asha")
+    assert (await ticker.tick("asha", ScheduledModule.FRESH_JOBS, now)).status == "stopped"
+    assert submit.calls == []
+
+
+async def test_a_deferring_runtime_gets_the_selected_jobs_back(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    """DBOS runs a tick as a step and may not enqueue inside it: the ticker hands the
+    jobs back for the workflow to enqueue."""
+    opp = await h.eligible(sample_posting)
+
+    async def fresh(member_id: str, scheduled_at: datetime) -> _Found:
+        return _Found(1)
+
+    submit = RecordingSubmit()
+    ticker = Ticker(h.services(), submit, {ScheduledModule.FRESH_JOBS: fresh}, defer_submit=True)
+    report = await ticker.tick("asha", ScheduledModule.FRESH_JOBS, datetime.now(UTC))
+    assert report.apply_due == [opp.id]
+    assert submit.calls == []

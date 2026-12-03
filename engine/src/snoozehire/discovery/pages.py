@@ -20,16 +20,21 @@ import math
 
 from snoozehire.contracts.adapters import SearchQuery
 from snoozehire.contracts.config import CapsConfig, SearchConfig, SnoozeHireConfig
+from snoozehire.contracts.jobs import SourceKind
 from snoozehire.screening.locations import LocationResolver
 
 __all__ = [
     "COUNTRIES_EXTRA",
     "ELIGIBLE_RATE",
+    "FRESH_SOURCES",
+    "FRESH_WINDOW_HOURS",
     "MAX_PAGES",
     "NEW_RATE",
     "RESULTS_PER_PAGE",
+    "build_fresh_queries",
     "build_queries",
     "build_query",
+    "fresh_searches",
     "suggest_pages",
 ]
 
@@ -118,4 +123,31 @@ def build_queries(config: SnoozeHireConfig) -> list[tuple[SearchConfig, SearchQu
     resolver = LocationResolver.from_config(config.locations)
     return [
         (s, build_query(s, config, search_count=len(enabled), resolver=resolver)) for s in enabled
+    ]
+
+
+FRESH_SOURCES = frozenset(
+    {SourceKind.LINKEDIN_SEARCH, SourceKind.NAUKRI_SEARCH, SourceKind.JOB_ALERT_EMAIL}
+)
+"""The searches the frequent fresh-jobs run repeats: the sites' own newest-first lists
+and the alert emails. Board scrapers and company pages stay in the nightly run."""
+
+FRESH_WINDOW_HOURS = 3
+"""How far back each fresh-jobs run looks. Longer than the gap between runs, so a late
+or skipped run misses nothing; jobs seen before are recognised and not read again."""
+
+
+def fresh_searches(config: SnoozeHireConfig) -> list[SearchConfig]:
+    """The member's enabled searches the fresh-jobs run repeats."""
+    return [s for s in config.searches if s.enabled and s.source in FRESH_SOURCES]
+
+
+def build_fresh_queries(config: SnoozeHireConfig) -> list[tuple[SearchConfig, SearchQuery]]:
+    """The light, frequent search for jobs posted in the last few hours: the first page
+    of each site's newest-first results (one page load per search), plus the alert
+    emails. The full sweep (``recency_days``, more pages) stays in the nightly run."""
+    only = config.model_copy(update={"searches": fresh_searches(config)})
+    return [
+        (s, q.model_copy(update={"pages": 1, "recency_hours": FRESH_WINDOW_HOURS}))
+        for s, q in build_queries(only)
     ]

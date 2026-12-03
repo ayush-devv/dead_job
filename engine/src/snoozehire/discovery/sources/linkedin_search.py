@@ -601,7 +601,9 @@ class LinkedInSearchSource:
         params: dict[str, str] = {"keywords": keywords, "sortBy": "DD"}
         if location:
             params["location"] = location
-        if query.recency_days:
+        if query.recency_hours:
+            params["f_TPR"] = f"r{query.recency_hours * 3600}"
+        elif query.recency_days:
             params["f_TPR"] = f"r{query.recency_days * 86400}"
         if query.remote is True:
             params["f_WT"] = "2"

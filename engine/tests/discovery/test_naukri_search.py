@@ -109,3 +109,11 @@ def test_the_source_runs_only_for_a_naukri_search_in_the_members_browser() -> No
     assert build_registry(config, naukri_fetcher=_fetcher()).names() == ["naukri_search"]
     assert build_registry(config).names() == []  # no browser: nothing reads Naukri
     assert build_registry(SnoozeHireConfig(), naukri_fetcher=_fetcher()).names() == []
+
+
+def test_an_hour_window_asks_naukri_for_one_day() -> None:
+    """Naukri filters by whole days: the fresh-jobs run asks for the last day."""
+    source = NaukriSearchSource(FixtureFetcher(lambda _: None), sleep=_no_sleep)
+    query = SearchQuery(name="n", keywords=["python developer"], recency_hours=3, recency_days=7)
+    assert "jobAge=1" in source.search_url(query, "pune", 0)
+    assert "jobAge=7" in source.search_url(query.model_copy(update={"recency_hours": None}), "", 0)

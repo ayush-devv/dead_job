@@ -50,6 +50,8 @@ __all__ = [
     "SpineRuntime",
     "Ticker",
     "due_opportunities",
+    "posted_at",
+    "queue_priority",
     "report_summary",
     "run_id_for",
 ]
@@ -62,6 +64,7 @@ class ScheduledModule(StrEnum):
 
     APPLY = "apply"
     DISCOVERY = "discovery"
+    FRESH_JOBS = "fresh_jobs"
     COLLECTOR = "collector"
     MAIL_MONITOR = "mail_monitor"
     LINKEDIN_INBOX = "linkedin_inbox"
@@ -71,6 +74,7 @@ class ScheduledModule(StrEnum):
 MODULE_FOR: dict[ScheduledModule, ModuleName] = {
     ScheduledModule.APPLY: ModuleName.APPLY,
     ScheduledModule.DISCOVERY: ModuleName.DISCOVERY,
+    ScheduledModule.FRESH_JOBS: ModuleName.DISCOVERY,
     ScheduledModule.COLLECTOR: ModuleName.COLLECTOR,
     ScheduledModule.MAIL_MONITOR: ModuleName.MONITOR,
     ScheduledModule.LINKEDIN_INBOX: ModuleName.INBOX,
@@ -104,6 +108,11 @@ class ModuleTickReport(BaseModel):
     status: Literal["ran", "stopped", "deferred", "skipped"]
     detail: str = ""
     enqueued: list[str] = Field(default_factory=list[str])
+    apply_due: list[str] = Field(
+        default_factory=list[str],
+        description="Jobs a search found and selected for applying right away, for a "
+        "runtime that enqueues outside the tick (DBOS forbids enqueueing inside a step).",
+    )
 
 
 @runtime_checkable
@@ -142,22 +151,49 @@ class SpineRuntime(Protocol):
 _DUE_PAGE = 200
 """Rows read per query while looking for due jobs."""
 
+_FINDS_JOBS = frozenset({ScheduledModule.DISCOVERY, ScheduledModule.FRESH_JOBS})
+"""Searches after which applying starts at once when they found eligible jobs."""
+
+
+def _new_eligible(report: object) -> int:
+    """How many new jobs a search report found eligible (0 for any other report)."""
+    value = getattr(report, "eligible", 0)
+    return value if isinstance(value, int) else 0
+
+
+def posted_at(opp: Opportunity) -> datetime:
+    """When the job was posted, or when the engine first saw it if the site did not say."""
+    return opp.posting.posted_at or opp.created_at
+
+
+_MAX_PRIORITY = 2**31 - 1
+"""DBOS's largest queue priority (lower runs first)."""
+
+
+def queue_priority(opp: Opportunity, now: datetime) -> int:
+    """The job's place in the queue: minutes since it was posted (at least 1). DBOS takes
+    the lowest number first within a lane, so a job found at noon goes ahead of last
+    night's backlog instead of waiting behind it."""
+    minutes = int((now - posted_at(opp)).total_seconds() // 60)
+    return max(1, min(minutes + 1, _MAX_PRIORITY))
+
 
 async def due_opportunities(
     services: JobServices, member_id: MemberId, limit: int
 ) -> list[Opportunity]:
-    """The member's jobs ready for the job workflow, oldest first: eligible or
-    prepared, not parked, and not waiting out a BF9 backoff.
+    """The member's jobs ready for the job workflow, **newest posting first**: eligible
+    or prepared, not parked, and not waiting out a BF9 backoff.
 
-    The store returns them oldest first, page by page, so jobs that are backing off are
-    skipped without hiding the ones behind them."""
+    Early applicants get read first, so with a daily cap the freshest jobs get the
+    applications (they used to go oldest first, behind week-old ones). Every candidate
+    is read before sorting, so jobs that are backing off never hide the ones behind."""
     if limit <= 0:
         return []
     ledger = services.attempt_ledger()
     now = services.clock()
-    due: list[Opportunity] = []
+    candidates: list[Opportunity] = []
     offset = 0
-    while len(due) < limit:
+    while True:
         rows = await services.store.list_for_member(
             member_id,
             states=[LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED],
@@ -166,14 +202,17 @@ async def due_opportunities(
             offset=offset,
             oldest_first=True,
         )
-        for opp in rows:
-            if (await ledger.get(member_id, opp.id)).due(now):
-                due.append(opp)
-                if len(due) == limit:
-                    break
+        candidates.extend(rows)
         if len(rows) < _DUE_PAGE:
             break
         offset += _DUE_PAGE
+    candidates.sort(key=posted_at, reverse=True)
+    due: list[Opportunity] = []
+    for opp in candidates:
+        if (await ledger.get(member_id, opp.id)).due(now):
+            due.append(opp)
+            if len(due) == limit:
+                break
     return due
 
 
@@ -257,10 +296,15 @@ class Ticker:
         services: JobServices,
         submit: _Submit,
         runners: Mapping[ScheduledModule, ModuleRunner] | None = None,
+        *,
+        defer_submit: bool = False,
     ) -> None:
         self._s = services
         self._submit = submit
         self._runners = dict(runners or {})
+        self._defer_submit = defer_submit
+        """True when the runtime enqueues jobs itself after the tick (DBOS: a tick runs
+        as a step, and enqueueing inside a step is not allowed)."""
 
     def register(self, module: ScheduledModule, runner: ModuleRunner) -> None:
         """Register another module's scheduled run; twice is an error."""
@@ -346,17 +390,55 @@ class Ticker:
             _log.warning("could not summarise the %s report (%s)", module.value, type(exc).__name__)
             summary = {}
         await self.log_close(member_id, run_id, "finished", summary)
-        return ModuleTickReport(member_id=member_id, module=module, status="ran")
+        apply_due: list[str] = []
+        if module in _FINDS_JOBS and _new_eligible(result) > 0:
+            apply_due = await self._apply_after_finding(member_id, scheduled_at)
+        return ModuleTickReport(
+            member_id=member_id, module=module, status="ran", apply_due=apply_due
+        )
 
-    async def _apply_tick(
-        self, member_id: MemberId, config: SnoozeHireConfig, run_id: str
-    ) -> ModuleTickReport:
+    async def _apply_after_finding(self, member_id: MemberId, scheduled_at: datetime) -> list[str]:
+        """Start applying as soon as a search found eligible jobs, instead of waiting for
+        the apply schedule: early applicants are read first. Exactly the scheduled apply
+        run (:meth:`select_due`: newest first, the daily cap, site pacing); skipped when
+        applying is stopped, paused or outside the run window. Never fails the search.
+
+        Returns the selected job IDs when this ticker defers submitting (DBOS enqueues
+        them outside the tick's step); otherwise submits them and returns nothing."""
+        if await self.check(member_id, ScheduledModule.APPLY) is not None:
+            return []
+        try:
+            config = self._s.config.get(member_id)
+            run_id = run_id_for(member_id, ScheduledModule.APPLY, scheduled_at)
+            if self._defer_submit:
+                due = await self.select_due(member_id, config)
+                await self.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
+                return [opp.id for opp in due]
+            await self._apply_tick(member_id, config, run_id)
+        except Exception as exc:
+            _log.warning("could not start applying after the search (%s)", type(exc).__name__)
+        return []
+
+    async def select_due(self, member_id: MemberId, config: SnoozeHireConfig) -> list[Opportunity]:
+        """The jobs an apply run starts, for every runtime: revive what can run again
+        (answered questions, sites rested after a check), then the due jobs newest first
+        within the daily cap, held back on sites that showed a check.
+
+        Found live: the DBOS apply run used only :func:`due_opportunities`, so in the
+        real engine a site that showed a CAPTCHA was never slowed down and set-aside jobs
+        never came back on their own."""
         await revive_answerable(self._s, member_id)  # questions answerable by now
         await self._revive_cooled(member_id, config)  # sites that rested after a check
         due = await due_opportunities(self._s, member_id, config.caps.applications_per_day)
         cooldowns = self._s.cooldowns
         if cooldowns is not None:
             due = await paced(cooldowns, due, member_id, config.caps, self._s.clock())
+        return due
+
+    async def _apply_tick(
+        self, member_id: MemberId, config: SnoozeHireConfig, run_id: str
+    ) -> ModuleTickReport:
+        due = await self.select_due(member_id, config)
         await self.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         enqueued: list[str] = []
         for opp in due:

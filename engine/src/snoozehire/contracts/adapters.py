@@ -83,6 +83,13 @@ class SearchQuery(ContractModel):
     locations: list[str] = Field(default_factory=list[str])
     remote: bool | None = None
     recency_days: int | None = Field(default=None, ge=1, le=90)
+    recency_hours: int | None = Field(
+        default=None,
+        ge=1,
+        le=72,
+        description="A window in hours that overrides recency_days where the source can "
+        "filter that finely (the fresh-jobs run); others use one day.",
+    )
     levels: list[Level] = Field(default_factory=list[Level])
     pages: int = Field(default=1, ge=1, le=40, description="Result pages to read (A2).")
     companies: list[str] = Field(

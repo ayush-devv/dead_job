@@ -61,7 +61,7 @@ from .runtime import (
     ModuleTickReport,
     ScheduledModule,
     Ticker,
-    due_opportunities,
+    queue_priority,
     run_id_for,
 )
 from .services import JobServices
@@ -169,10 +169,14 @@ async def module_tick_workflow(scheduled_at: datetime, context: Any) -> None:
     due = [str(x) for x in cast("list[JsonValue]", data.get("due", []))]
     report = ModuleTickReport.model_validate({k: v for k, v in data.items() if k != "due"})
     _log.info("tick %s/%s: %s %s", tick.member_id, tick.module.value, report.status, report.detail)
+    run_id = run_id_for(tick.member_id, tick.module, scheduled_at)
+    if not due and report.apply_due:
+        # A search found eligible jobs: apply right away, as its own apply run.
+        due = list(report.apply_due)
+        run_id = run_id_for(tick.member_id, ScheduledModule.APPLY, scheduled_at)
     if due:
         # Enqueue outside the workflow context: DBOS forbids it inside a step, and the
         # submit is idempotent, so a lost enqueue is picked up by the next tick.
-        run_id = run_id_for(tick.member_id, tick.module, scheduled_at)
         loop = asyncio.get_running_loop()
         task = loop.create_task(
             spine.submit_many(tick.member_id, due, run_id=run_id), context=contextvars.Context()
@@ -199,7 +203,7 @@ class DbosSpine:
         self.services = services
         self.app_version = app_version
         self.limits = limits or QueueLimits()
-        self.ticker = Ticker(services, self.submit_job, runners)
+        self.ticker = Ticker(services, self.submit_job, runners, defer_submit=True)
         self._tokens = tokens
         self._database_url = database_url
         self._app_name = app_name
@@ -313,7 +317,9 @@ class DbosSpine:
             with (
                 SetWorkflowID(workflow_id),
                 SetEnqueueOptions(
-                    queue_partition_key=partition_key(member_id, lane, opportunity_id)
+                    queue_partition_key=partition_key(member_id, lane, opportunity_id),
+                    # Newest posting first within the lane (early applicants are read).
+                    priority=queue_priority(opp, self.services.clock()),
                 ),
             ):
                 handle = await queue.enqueue_async(job_workflow, member_id, opportunity_id, run_id)
@@ -381,9 +387,7 @@ class DbosSpine:
             if report is not None:
                 return cast("JsonDict", report.model_dump(mode="json"))
             config = self.services.config.get(member_id)
-            due = await due_opportunities(
-                self.services, member_id, config.caps.applications_per_day
-            )
+            due = await self.ticker.select_due(member_id, config)
             ids: list[JsonValue] = [opp.id for opp in due]
             # H5/T4: the run's report row; each job workflow adds its outcome to it.
             await self.ticker.log_open(

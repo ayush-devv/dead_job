@@ -624,3 +624,11 @@ def test_fixture_files_use_only_synthetic_data() -> None:
     for path in Path(LI).glob("*.html"):
         text = path.read_text(encoding="utf-8").lower()
         assert "@gmail.com" not in text, path
+
+
+def test_an_hour_window_overrides_days_for_the_fresh_run() -> None:
+    """The fresh-jobs run asks LinkedIn for the last few hours only, newest first."""
+    source = LinkedInSearchSource(FixtureFetcher(lambda _: None))
+    params = parse_qs(urlsplit(source.search_url(_query(recency_hours=3), "Pune", 0)).query)
+    assert params["f_TPR"] == ["r10800"]
+    assert params["sortBy"] == ["DD"]

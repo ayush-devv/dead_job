@@ -79,6 +79,7 @@ from snoozehire.contracts.policy import PolicyService
 from snoozehire.contracts.resume import FactBankProvider, ProfileSource
 from snoozehire.discovery.factory import build_registry
 from snoozehire.discovery.fetch import FetchedPage, PageFetcher
+from snoozehire.discovery.pages import build_fresh_queries, fresh_searches
 from snoozehire.discovery.registry import SourceRegistry
 from snoozehire.discovery.runner import DiscoveryReport, DiscoveryRunner
 from snoozehire.discovery.sources.jobspy_boards import JobSpyScraper
@@ -299,10 +300,20 @@ class EngineModules:
             sleep=self._sleep,
         )
 
-    async def run_discovery(self, member_id: MemberId) -> DiscoveryReport | None:
+    async def run_discovery(
+        self, member_id: MemberId, *, fresh: bool = False
+    ) -> DiscoveryReport | None:
         """One discovery run (A1, A2, X1); None when the member has no enabled search or
-        the kill switch or a pause stopped it before it started."""
+        the kill switch or a pause stopped it before it started.
+
+        ``fresh``: the light, frequent run for jobs posted in the last few hours (the
+        first page of each LinkedIn and Naukri search, plus the alert emails), so new
+        jobs are applied to within the hour instead of at night."""
         config = self._configs.get(member_id)
+        queries = None
+        if fresh:
+            config = config.model_copy(update={"searches": fresh_searches(config)})
+            queries = build_fresh_queries(config)
         if not any(search.enabled for search in config.searches):
             return None
         screener = await self._screener(config)
@@ -320,7 +331,7 @@ class EngineModules:
                 ),
             )
             try:
-                report = await runner.run(config, now=self._clock())
+                report = await runner.run(config, now=self._clock(), queries=queries)
             except (KillSwitchEngaged, ModulePaused) as exc:
                 _log.warning("discovery for %s stopped: %s", member_id, exc.message)
                 return None
@@ -341,6 +352,14 @@ class EngineModules:
         """The discovery module's scheduled run (``schedules.discovery``)."""
         del scheduled_at
         return await self.run_discovery(member_id)
+
+    async def fresh_tick(
+        self, member_id: MemberId, scheduled_at: datetime
+    ) -> DiscoveryReport | None:
+        """The fresh-jobs run (``schedules.fresh_jobs``): jobs posted in the last hours;
+        the spine starts applying right after when it found eligible ones."""
+        del scheduled_at
+        return await self.run_discovery(member_id, fresh=True)
 
     # ------------------------------------------------------------------ collector
 
@@ -550,6 +569,7 @@ class EngineModules:
         """One runner per schedule except ``apply`` (the spine's own tick)."""
         return {
             ScheduledModule.DISCOVERY: self.discovery_tick,
+            ScheduledModule.FRESH_JOBS: self.fresh_tick,
             ScheduledModule.COLLECTOR: self.collector_tick,
             ScheduledModule.MAIL_MONITOR: self.mail_tick,
             ScheduledModule.LINKEDIN_INBOX: self.inbox_tick,

@@ -173,7 +173,9 @@ class NaukriSearchSource:
         params: dict[str, str] = {"k": words}
         if location:
             params["l"] = location
-        if query.recency_days:
+        if query.recency_hours:
+            params["jobAge"] = "1"  # Naukri filters by whole days only
+        elif query.recency_days:
             params["jobAge"] = str(query.recency_days)
         return f"{self._base}/{path}?{urlencode(params)}"
 
