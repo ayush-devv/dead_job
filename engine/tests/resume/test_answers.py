@@ -943,6 +943,9 @@ async def test_a_default_that_is_not_a_sensible_number_is_ignored(bad: str) -> N
         ("Current Designation", None, "Software Engineer"),
         ("Employer", "current_company", "Example Corp"),
         ("Your title", "current_title", "Software Engineer"),
+        # Seen live (Ceipal): the label says which title it means in brackets.
+        ("Job Title (current)", None, "Software Engineer"),
+        ("Company (Present)", None, "Example Corp"),
     ],
 )
 async def test_current_company_and_title_come_from_the_current_role(

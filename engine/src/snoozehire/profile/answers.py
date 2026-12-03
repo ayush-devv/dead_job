@@ -671,12 +671,15 @@ class ProfileAnswerProvider:
         return None if years is None else float(years)
 
 
+_NOW = r"(?:\s*\(\s*(?:current|present)\s*\))?"
+"""An optional "(current)" after a bare label (seen live: "Job Title (current)")."""
 _CURRENT_COMPANY = re.compile(
-    r"\bcurrent (?:company|employer|organi[sz]ation)\b|^(?:company|employer|organi[sz]ation)(?: name)?$",
+    r"\bcurrent (?:company|employer|organi[sz]ation)\b|"
+    rf"^(?:company|employer|organi[sz]ation)(?: name)?{_NOW}$",
     re.IGNORECASE,
 )
 _CURRENT_TITLE = re.compile(
-    r"\bcurrent (?:job )?(?:title|designation|position)\b|^(?:job )?title$|^designation$",
+    rf"\bcurrent (?:job )?(?:title|designation|position)\b|^(?:job )?title{_NOW}$|^designation{_NOW}$",
     re.IGNORECASE,
 )
 _PRESENT = frozenset({"", "present", "current", "now"})
