@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic registration step shaped like an Avature form (seen live): the required
+     privacy-policy checkbox has no label, only a bare id for a name ("172"); the text
+     beside it says what it is. A second unlabelled box sits next to a question that
+     needs an answer of the member's, so it must stay refused. -->
+<head><meta charset="utf-8"><title>Register - Globex Careers Testbed</title></head>
+<body>
+<form id="register" action="/portals/avature/register" method="post">
+  <div class="field consent">
+    <input type="checkbox" name="172" id="cb172" required>
+    <span>I accept the <a href="#">Candidate Privacy Policy</a></span>
+  </div>
+  <div class="field">
+    <input type="checkbox" name="181" id="cb181">
+    <span>I hold a valid driving licence for this country</span>
+  </div>
+  <button type="submit">Register</button>
+</form>
+</body>
+</html>

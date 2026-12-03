@@ -519,3 +519,18 @@ async def test_select_matches_options_by_whole_words(harness: Harness) -> None:
     assert not none.ok
     assert "no option" in none.detail
     assert (await session.page.inner_text("#notice")).strip() == "15 - 30 Days"
+
+
+async def test_an_unlabelled_checkbox_is_named_by_the_text_beside_it(harness: Harness) -> None:
+    """Seen live (Avature): the required "I accept the Candidate Privacy Policy" box has
+    no label, only a bare id ("172") for a name, so in a model run the gate refused to
+    tick it as untraced. Named by the text beside it, a plain consent box is ticked; a
+    box beside a question the member has not answered is still refused (QA1)."""
+    session = await harness.open("pages/unlabelled_consent.html")
+    session.require_traced_answers(KnownValues())
+    consent = await session.act(ActInput(target="css=#cb172", action=ActAction.CHECK))
+    assert consent.ok, consent
+    assert await session.page.is_checked("#cb172")
+    licence = await session.act(ActInput(target="css=#cb181", action=ActAction.CHECK))
+    assert licence.refused is GateRefusalCode.UNTRACED_ANSWER, licence
+    assert session.untraced_fields == ["I hold a valid driving licence for this country"]

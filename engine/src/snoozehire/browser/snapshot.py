@@ -86,7 +86,18 @@ const accName = (el) => {
     }
     const wrap = el.closest('label'); if (wrap) return textOf(wrap);
     const host = hostLabel(el); if (host) return host;
-    return norm(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '');
+    const own = norm(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '');
+    // A checkbox with no label and a bare id for a name ("172", seen live on Avature):
+    // the text beside it says what it is ("I accept the Candidate Privacy Policy").
+    // Checkboxes only: a radio's own value ("1" on a rating scale) is its name.
+    if (type === 'checkbox' && !/[a-z]/i.test(own)) {
+      let p = el.parentElement;
+      for (let i = 0; p && i < 3; i++, p = p.parentElement) {
+        const t = textOf(p);
+        if (/[a-z]/i.test(t)) return t.length <= 300 ? t : own;
+      }
+    }
+    return own;
   }
   if (['fieldset'].includes(tag)) { const lg = el.querySelector('legend'); if (lg) return textOf(lg); }
   if (tag === 'img') return norm(el.alt);
