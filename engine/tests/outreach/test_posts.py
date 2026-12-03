@@ -6,6 +6,7 @@ from __future__ import annotations
 import html
 import json
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import cast
 
 import pytest
@@ -332,3 +333,25 @@ async def test_qa2_email_route_precision_even_with_a_wrong_model() -> None:
         i.id for i, f in zip(items, flagged, strict=True) if f and not i.should_email
     ]
     assert not any(f for i, f in zip(items, flagged, strict=True) if i.scam)
+
+
+def test_the_2026_search_layout_is_read_too() -> None:
+    """Seen live: LinkedIn's 2026 post search has no data-urn and scrambled class names,
+    so every scan read zero posts. Its cards are read by their structure; the ID is
+    stable for the same author and text, so a later scan sees the post as a repeat."""
+    page = fixture_text("linkedin_search_hiring_2026.html")
+    posts = parse_posts(page, now=T0)
+    assert len(posts) == 2  # the ad slot without text is not a post
+    first, company = posts
+    assert first.author_name == "Priya Recruiter"
+    assert first.author_headline == "Talent Acquisition at Globex Labs"
+    assert first.author_profile_url == "https://www.linkedin.com/in/asha-recruiter-test/"
+    assert first.url == "https://www.linkedin.com/in/asha-recruiter-test/recent-activity/all/"
+    assert first.emails == ["talent@globex.example"]
+    assert "https://careers.globex.example/jobs/42" in first.links
+    assert first.hashtags == ["hiring", "python"]
+    assert first.posted_at == T0 - timedelta(hours=3)
+    assert first.post_id.isdigit()
+    assert parse_posts(page, now=T0)[0].post_id == first.post_id  # stable across scans
+    assert company.author_profile_url is None  # a company page, not a person
+    assert company.posted_at == T0 - timedelta(days=1)

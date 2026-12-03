@@ -11,6 +11,7 @@ All extracted text is untrusted (S3): it is only ever handed to tool-less model 
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
@@ -172,6 +173,74 @@ def _profile_url(container: Tag, base_url: str) -> str | None:
     return None
 
 
+_CARDS = "[role=listitem][componentkey^='update-card']"
+"""A post card of LinkedIn's 2026 search layout (class names are scrambled per build)."""
+_CARD_TEXT = "[data-testid='expandable-text-box']"
+_CARD_NOISE = frozenset({"Feed post", "Follow", "Following", "Promoted", "+ Follow"})
+_DEGREE = re.compile(r"^•?\s*(1st|2nd|3rd\+?)$")
+_AGE_ONLY = re.compile(r"^\d{1,3}\s*(s|m|min|h|hr|d|w|mo|y|yr)\b", re.IGNORECASE)
+
+
+def _card_posts(
+    soup: BeautifulSoup, *, now: datetime, base_url: str, seen: set[str]
+) -> list[LinkedInPost]:
+    """Posts of the 2026 search layout (seen live: no ``data-urn`` and no stable class
+    names, so the old selectors found nothing and every scan read zero posts).
+
+    The card does not carry the post's activity ID: a stable ID is made from the author
+    and the text (the same post on a later scan gets the same ID), and the post's link
+    is the author's recent activity. Before the text the card reads: author name, the
+    connection degree, the headline, the age ("5m •"), "Follow"."""
+    posts: list[LinkedInPost] = []
+    for card in soup.select(_CARDS):
+        box = card.select_one(_CARD_TEXT)
+        if box is None:
+            continue
+        before: list[str] = []
+        for piece in card.find_all(string=True):
+            if piece.find_parent(attrs={"data-testid": "expandable-text-box"}) is not None:
+                break
+            words = " ".join(str(piece).split())
+            if words and words not in _CARD_NOISE:
+                before.append(words)
+        text = _text(box)
+        if not text:
+            continue
+        profile = _profile_url(card, base_url)
+        age_text = next((t for t in before if _AGE_ONLY.match(t)), "")
+        name = before[0] if before else ""
+        headline = next(
+            (t for t in before[1:] if t != age_text and not _DEGREE.match(t) and t != name), ""
+        )
+        digest = hashlib.sha256(f"{profile or name}|{text[:500]}".encode()).hexdigest()
+        post_id = f"{int(digest[:15], 16):06d}"
+        if post_id in seen:
+            continue
+        seen.add(post_id)
+        mailtos = [
+            (_href(a) or "").removeprefix("mailto:").split("?", 1)[0]
+            for a in card.select("a[href^='mailto:']")
+        ]
+        url = f"{profile.rstrip('/')}/recent-activity/all/" if profile else base_url
+        posts.append(
+            LinkedInPost(
+                post_id=post_id,
+                urn=f"urn:snoozehire:post:{post_id}",
+                url=url,
+                author_name=name,
+                author_headline=headline,
+                author_profile_url=profile,
+                text=text,
+                links=_links(box, text, base_url),
+                emails=list(dict.fromkeys(extract_emails(" ".join([text, *mailtos])))),
+                hashtags=list(dict.fromkeys(h.lower() for h in _HASHTAG.findall(text))),
+                age_text=age_text,
+                posted_at=parse_relative_age(age_text, now),
+            )
+        )
+    return posts
+
+
 def parse_posts(
     html: str, *, now: datetime, base_url: str = "https://www.linkedin.com/"
 ) -> list[LinkedInPost]:
@@ -182,6 +251,7 @@ def parse_posts(
     containers: list[Tag] = []
     for selector in _CONTAINERS:
         containers.extend(soup.select(selector))
+    posts.extend(_card_posts(soup, now=now, base_url=base_url, seen=seen))
     for container in containers:
         raw = container.get("data-urn") or container.get("data-id")
         match = _URN.search(raw if isinstance(raw, str) else "")
