@@ -244,6 +244,21 @@ class CapsConfig(ContractModel):
         le=1000,
         description="Pages and actions on naukri.com a day, search and apply alike (S1).",
     )
+    captcha_cooldown_hours: list[int] = Field(
+        default_factory=lambda: [6, 24],
+        min_length=0,
+        max_length=5,
+        description=(
+            "How long a site rests after its 1st, 2nd... CAPTCHA or bot check (each 1-168 "
+            "hours); after the last, its jobs wait for the member. Never solved by the engine."
+        ),
+    )
+    captcha_strike_window_days: int = Field(
+        default=7,
+        ge=1,
+        le=60,
+        description="A site's CAPTCHAs older than this no longer count; its pace returns to normal.",
+    )
     naukri_min_seconds_between_applies: int = Field(
         default=240,
         ge=0,
@@ -280,6 +295,14 @@ class CapsConfig(ContractModel):
             "merged over the shipped defaults (S1)."
         ),
     )
+
+    @field_validator("captcha_cooldown_hours")
+    @classmethod
+    def _cooldown_hours(cls, value: list[int]) -> list[int]:
+        if any(not 1 <= hours <= 168 for hours in value):
+            msg = "captcha_cooldown_hours must each be 1-168 hours"
+            raise ValueError(msg)
+        return value
 
     @field_validator("source_request_limits")
     @classmethod

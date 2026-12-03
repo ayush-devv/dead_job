@@ -36,7 +36,15 @@ This is the notice shown and confirmed on first run:
 
 ## What SnoozeHire will never do (non-goals)
 
-- Solve CAPTCHAs or use solver services: a CAPTCHA parks the job for you.
+- Solve CAPTCHAs or use solver services. A CAPTCHA or bot check means the engine looked
+  too fast to the site, so it backs off: the job is set aside, the site rests (6 hours
+  after the first check, 24 after the second, `caps.captcha_cooldown_hours`), the job
+  is tried again on its own in the visible browser, and the site gets at most one job
+  per run while its checks are recent. After the last rest the site's jobs wait in
+  Needs attention, where you can solve the check yourself. If you are at the machine
+  when a check appears in the visible window, you get an alert and a few minutes to
+  solve it there. LinkedIn and Naukri are never retried this way: a check there pauses
+  applying until you release it.
 - Evade bot detection: no stealth browsers, fingerprint spoofing, proxy rotation,
   user-agent tricks or multiple accounts.
 - Scrape profiles in bulk or use bought or scraped email lists.

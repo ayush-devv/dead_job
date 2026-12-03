@@ -103,6 +103,8 @@ every module** (search, opening jobs, applying, posts, inbox), not just applicat
 | `naukri_applications_per_day` | `15` | Applications sent inside Naukri (at most 50, Naukri's own limit); also counted in `applications_per_day` |
 | `naukri_actions_per_day` | `150` | Every Naukri page and action, search and apply alike (S1) |
 | `naukri_min_seconds_between_applies` | `240` | The least time between two Naukri Apply clicks; fixed, never random |
+| `captcha_cooldown_hours` | `[6, 24]` | How long a site rests after its 1st, 2nd... CAPTCHA or bot check (1-168 each); the job is then retried on its own, and after the last rest it waits for you. Never solved by the engine |
+| `captcha_strike_window_days` | `7` | Checks older than this no longer count; the site's pace (one job per run while it has recent checks) returns to normal |
 | `post_scans_per_day` | `1` | Hiring-post collector runs |
 | `posts_per_scan` | `100` | Posts read per run |
 | `inbox_checks_per_day` | `4` | LinkedIn inbox reads (E4) |

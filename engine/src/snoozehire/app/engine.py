@@ -83,6 +83,7 @@ from snoozehire.server.workers import load_workers
 from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
 from snoozehire.spine.approvals import FileSiteApprovals
 from snoozehire.spine.ats_loop import AtsLoopParts
+from snoozehire.spine.cooldown import SiteCooldowns
 from snoozehire.spine.lessons import FileLessonStore
 from snoozehire.spine.provenance import FileProvenanceStore
 from snoozehire.spine.services import JobServices
@@ -450,6 +451,7 @@ def build_engine(
     qa_banks = FileQaBankStore(members_root)
     answers = AnswerProviders(profiles=profiles, qa_banks=qa_banks, fact_banks=fact_banks)
     provenance = FileProvenanceStore(members_root)
+    cooldowns = SiteCooldowns(members_root)
     mail_for = mail or _default_mail(configs, secrets, policy, members_root, data_dir)
     # Team server (TM9): each member's browser and claude runs live in their own worker.
     workers = load_workers(settings.workers_file) if settings.workers_file else None
@@ -485,6 +487,8 @@ def build_engine(
             texts=_default_texts(configs, mail_for, clock=clock, sleeper=sleeper),
             live=live,
             naukri_apply_gap=_naukri_apply_gap(configs),
+            # Sites that showed a check open in the visible browser, also after a restart.
+            visible_sites=cooldowns.visible_sites,
         ),
         data_dir=data_dir,
     )
@@ -579,6 +583,8 @@ def build_engine(
         live=live,
         # A job that waited on a question the member's answers now give runs again.
         answers=answers.for_member,
+        # A site that showed a CAPTCHA rests, then is retried slower (never solved).
+        cooldowns=cooldowns,
         audit=audit,
         notifier=notifier,
         clock=clock,

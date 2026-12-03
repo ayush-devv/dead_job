@@ -693,6 +693,11 @@ This report's commit also corrects stale build notes in ADR-0001, 0009 and 0011 
   - an option starting with the answer wins over one containing it ("Graduate/University", not "Post Graduate"), in the provider and the browser;
   - "No Selection" counts as a placeholder, so the free-text fallback runs;
   - **a run's dropdown options never reached `lookup_answer`**: the run registers the spine's recorder, which did not pass `field_choices` on. Fixed, with a test on the real wrapper.
+- **CAPTCHA cool-down (never solving).** Seen live: a DataDome check parked a job at night; the instant retry, meant to open the visible window and hand the check to the member, ran in the background browser again because another job's tab kept it busy, so no alert ever went out (none in the whole log).
+  - `spine/cooldown.py`: each CAPTCHA or bot wall the engine met is a strike against the site (counted once per park); strike *n* rests the site `captcha_cooldown_hours[n-1]` (6 h, 24 h), then the job is unparked before an apply run, one per site; while a site has recent strikes an apply run starts at most one of its jobs; after the last rest its jobs wait for the member. LinkedIn and Naukri are excluded (their checks pause applying, S7).
+  - Sites that showed a check open in the visible browser from the start, remembered on disk (it was in memory only, lost on every restart).
+  - A job that needs the visible window waits up to `visible_wait_seconds` (300) for the browser to be free, so the window really opens and the handoff can alert the member.
+  - Tests: `engine/tests/spine/test_cooldown.py`, `engine/tests/browser/test_visible_fallback.py`.
 - **T7 turn budget enforced by the engine.** A step told `--max-turns 38` made 68 tool calls; the job ended at 131 of its 100 turns. The tool server now serves no more calls than the application has turns left (`StepSpec.max_tool_calls`), and parks the job on its budget past that.
   - **Tests:**
     - `engine/tests/console/test_live_city.py`;

@@ -4,6 +4,7 @@ the site is remembered, and the browser goes back to the background when idle.""
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -79,6 +80,7 @@ def factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BrowserSessionFa
         store=InMemoryOpportunityStore(),
         evidence_root=tmp_path / "evidence",
         settings=settings,
+        visible_wait_seconds=0,
     )
     return BrowserSessionFactory(services, data_dir=tmp_path)
 
@@ -178,3 +180,39 @@ def test_linkedin_is_never_retried_in_a_window(
     linkedin = make_job("https://www.linkedin.com/jobs/view/1/", tmp_path)
     assert not factory.prefer_visible(linkedin)  # S7
     assert factory.prefer_visible(_job(tmp_path, "jobs.initech.example", "opp-9"))
+
+
+async def test_a_visible_job_waits_for_the_busy_browser_so_the_window_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen live: during a night run another job kept the background browser busy, the
+    retry ran in the background again and the member was never handed the check. A job
+    that needs the window now waits for the browser to be free, then opens visibly."""
+    FakeRuntime.started = []
+    monkeypatch.setattr(sessions_module, "BrowserRuntime", FakeRuntime)
+    monkeypatch.setattr(sessions_module, "_VISIBLE_POLL_S", 0.01)
+    factory = BrowserSessionFactory(
+        SessionServices(
+            policy=InMemoryPolicy(),
+            store=InMemoryOpportunityStore(),
+            evidence_root=tmp_path / "evidence",
+            settings=BrowserSettings(mode=BrowserMode.EPHEMERAL, headless=True, live=True),
+            visible_wait_seconds=5,
+            visible_sites=lambda member: {REFUSING},  # it showed a check before
+        ),
+        data_dir=tmp_path,
+    )
+    background = await factory.runtime("asha")
+    assert isinstance(background, FakeRuntime)
+    background.busy = True  # another job's tab
+
+    async def free_soon() -> None:
+        await asyncio.sleep(0.05)
+        background.busy = False
+
+    freeing = asyncio.create_task(free_soon())
+    async with factory.open(_job(tmp_path, REFUSING, "opp-1")) as session:
+        assert isinstance(session, FakeSession)
+        assert not session.runtime.headless  # the window opened after the wait
+    await freeing
+    assert background.stopped

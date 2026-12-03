@@ -57,6 +57,9 @@ __all__ = ["BrowserSessionFactory", "RunSessionProvider", "SessionServices"]
 
 _log = logging.getLogger(__name__)
 
+_VISIBLE_POLL_S = 2.0
+"""How often a job waiting for the visible window checks whether the browser is free."""
+
 
 def _no_mail(member_id: MemberId) -> MailConnector | None:
     del member_id
@@ -100,6 +103,13 @@ class SessionServices:
     """The console's live view; each session publishes its actions there."""
     naukri_apply_gap: Callable[[MemberId], float] = _default_apply_gap
     """Each member's least seconds between two Naukri Apply clicks (fixed, S1)."""
+    visible_sites: Callable[[MemberId], set[str]] | None = None
+    """Sites that showed the member a check before (kept on disk): they open in the
+    visible browser from the start, also after a restart."""
+    visible_wait_seconds: float = 300.0
+    """How long a job that needs the visible window waits for the browser to be free
+    (other jobs' tabs close) before it runs in the background browser after all. The
+    window is what lets the member solve a check (BF5 handoff)."""
 
 
 class BrowserSessionFactory:
@@ -153,34 +163,42 @@ class BrowserSessionFactory:
         allows one browser, so the mode only changes while no session or tab is open;
         otherwise the running browser is used as it is. ``reserve`` counts an apply
         session as open before the lock is released, so no other caller can switch the
-        mode under the session being opened (release it with :meth:`_release`)."""
-        async with self._lock:
-            settings = self.browser_settings(member_id)
-            switchable = (
-                settings.mode is not BrowserMode.CDP
-                and settings.headless
-                and settings.headed_fallback
-                and member_id not in self._no_display
-            )
-            want_headless = settings.headless and not (visible and switchable)
-            runtime = self._runtimes.get(member_id)
-            if (
-                runtime is not None
-                and switchable
-                and runtime.headless != want_headless
-                and not self._open.get(member_id)
-                and runtime.idle()
-            ):
-                await runtime.stop()
-                del self._runtimes[member_id]
-                runtime = None
-            if runtime is None:
-                self.claim_cdp(member_id, settings)
-                runtime = await self._start(member_id, settings, headless=want_headless)
-                self._runtimes[member_id] = runtime
-            if reserve:
-                self._open[member_id] = self._open.get(member_id, 0) + 1
-            return runtime
+        mode under the session being opened (release it with :meth:`_release`).
+
+        A job that wants the visible window while other jobs' tabs keep the background
+        browser busy waits for it to be free (``visible_wait_seconds``), so the window
+        really opens and the member can be handed a check (seen live: during a night run
+        the retry ran in the background browser again and nobody was ever asked)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (self._s.visible_wait_seconds if visible else 0.0)
+        while True:
+            async with self._lock:
+                settings = self.browser_settings(member_id)
+                switchable = (
+                    settings.mode is not BrowserMode.CDP
+                    and settings.headless
+                    and settings.headed_fallback
+                    and member_id not in self._no_display
+                )
+                want_headless = settings.headless and not (visible and switchable)
+                runtime = self._runtimes.get(member_id)
+                mismatch = runtime is not None and switchable and runtime.headless != want_headless
+                busy = bool(self._open.get(member_id)) or (
+                    runtime is not None and not runtime.idle()
+                )
+                if not (mismatch and busy and not want_headless and loop.time() < deadline):
+                    if runtime is not None and mismatch and not busy:
+                        await runtime.stop()
+                        del self._runtimes[member_id]
+                        runtime = None
+                    if runtime is None:
+                        self.claim_cdp(member_id, settings)
+                        runtime = await self._start(member_id, settings, headless=want_headless)
+                        self._runtimes[member_id] = runtime
+                    if reserve:
+                        self._open[member_id] = self._open.get(member_id, 0) + 1
+                    return runtime
+            await asyncio.sleep(_VISIBLE_POLL_S)
 
     async def _start(
         self, member_id: MemberId, settings: BrowserSettings, *, headless: bool
@@ -227,8 +245,18 @@ class BrowserSessionFactory:
         self._open[member_id] = max(self._open.get(member_id, 1) - 1, 0)
 
     def needs_visible(self, member_id: MemberId, host: str) -> bool:
-        """True for a site that dropped this member's background browser before."""
-        return host in self._visible_hosts.get(member_id, set())
+        """True for a site that dropped this member's background browser before, or
+        showed them a check (remembered on disk, so also after a restart)."""
+        if host in self._visible_hosts.get(member_id, set()):
+            return True
+        remembered = self._s.visible_sites
+        if remembered is None or not host:
+            return False
+        try:
+            return host in remembered(member_id)
+        except Exception:  # a read failure only means the background browser first
+            _log.warning("could not read the sites that need the visible browser")
+            return False
 
     def prefer_visible(self, job: ApplyJob) -> bool:
         """:class:`~snoozehire.browser.services.VisibleRetry`: open ``job``'s site in the

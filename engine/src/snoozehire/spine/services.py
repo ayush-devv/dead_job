@@ -38,6 +38,7 @@ from snoozehire.live import LiveBoard
 from .approvals import FileSiteApprovals
 from .ats_loop import AtsLoopParts
 from .attempts import AttemptLedger, FileAttemptLedger
+from .cooldown import SiteCooldowns
 
 __all__ = [
     "AdapterHealth",
@@ -163,6 +164,10 @@ class JobServices:
     answers: Callable[[MemberId], AnswerProvider] | None = None
     """Each member's answers (the same the form filling uses): a job that waited on a
     question they now answer runs again on its own (:mod:`.revive`); None: never."""
+
+    cooldowns: SiteCooldowns | None = None
+    """Sites that showed a CAPTCHA or bot check rest, then are retried slower
+    (:mod:`.cooldown`); None: CAPTCHA jobs simply wait for the member."""
 
     def attempt_ledger(self) -> AttemptLedger:
         """The attempt ledger: ``attempts``, or the file ledger under ``data_root``."""

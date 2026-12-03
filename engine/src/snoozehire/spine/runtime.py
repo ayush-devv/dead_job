@@ -33,6 +33,7 @@ from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.jobs import LifecycleState, Opportunity
 from snoozehire.contracts.policy import ModuleName
 
+from .cooldown import paced, revive_cooled
 from .lanes import Lane
 from .revive import revive_answerable
 from .services import JobServices
@@ -336,7 +337,11 @@ class Ticker:
         self, member_id: MemberId, config: SnoozeHireConfig, run_id: str
     ) -> ModuleTickReport:
         await revive_answerable(self._s, member_id)  # questions answerable by now
+        await self._revive_cooled(member_id, config)  # sites that rested after a check
         due = await due_opportunities(self._s, member_id, config.caps.applications_per_day)
+        cooldowns = self._s.cooldowns
+        if cooldowns is not None:
+            due = await paced(cooldowns, due, member_id, config.caps, self._s.clock())
         await self.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         enqueued: list[str] = []
         for opp in due:
@@ -349,6 +354,33 @@ class Ticker:
             detail=f"{len(enqueued)} job(s) enqueued",
             enqueued=enqueued,
         )
+
+    async def _revive_cooled(self, member_id: MemberId, config: SnoozeHireConfig) -> None:
+        """Unpark the CAPTCHA jobs whose site has rested (one per site); never raises:
+        a failure leaves them parked for the member."""
+        cooldowns = self._s.cooldowns
+        if cooldowns is None:
+            return
+        try:
+            parked = await self._s.store.list_for_member(
+                member_id,
+                states=[LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED],
+                parked=True,
+                limit=200,
+            )
+            ready = await revive_cooled(cooldowns, parked, member_id, config.caps, self._s.clock())
+        except Exception:
+            _log.warning("could not check the sites that showed a check", exc_info=True)
+            return
+        for opp in ready:
+            try:
+                await self._s.store.unpark(
+                    member_id,
+                    opp.id,
+                    resolution="the site rested after a check; trying again, more slowly",
+                )
+            except Exception:
+                _log.warning("could not unpark %s after its site rested", opp.id, exc_info=True)
 
     async def log_open(
         self, member_id: MemberId, run_id: str, module: ScheduledModule, *, jobs: int | None = None
