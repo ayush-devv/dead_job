@@ -85,6 +85,12 @@ the office when the question names only cities the member searches in."""
 
 _WORK_RIGHTS = re.compile(r"\bwork(?:ing)? rights?\b", re.IGNORECASE)
 
+_PRIMARY_SKILLS = re.compile(
+    r"\b(?:primary|key|core|main|top|technical)\s+skill(?:s|\s*set)?\b|^\s*skills?(?:\s*set)?\W*$",
+    re.IGNORECASE,
+)
+_TOP_SKILLS = 6
+
 _START_NOW = re.compile(
     r"\b(?:start|join)(?:ing)? (?:immediately|right away|asap|now)\b|"
     r"\bimmediate(?:ly)? (?:joiner|joining|start|available)\b|\bavailable to (?:start|join) immediately\b",
@@ -151,9 +157,54 @@ def _option_for(value: AnswerValue, options: Sequence[str]) -> str | None:
     if text in {_norm(d) for d in _DECLINE}:
         declines = [o for o in options if any(_norm(d) in _norm(o) for d in _DECLINE)]
         return declines[0] if len(declines) == 1 else None
+    if isinstance(value, int | float):
+        # Seen live: 1.5 years against "0-1 Years", "1-2 Years", "2-5 Years", "5+ Years".
+        ranged = _range_option(float(value), options)
+        if ranged is not None:
+            return ranged
+    elif text and not text[0].isdigit():
+        # The one option that starts with the answer as whole words ("Full" is "Full
+        # work rights"); a number never, so "1" is not "10 years".
+        leading = [o for o in options if f"{_norm(o)} ".startswith(f"{text} ")]
+        if len(leading) == 1:
+            return leading[0]
     scored = sorted(((fuzz.ratio(text, _norm(o)), o) for o in options), reverse=True)
     if scored and scored[0][0] >= 92 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
         return scored[0][1]
+    return None
+
+
+_SPAN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|\u2013|to)\s*(\d+(?:\.\d+)?)")
+_AT_LEAST = re.compile(r"(\d+(?:\.\d+)?)\s*\+|(?:more than|above|over|at least)\s*(\d+(?:\.\d+)?)")
+_BELOW = re.compile(r"(?:less than|under|below|<)\s*(\d+(?:\.\d+)?)")
+
+
+def _bounds(option: str) -> tuple[float, float] | None:
+    """The half-open range ``[low, high)`` an option like "1-2 Years", "5+" or "Less
+    than 1 year" names, or None. Only options with exactly one number shape count."""
+    text = option.casefold()
+    found: list[tuple[float, float]] = []
+    for match in _SPAN.finditer(text):
+        found.append((float(match.group(1)), float(match.group(2))))
+    for match in _AT_LEAST.finditer(text):
+        found.append((float(match.group(1) or match.group(2)), math.inf))
+    for match in _BELOW.finditer(text):
+        found.append((0.0, float(match.group(1))))
+    return found[0] if len(found) == 1 else None
+
+
+def _range_option(value: float, options: Sequence[str]) -> str | None:
+    """The single option whose range holds ``value``: ``low <= value < high`` first
+    (so 2 years is "2-5", not "1-2"), then the closed range; None when none or several."""
+    spans = [(o, b) for o in options if (b := _bounds(o)) is not None]
+    for closed in (False, True):
+        hits = [
+            o for o, (lo, hi) in spans if lo <= value and (value <= hi if closed else value < hi)
+        ]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return None
     return None
 
 
@@ -276,7 +327,9 @@ class ProfileAnswerProvider:
         # current-pay field, whose figure fits neither option, so the member's saved
         # "No" was never reached and the job stayed parked.
         own = self.qa_bank.get(question_key(text), country)
-        if own is not None:
+        # Only when it fits this question's options: "Full" saved for "Work rights" must
+        # not stop the rule that picks "Full work rights" (seen live, a regression).
+        if own is not None and fit_answer(own.answer, question) is not None:
             return AnswerSource.QA_BANK, self.qa_bank.record_use(own).answer
         contact = self._contact_value(key)
         # A Yes / No question about a contact detail ("current location should be
@@ -353,6 +406,9 @@ class ProfileAnswerProvider:
         level = experience_level_answer(question, self.fact_bank)
         if level is not None:
             return AnswerSource.FACT_BANK, level
+        skills = self._primary_skills(question)
+        if skills is not None:
+            return AnswerSource.FACT_BANK, skills
         if field is FieldKey.SKILL_EXPERIENCE:
             # Last resort, after the fact bank and the member's own saved answers: the
             # member's declared answer for a skill the fact bank has no years for.
@@ -561,6 +617,34 @@ class ProfileAnswerProvider:
         if not months:
             return None
         return float(math.floor(len(months) / 12))
+
+    def _primary_skills(self, question: ScreeningQuestion) -> AnswerValue | None:
+        """ "Primary skills" / "Key skills" from the fact bank's skills, most years first
+        (seen live: a Ceipal form's required "Primary Skills" parked two jobs). Free text
+        gets the top skills; a single choice the listed skill the member is strongest
+        in; a multiple choice every listed skill the member has. Only skills the fact
+        bank records, never one it does not (ON9)."""
+        if self.fact_bank is None or not _PRIMARY_SKILLS.search(question.text):
+            return None
+        ranked: dict[str, tuple[float, str]] = {}
+        for item in self.fact_bank.items:
+            if item.kind is FactKind.SKILL:
+                key = canonical_skill(_unversioned(item.text))
+                years = float(item.years) if item.years is not None else 0.0
+                if key not in ranked or years > ranked[key][0]:
+                    ranked[key] = (years, _unversioned(item.text))
+        if not ranked:
+            return None
+        order = sorted(ranked, key=lambda k: -ranked[k][0])
+        if not question.options:
+            return ", ".join(ranked[k][1] for k in order[:_TOP_SKILLS])
+        listed = {canonical_skill(_unversioned(o)): o for o in question.options}
+        mine = [listed[k] for k in order if k in listed]
+        if not mine:
+            return None
+        if question.field_type is FieldType.MULTISELECT:
+            return mine
+        return mine[0]
 
     def _skill_years(self, text: str) -> float | None:
         """Years with a named skill: only when the fact bank records them (ON9). A

@@ -1168,3 +1168,58 @@ async def test_the_members_answer_to_the_very_question_beats_a_profile_field() -
     pay = await p.answer(q("Current CTC (in LPA)", FieldType.NUMBER), country="IN")
     assert pay is not None
     assert pay.source is not AnswerSource.QA_BANK
+
+
+async def test_a_saved_answer_that_fits_no_option_does_not_stop_the_rules() -> None:
+    """Regression (seen live): "Work rights" saved as "Full" fit no option of a form
+    offering "Full work rights", and stopped the work-rights rule. A saved answer is
+    used when it fits; otherwise the rules answer, and "Full" picks "Full work rights"."""
+    qa = QaBank("asha")
+    qa.add("Work rights", "Full")
+    p = ProfileAnswerProvider(
+        profile(), qa, fact_bank=rich_bank(), reference_date=date(2026, 11, 29)
+    )
+    options = ["Full work rights", "Limited work rights"]
+    answer = await p.answer(q("Work rights", FieldType.RADIO, options), country="IN")
+    assert answer is not None
+    assert answer.value == "Full work rights"
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (["0-1 Years", "1-2 Years", "2-5 Years", "5+ Years"], "2-5 Years"),
+        (["0-1", "1-3", "3-5", "5-8"], "3-5"),
+        (["Less than 1 year", "1 to 2 years", "More than 2 years"], "More than 2 years"),
+    ],
+)
+async def test_years_of_experience_pick_the_range_that_holds_them(
+    options: list[str], expected: str
+) -> None:
+    """Seen live: a Ceipal "Experience (years of experience)" dropdown of ranges parked
+    two jobs; the member's years (about 4 here, from the fact bank's roles) fit one range,
+    the lower bound inclusive ("2-5", not "1-2")."""
+    answer = await provider().answer(
+        q("Total years of experience", FieldType.SELECT, options), country="IN"
+    )
+    assert answer is not None
+    assert answer.value == expected
+
+
+async def test_primary_skills_come_from_the_fact_bank_most_years_first() -> None:
+    """Seen live: a required "Primary Skills" parked two jobs. Free text gets the top
+    skills; a single choice the strongest listed one; a multiple choice every listed
+    skill the member has, and never one the fact bank lacks."""
+    p = provider()
+    text = await p.answer(q("Primary Skills"), country="IN")
+    assert text is not None
+    assert str(text.value).startswith("Python, PostgreSQL, FastAPI")
+    offered = ["Java", "PostgreSQL", "Python", "React"]
+    single = await p.answer(q("Primary Skills", FieldType.SELECT, offered), country="IN")
+    assert single is not None
+    assert single.value == "Python"
+    multi = await p.answer(q("Key skills", FieldType.MULTISELECT, offered), country="IN")
+    assert multi is not None
+    assert multi.value == ["Python", "PostgreSQL"]
+    none = await p.answer(q("Primary Skills", FieldType.SELECT, ["Java", "React"]), country="IN")
+    assert none is None
