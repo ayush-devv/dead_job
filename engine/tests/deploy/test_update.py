@@ -94,6 +94,18 @@ def test_update_pulls_first_then_backs_up_migrates_and_restarts(layout: ServerLa
     assert migrate[-4:] == ("--mode", "server", "--data-dir", "/data")
 
 
+def test_update_pulls_from_the_registry_the_install_chose(tmp_path: Path) -> None:
+    layout = ServerLayout(tmp_path / "own")
+    options = InstallOptions(image_tag="dev", image_registry="localhost:5000")
+    install(layout, options, FakeRunner(), now=NOW)
+    runner = FakeRunner()
+    update(layout, runner, now=LATER, tag="dev2")
+    assert runner.ran("docker pull localhost:5000/snoozehire-engine:dev2")
+    assert not runner.ran("ghcr.io")
+    state = layout.load_state()
+    assert state.images.engine == fake_digest("localhost:5000/snoozehire-engine:dev2")
+
+
 def test_a_failed_pull_changes_nothing(layout: ServerLayout) -> None:
     before = layout.state_file.read_text(encoding="utf-8")
     runner = FakeRunner()

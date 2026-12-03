@@ -105,6 +105,14 @@ def install(
     ] = False,
     start: Annotated[bool, typer.Option(help="Pull images and start the stack.")] = True,
     tag: Annotated[str | None, typer.Option(help="Image tag (default: this version).")] = None,
+    registry: Annotated[
+        str | None,
+        typer.Option(
+            envvar="SNOOZEHIRE_IMAGE_REGISTRY",
+            help="Pull the images from this registry, e.g. localhost:5000 for images you "
+            "built and pushed yourself (default: ghcr.io/ayush-devv). Kept for updates.",
+        ),
+    ] = None,
     network_base: Annotated[
         str, typer.Option(help="A free IPv4 /16 for the internal networks.")
     ] = "10.89.0.0/16",
@@ -124,6 +132,7 @@ def install(
         webhook_funnel=webhook_funnel,
         start=start,
         image_tag=tag,
+        image_registry=registry,
         network_base=network_base,
         server_concurrency=concurrency,
     )

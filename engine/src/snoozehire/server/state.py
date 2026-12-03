@@ -117,6 +117,18 @@ class Ports(_Model):
         return self
 
 
+DEFAULT_IMAGE_REGISTRY = "ghcr.io/ayush-devv"
+_REGISTRY = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*$")
+
+
+def validate_registry(value: str) -> str:
+    """A registry host with an optional port and path, such as ``localhost:5000``."""
+    if not _REGISTRY.fullmatch(value) or len(value) > 200:
+        msg = f"invalid image registry {value!r} (e.g. ghcr.io/owner or localhost:5000)"
+        raise ValueError(msg)
+    return value
+
+
 class ImageSet(_Model):
     """The engine and worker image references (``repo:tag`` or ``repo@sha256:...``)."""
 
@@ -145,6 +157,10 @@ class ServerState(_Model):
     server_concurrency: int = Field(default=3, ge=1, le=32)
     webhook_funnel: bool = Field(default=False, description="Expose /webhooks/whatsapp.")
     images: ImageSet
+    image_registry: str = Field(
+        default=DEFAULT_IMAGE_REGISTRY,
+        description="Where install and update pull the images from (see install --registry).",
+    )
     image_history: list[ImageSet] = Field(default_factory=list[ImageSet])
     members: list[MemberRecord] = Field(default_factory=list[MemberRecord])
     next_index: int = Field(default=1, ge=1)
@@ -154,6 +170,11 @@ class ServerState(_Model):
         description="The archive taken just before the last update: what rollback restores.",
     )
     last_update: AwareDatetime | None = None
+
+    @field_validator("image_registry")
+    @classmethod
+    def _registry(cls, value: str) -> str:
+        return validate_registry(value)
 
     @field_validator("network_base")
     @classmethod

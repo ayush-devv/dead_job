@@ -129,6 +129,28 @@ def test_install_creates_keys_files_and_starts(layout: ServerLayout, runner: Fak
     assert order == sorted(order)
 
 
+def test_install_pulls_and_pins_from_the_admins_own_registry(
+    layout: ServerLayout, runner: FakeRunner
+) -> None:
+    """Found live: images are not published yet and install only pulled from ghcr, so a
+    server could not be installed at all. Images the admin built and pushed to their own
+    registry are pulled and pinned by digest the same way."""
+    options = InstallOptions(image_tag="dev", image_registry="localhost:5000")
+    _install(layout, runner, options)
+    state = layout.load_state()
+    assert runner.ran("docker pull localhost:5000/snoozehire-engine:dev")
+    assert runner.ran("docker pull localhost:5000/snoozehire-worker:dev")
+    assert state.images.engine == fake_digest("localhost:5000/snoozehire-engine:dev")
+    assert state.image_registry == "localhost:5000"
+
+
+@pytest.mark.parametrize("registry", ["https://ghcr.io/x", "ghcr.io/x y", "Ghcr.io", "a/../b"])
+def test_install_refuses_a_malformed_registry(layout: ServerLayout, registry: str) -> None:
+    with pytest.raises(ValueError, match="invalid image registry"):
+        _install(layout, FakeRunner(), InstallOptions(image_registry=registry))
+    assert not layout.root.exists()
+
+
 def test_install_uses_a_given_tag(layout: ServerLayout, runner: FakeRunner) -> None:
     _install(layout, runner, InstallOptions(image_tag="dev", start=False))
     state = layout.load_state()

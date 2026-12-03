@@ -54,14 +54,22 @@ flowchart LR
 
 ## Building the images locally
 
+`install` and `update` always **pull** the images and pin the digest the registry
+returned, so locally built images go through a registry you run (a registry on
+`localhost` needs no TLS):
+
 ```sh
-docker build -f deploy/engine.Dockerfile -t snoozehire-engine:dev .
+docker run -d --restart=always -p 127.0.0.1:5000:5000 --name registry registry:2
+docker build -f deploy/engine.Dockerfile -t localhost:5000/snoozehire-engine:dev .
 docker build -f worker/Dockerfile --build-arg CLAUDE_CODE_VERSION=<exact version> \
-  -t snoozehire-worker:dev .
-snoozehire server install --tag dev --accept-terms   # uses the local :dev images
+  -t localhost:5000/snoozehire-worker:dev .
+docker push localhost:5000/snoozehire-engine:dev
+docker push localhost:5000/snoozehire-worker:dev
+snoozehire server install --registry localhost:5000 --tag dev --accept-terms
 ```
 
-`install` and `update` pull the tagged images, then pin the digests they received in
-`.env` and record them in `server.json`, so `rollback` returns to exactly those images.
+The pinned digests go in `.env` and `server.json`, so `rollback` returns to exactly
+those images. The registry is kept in `server.json`: `update --tag <new>` pulls from it
+too.
 
 See [docs/user/server.md](../docs/user/server.md) for the admin guide.

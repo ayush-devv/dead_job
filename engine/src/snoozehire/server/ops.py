@@ -38,7 +38,15 @@ from .preflight import (
     tailscale_hostname,
 )
 from .runner import CommandFailed, CommandResult, CommandRunner
-from .state import ImageSet, MemberRecord, ServerLayout, ServerState, validate_member_id
+from .state import (
+    DEFAULT_IMAGE_REGISTRY,
+    ImageSet,
+    MemberRecord,
+    ServerLayout,
+    ServerState,
+    validate_member_id,
+    validate_registry,
+)
 
 __all__ = [
     "InstallOptions",
@@ -101,6 +109,7 @@ class InstallOptions:
     webhook_funnel: bool = False
     start: bool = True
     image_tag: str | None = None
+    image_registry: str | None = None
     network_base: str = "10.89.0.0/16"
     server_concurrency: int = 3
     uid: int | None = None
@@ -180,9 +189,12 @@ def install(
         raise PreflightFailed(checks)
     report = OpReport(steps=[f"checked {c.name}: {c.detail}" for c in checks])
     uid, gid = _ids()
+    registry = validate_registry(options.image_registry or DEFAULT_IMAGE_REGISTRY)
     if layout.exists():
         state = layout.load_state()
         state.webhook_funnel = state.webhook_funnel or options.webhook_funnel
+        if options.image_registry:
+            state.image_registry = registry  # the next update pulls from here
         report.step("found an existing install: keeping its keys, members and data")
     else:
         state = ServerState(
@@ -192,7 +204,8 @@ def install(
             network_base=options.network_base,
             server_concurrency=options.server_concurrency,
             webhook_funnel=options.webhook_funnel,
-            images=default_images(options.image_tag),
+            images=default_images(options.image_tag, registry),
+            image_registry=registry,
         )
     if options.require_tailscale:
         state.hostname = tailscale_hostname(runner) or state.hostname
@@ -520,7 +533,7 @@ def update(
     state = layout.load_state()
     key = load_key_file(layout.backup_key_file)
     report = OpReport()
-    target = default_images(tag)
+    target = default_images(tag, state.image_registry)
     _pull(runner, target)
     pinned = _pin_images(runner, target)
     report.step(f"pulled {pinned.engine} and {pinned.worker}")

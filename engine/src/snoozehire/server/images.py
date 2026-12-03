@@ -1,7 +1,8 @@
 """Engine and worker image references (SEC3, ADR-0007 control 8, ADR-0011).
 
-Images are published by CI as ``ghcr.io/ayush-devv/snoozehire-engine`` and
-``-worker``, tagged with the package version. ``install`` and ``update`` pull the tag,
+Images are published as ``ghcr.io/ayush-devv/snoozehire-engine`` and ``-worker``,
+tagged with the package version; an admin who builds their own points ``install
+--registry`` at a registry they run. ``install`` and ``update`` pull the tag,
 then **pin the digest** they actually got (``repo@sha256:...``) in ``.env`` and record
 it in ``server.json``, so a later ``rollback`` returns to exactly the same images.
 No digest is ever hard-coded or guessed here.
@@ -16,9 +17,10 @@ from typing import cast
 import snoozehire
 
 from .runner import CommandFailed, CommandRunner
-from .state import ImageSet
+from .state import DEFAULT_IMAGE_REGISTRY, ImageSet
 
 __all__ = [
+    "DEFAULT_IMAGE_REGISTRY",
     "ENGINE_REPOSITORY",
     "WORKER_REPOSITORY",
     "default_images",
@@ -27,8 +29,8 @@ __all__ = [
     "version_tag",
 ]
 
-ENGINE_REPOSITORY = "ghcr.io/ayush-devv/snoozehire-engine"
-WORKER_REPOSITORY = "ghcr.io/ayush-devv/snoozehire-worker"
+ENGINE_REPOSITORY = f"{DEFAULT_IMAGE_REGISTRY}/snoozehire-engine"
+WORKER_REPOSITORY = f"{DEFAULT_IMAGE_REGISTRY}/snoozehire-worker"
 _TAG_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -39,13 +41,16 @@ def version_tag(version: str | None = None) -> str:
     return tag or "latest-dev"
 
 
-def default_images(tag: str | None = None) -> ImageSet:
-    """Tagged (not yet pinned) references for this package version or ``tag``."""
+def default_images(tag: str | None = None, registry: str = DEFAULT_IMAGE_REGISTRY) -> ImageSet:
+    """Tagged (not yet pinned) references for this package version or ``tag``, from
+    ``registry`` (the published one, or the admin's own for images they built)."""
     use = tag or version_tag()
     if _TAG_UNSAFE.search(use):
         msg = f"invalid image tag {use!r}"
         raise ValueError(msg)
-    return ImageSet(engine=f"{ENGINE_REPOSITORY}:{use}", worker=f"{WORKER_REPOSITORY}:{use}")
+    return ImageSet(
+        engine=f"{registry}/snoozehire-engine:{use}", worker=f"{registry}/snoozehire-worker:{use}"
+    )
 
 
 def repository_of(reference: str) -> str:
