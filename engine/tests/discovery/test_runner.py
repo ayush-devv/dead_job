@@ -24,7 +24,13 @@ from snoozehire.contracts.adapters import (
 from snoozehire.contracts.config import SearchConfig, SnoozeHireConfig
 from snoozehire.contracts.connectors import MailMessage
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
-from snoozehire.contracts.jobs import LifecycleState, ScreenCode, SourceKind
+from snoozehire.contracts.jobs import (
+    LifecycleState,
+    ScreenCode,
+    ScreeningDecision,
+    ScreeningReason,
+    SourceKind,
+)
 from snoozehire.contracts.policy import BudgetKind, ModuleName, PauseReason
 from snoozehire.contracts.resume import FactBank, Profile
 from snoozehire.discovery import DiscoveryRunner, SourceRegistry
@@ -419,3 +425,54 @@ async def test_a_skipped_job_seen_again_is_screened_on_the_current_rules(
     # Seen a third time: it has its description now, so nothing is opened again.
     await world.runner(InMemoryPolicy()).run(config, now=NOW + timedelta(hours=2))
     assert sum("/4000000003" in url for url in world.fetcher.calls) == 1
+
+
+async def test_a_job_the_member_skipped_or_a_scam_is_never_screened_again(
+    world: World, asha_profile: Profile, asha_fact_bank: FactBank
+) -> None:
+    """Only the screener's own skips are screened again. A job the member skipped keeps
+    its (eligible) decision and stays skipped; a scam verdict stays, even when the rules
+    would now pass the job. Neither is opened, announced or applied to."""
+    seen: list[str] = []
+    await world.runner(InMemoryPolicy()).run(world.config, now=NOW)
+    opps = {o.posting.title: o for o in await world.store.list_for_member("asha", limit=1000)}
+    member_skip = opps["Backend Engineer II"]
+    assert member_skip.state is LifecycleState.SCREENED_ELIGIBLE
+    await world.store.transition(
+        "asha",
+        member_skip.id,
+        LifecycleState.SCREENED_SKIPPED,
+        reason="skipped by the member",
+        actor="member:asha",
+    )
+    scam = opps["Software Engineer, Python"]
+    await world.store.record_screening(
+        "asha",
+        scam.id,
+        ScreeningDecision(
+            eligible=False,
+            outcome=LifecycleState.SCREENED_SKIPPED,
+            reasons=[ScreeningReason(code=ScreenCode.SCAM, detail="personal_domain_hr")],
+        ),
+    )
+    # Bengaluru becomes a target city: the scam-skipped job would pass on its card now.
+    cities = [*world.config.locations.cities, "Bengaluru"]
+    config = world.config.model_copy(
+        update={"locations": world.config.locations.model_copy(update={"cities": cities})}
+    )
+    runner = DiscoveryRunner(
+        registry=world.registry,
+        store=world.store,
+        policy=InMemoryPolicy(),
+        screener=Screener(config, profile=asha_profile, fact_bank=asha_fact_bank),
+        on_new=lambda member, opp_id: seen.append(opp_id),
+    )
+    report = await runner.run(config, now=NOW + timedelta(hours=1))
+    for opp_id in (member_skip.id, scam.id):
+        after = await world.store.get("asha", opp_id)
+        assert after is not None
+        assert after.state is LifecycleState.SCREENED_SKIPPED
+    assert member_skip.id not in seen
+    assert scam.id not in seen
+    assert report.rescreened == 0
+    assert not any("/4000000003" in url for url in world.fetcher.calls)

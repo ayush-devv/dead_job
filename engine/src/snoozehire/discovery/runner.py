@@ -36,6 +36,7 @@ from snoozehire.contracts.jobs import (
     LifecycleState,
     Opportunity,
     OpportunityStore,
+    ScreenCode,
 )
 from snoozehire.contracts.policy import PolicyService
 from snoozehire.screening.history import ApplicationHistory
@@ -89,6 +90,21 @@ class DiscoveryReport(BaseModel):
     jd_pages_opened: int = Field(default=0, description="Job pages opened for cards (charged).")
     stopped: str | None = None
     notes: list[str] = Field(default_factory=list[str])
+
+
+def _screened_out(opp: Opportunity) -> bool:
+    """True for a job the screener itself skipped, which may be screened again. Never a
+    job the member skipped (or outreach set aside): that move leaves the screener's
+    eligible decision stored, and the member's word stands. Never a scam verdict, which
+    may come from a post the screener does not see again."""
+    screening = opp.screening
+    return (
+        opp.state is LifecycleState.SCREENED_SKIPPED
+        and not opp.is_parked
+        and screening is not None
+        and screening.outcome is LifecycleState.SCREENED_SKIPPED
+        and all(r.code is not ScreenCode.SCAM for r in screening.reasons)
+    )
 
 
 class DiscoveryRunner:
@@ -227,7 +243,7 @@ class DiscoveryRunner:
                 report.merged += int(result.merged_sources)
                 index.add(result.opportunity)
                 opp = result.opportunity
-                if opp.state is LifecycleState.SCREENED_SKIPPED and not opp.is_parked:
+                if _screened_out(opp):
                     enrich_open = await self._rescreen(
                         opp, ctx, index, history, report, enrich_open
                     )
@@ -288,8 +304,8 @@ class DiscoveryRunner:
             read, open_ = await self._read_page(posting, ctx, report, open_)
             if read is None:
                 return open_
-            if read.description:
-                posting = filled = read
+            # Screened on the page read (it may say the job is closed), kept on the job.
+            posting = filled = read
         decision = self._screener.screen(
             posting,
             history=history,
