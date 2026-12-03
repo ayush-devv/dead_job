@@ -26,6 +26,7 @@ from typing import cast
 import yaml
 from pydantic import JsonValue
 
+from snoozehire.console.wiring import TRUSTED_PROXIES_ENV
 from snoozehire.contracts.config import MemberInfo, ServerConfig
 
 from .state import MemberRecord, ServerLayout, ServerState, atomic_write
@@ -162,7 +163,7 @@ def _engine_service(state: ServerState) -> dict[str, JsonValue]:
         "SNOOZEHIRE_WORKERS_FILE": ENGINE_WORKERS_FILE,
         "SNOOZEHIRE_RUNS_DIR": ENGINE_RUNS_DIR,
         "SNOOZEHIRE_SKILLS_DIR": SKILLS_DIR,
-        "SNOOZEHIRE_CONSOLE_TRUSTED_PROXIES": state.host_ip(0, _GATEWAY_HOST),
+        TRUSTED_PROXIES_ENV: state.host_ip(0, _GATEWAY_HOST),
         "SNOOZEHIRE_MCP_HOST": "0.0.0.0",  # noqa: S104 - internal networks only, see allowed hosts
         "SNOOZEHIRE_MCP_PORT": str(state.ports.mcp),
         "SNOOZEHIRE_MCP_ALLOWED_HOSTS": mcp_hosts,

@@ -88,6 +88,16 @@ def test_entrypoint_binds_outside_listeners_to_the_member_address_only() -> None
     assert "wait -n" in lines
 
 
+def test_entrypoint_clears_a_stale_display_lock_before_xvfb() -> None:
+    """Found live: /tmp survives a container stop and start, and Xvfb refused to start
+    while its old lock existed, so the worker restarted forever after an update."""
+    lines = _entrypoint_commands()
+    clear = next(i for i, line in enumerate(lines) if '"/tmp/.X${DISPLAY_NUM#:}-lock"' in line)
+    xvfb = next(i for i, line in enumerate(lines) if line.startswith("Xvfb "))
+    assert lines[clear].startswith("rm -f ")
+    assert clear < xvfb
+
+
 def test_entrypoint_does_not_evade_detection() -> None:
     """No fingerprint, user-agent or automation-flag changes (requirements section 5.3)."""
     text = _text(WORKER / "entrypoint.sh").lower()

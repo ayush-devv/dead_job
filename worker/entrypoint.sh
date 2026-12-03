@@ -27,6 +27,10 @@ mkdir -p "${PROFILE_DIR}" "${SNOOZEHIRE_RUNS_DIR}"
 # A crashed Chromium leaves a lock behind; the profile itself is kept.
 rm -f "${PROFILE_DIR}/SingletonLock" "${PROFILE_DIR}/SingletonSocket" "${PROFILE_DIR}/SingletonCookie"
 
+# So does a stopped container's Xvfb: /tmp survives `compose stop`/`start` (an update,
+# a reboot), and Xvfb refuses to start while its lock exists, so the worker restarted
+# forever (found live). Nothing else runs yet, so the lock is always stale here.
+rm -f "/tmp/.X${DISPLAY_NUM#:}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM#:}"
 Xvfb "${DISPLAY_NUM}" -screen 0 1366x900x24 -nolisten tcp &
 export DISPLAY="${DISPLAY_NUM}"
 sleep 1

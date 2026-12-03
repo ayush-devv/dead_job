@@ -13,7 +13,8 @@ import pytest
 import yaml
 
 from snoozehire.browser.settings import live_from_env
-from snoozehire.contracts.config import MemberRole, ServerConfig
+from snoozehire.console.wiring import TRUSTED_PROXIES_ENV, make_settings
+from snoozehire.contracts.config import MemberRole, RunMode, ServerConfig
 from snoozehire.server.compose import (
     ENGINE_SERVICE,
     build_compose,
@@ -140,13 +141,19 @@ def test_hardening_on_every_service() -> None:
     assert secrets_mount["read_only"] is True
 
 
-def test_console_binds_to_the_edge_address_and_trusts_only_its_gateway() -> None:
+def test_console_binds_to_the_edge_address_and_trusts_only_its_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     engine = _services()[ENGINE_SERVICE]
     command = cast("list[str]", engine["command"])
     assert command[:4] == ["snoozehire", "console", "serve", "--server"]
     assert command[command.index("--host") + 1] == "10.89.0.2"
     env = cast("dict[str, str]", engine["environment"])
     assert env["SNOOZEHIRE_CONSOLE_TRUSTED_PROXIES"] == "10.89.0.1"
+    # Found live: compose set it but the console never read it, so every member got 403.
+    monkeypatch.setenv(TRUSTED_PROXIES_ENV, env[TRUSTED_PROXIES_ENV])
+    settings = make_settings(tmp_path, mode=RunMode.SERVER)
+    assert settings.trusted_proxies == ("10.89.0.1",)
     template = command[command.index("--novnc-url") + 1]
     assert template.startswith("https://snoozehire-box.example-tailnet.ts.net/")
     assert "{member_id}" in template
