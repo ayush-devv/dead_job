@@ -271,6 +271,13 @@ class ProfileAnswerProvider:
         standing = self.profile.standing_answers.get(key)
         if standing is not None:
             return AnswerSource.STANDING_ANSWER, standing
+        # The member's own answer to this very question beats one derived from the
+        # profile. Seen live: a Yes / No "CTC range ..." question was matched to the
+        # current-pay field, whose figure fits neither option, so the member's saved
+        # "No" was never reached and the job stayed parked.
+        own = self.qa_bank.get(question_key(text), country)
+        if own is not None:
+            return AnswerSource.QA_BANK, self.qa_bank.record_use(own).answer
         contact = self._contact_value(key)
         # A Yes / No question about a contact detail ("current location should be
         # <city>", keyed "city" by the adapter) asks about the value, not for it: the

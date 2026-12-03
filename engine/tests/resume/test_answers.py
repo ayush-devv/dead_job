@@ -1149,3 +1149,22 @@ async def test_a_gender_answer_if_required_is_used_only_without_a_way_to_decline
         q("Gender", FieldType.SELECT, ["Male", "Female"]), country="IN"
     )
     assert none is None
+
+
+async def test_the_members_answer_to_the_very_question_beats_a_profile_field() -> None:
+    """Seen live: "CTC range- 8-10LPA 3- 5yrs 10-16LPA- 5-8yrs" (Yes / No) matched the
+    current-pay field, whose figure fits neither option; the member's saved "No" was
+    never reached. Another pay question still gets the profile's figure."""
+    qa = QaBank("asha")
+    question = "CTC range- 8-10LPA 3- 5yrs 10-16LPA- 5-8yrs"
+    qa.add(question, "No")
+    p = ProfileAnswerProvider(
+        profile(), qa, fact_bank=rich_bank(), reference_date=date(2026, 11, 29)
+    )
+    band = await p.answer(q(question, FieldType.RADIO, ["Yes", "No"]), country="IN")
+    assert band is not None
+    assert band.value == "No"
+    assert band.source is AnswerSource.QA_BANK
+    pay = await p.answer(q("Current CTC (in LPA)", FieldType.NUMBER), country="IN")
+    assert pay is not None
+    assert pay.source is not AnswerSource.QA_BANK
