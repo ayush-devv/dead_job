@@ -92,6 +92,11 @@ class AdapterHealth(Protocol):
         failed too often in a row."""
         ...
 
+    async def degraded_portals(self) -> frozenset[str]:
+        """The portals whose jobs are held because their adapter is degraded (R4): an
+        apply run tries at most one of each."""
+        ...
+
 
 @runtime_checkable
 class RunLog(Protocol):

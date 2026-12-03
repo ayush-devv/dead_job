@@ -982,6 +982,10 @@ class SqlPolicyService:
             )
         )
 
+    async def notify(self, note: Notification) -> None:
+        """Send one alert to the member (E6); a channel failure is logged, never raised."""
+        await self._notify(note)
+
     async def resume(self, member_id: str, module: ModuleName | None) -> None:
         """Lift the pause of ``module`` (``None``: the all-modules pause)."""
         scope = ALL if module is None else module.value

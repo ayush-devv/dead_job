@@ -12,6 +12,7 @@ from snoozehire.contracts.connectors import NotificationKind
 from snoozehire.contracts.errors import AccountHealthWarning, ModulePaused
 from snoozehire.contracts.policy import ModuleName, PauseReason
 from snoozehire.policy import AutoPause, SqlPolicyService
+from snoozehire.spine.apply import TIER2_ADAPTER
 from snoozehire.store.db import Database
 from tests.core.conftest import MutableClock
 from tests.core.test_policy import ASHA, RecordingNotifier, linkedin_action, submit
@@ -101,6 +102,36 @@ async def test_repeated_adapter_failures_pause_apply(
     assert await auto.adapter_status("greenhouse") == "degraded"
     assert await policy.paused_reason(ASHA, M.APPLY) is PauseReason.ADAPTER_FAILURES
     assert await auto.adapter_status("lever") == "unknown"
+    # Apply paused (the last reports had no portal), and its known portal stays held
+    # after the member resumes.
+    assert await auto.degraded_portals() == {"greenhouse"}
+
+
+async def test_a_failing_single_portal_adapter_holds_only_its_portal(
+    auto: AutoPause, policy: SqlPolicyService, notifier: RecordingNotifier
+) -> None:
+    """R4 + H7 (4 December 2026): a known portal's jobs are held instead of all of apply,
+    with one notification; a success lifts the hold."""
+    for _ in range(4):
+        assert not await auto.record_adapter_result(ASHA, "workday", ok=False, portal="workday")
+    assert await policy.paused_reason(ASHA, M.APPLY) is None
+    assert await auto.degraded_portals() == {"workday"}
+    assert [n.title for n in notifier.sent] == [
+        "SnoozeHire is holding workday jobs: workday keeps failing"
+    ]
+    await auto.record_adapter_result(ASHA, "workday", ok=True, portal="workday")
+    assert await auto.degraded_portals() == frozenset()
+
+
+async def test_a_failing_tier2_adapter_still_pauses_apply(
+    auto: AutoPause, policy: SqlPolicyService
+) -> None:
+    """The tier-2 adapter serves many portals, so holding one would not stop it."""
+    for _ in range(2):
+        assert not await auto.record_adapter_result(ASHA, TIER2_ADAPTER, ok=False, portal="icims")
+    assert await auto.record_adapter_result(ASHA, TIER2_ADAPTER, ok=False, portal="icims")
+    assert await policy.paused_reason(ASHA, M.APPLY) is PauseReason.ADAPTER_FAILURES
+    assert await auto.degraded_portals() == frozenset()
 
 
 async def test_budget_stop_lifts_at_local_midnight(

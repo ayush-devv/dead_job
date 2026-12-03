@@ -182,7 +182,8 @@ async def due_opportunities(
     services: JobServices, member_id: MemberId, limit: int
 ) -> list[Opportunity]:
     """The member's jobs ready for the job workflow, **newest posting first**: eligible
-    or prepared, not parked, and not waiting out a BF9 backoff.
+    or prepared, not parked, and not waiting out a BF9 backoff. A portal whose adapter
+    is degraded (R4) gets one job, to test whether it works again; the rest wait.
 
     Early applicants get read first, so with a daily cap the freshest jobs get the
     applications (they used to go oldest first, behind week-old ones). Every candidate
@@ -207,9 +208,17 @@ async def due_opportunities(
             break
         offset += _DUE_PAGE
     candidates.sort(key=posted_at, reverse=True)
+    health = services.adapter_health
+    held = await health.degraded_portals() if health is not None else frozenset[str]()
+    tested: set[str] = set()
     due: list[Opportunity] = []
     for opp in candidates:
+        portal = opp.posting.apply_route.portal.value
+        if portal in tested:
+            continue  # held: one job a run tests the portal, the others wait
         if (await ledger.get(member_id, opp.id)).due(now):
+            if portal in held:
+                tested.add(portal)
             due.append(opp)
             if len(due) == limit:
                 break

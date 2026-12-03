@@ -18,13 +18,14 @@ from snoozehire.contracts.jobs import (
     ApplyRoute,
     ApplyRouteKind,
     JobPosting,
+    Opportunity,
     ParkInfo,
     ParkReason,
     PortalKind,
     SourceKind,
     SourceRef,
 )
-from snoozehire.contracts.policy import IdempotencyKey, ModuleName, PauseReason
+from snoozehire.contracts.policy import IdempotencyKey, ModuleName
 from snoozehire.contracts.resume import FactBank, OutputFormat, Profile, ResumeArtifact
 from snoozehire.policy import AutoPause, SqlPolicyService
 from snoozehire.spine.apply import (
@@ -33,6 +34,7 @@ from snoozehire.spine.apply import (
     adapter_health,
     allowed_hosts,
 )
+from snoozehire.spine.runtime import due_opportunities
 from snoozehire.spine.services import AdapterHealth
 from snoozehire.spine.workflow import JobRunStatus, JobWorkflow
 from snoozehire.store.db import Database
@@ -58,14 +60,18 @@ def parked(reason: ParkReason, adapter: str | None = "greenhouse") -> ApplyOutco
 class RecordingHealth:
     """An :class:`AdapterHealth` that keeps every result it was given."""
 
-    def __init__(self) -> None:
+    def __init__(self, degraded: set[str] | None = None) -> None:
         self.results: list[tuple[str, str, bool, str]] = []
+        self.degraded = degraded if degraded is not None else set[str]()
 
     async def record_adapter_result(
         self, member_id: str, adapter: str, *, ok: bool, portal: str = "unknown"
     ) -> bool:
         self.results.append((member_id, adapter, ok, portal))
         return False
+
+    async def degraded_portals(self) -> frozenset[str]:
+        return frozenset(self.degraded)
 
 
 @pytest.fixture
@@ -194,11 +200,12 @@ async def test_the_record_step_counts_each_outcome_once(
     ]
 
 
-async def test_repeated_adapter_failures_pause_apply(
+async def test_repeated_adapter_failures_hold_only_their_portal(
     h: Harness, sample_posting: JobPosting, db: Database
 ) -> None:
-    """Three failures of one adapter in a row (across jobs) mark it degraded and pause
-    apply; the member is notified, and the next job never reaches the executor."""
+    """Three failures of one adapter in a row (across jobs) mark it degraded and hold
+    its portal's jobs, not all of apply (R4, H7 as changed on 4 December 2026); the
+    member is notified once."""
     config = h.config.model_copy(update={"caps": CapsConfig(adapter_failures_before_pause=3)})
     configs = StaticConfigProvider([config])
     policy = SqlPolicyService(db, configs, clock=h.clock, notifier=h.notifier)
@@ -206,7 +213,7 @@ async def test_repeated_adapter_failures_pause_apply(
     services = replace(h.services(), policy=policy, adapter_health=auto)
     workflow = JobWorkflow(services)
     ok = submitted().model_copy(update={"adapter": "greenhouse"})
-    h.executor.queue(failed(), failed(), ok, failed(), failed(), failed())
+    h.executor.queue(failed(), failed(), ok, failed(), failed(), failed(), failed())
 
     reports: list[JobRunStatus] = []
     for n in range(7):
@@ -215,23 +222,45 @@ async def test_repeated_adapter_failures_pause_apply(
         reports.append((await workflow.run(ASHA, opp.id)).status)
         if n == 1:
             # Two failures, then a success: the count starts again (R4).
-            assert await policy.paused_reason(ASHA, ModuleName.APPLY) is None
+            assert await auto.adapter_status("greenhouse") == "ok"
 
-    assert reports[:6] == [
+    assert reports == [
         JobRunStatus.FAILED,
         JobRunStatus.FAILED,
         JobRunStatus.SUBMITTED,
         JobRunStatus.FAILED,
         JobRunStatus.FAILED,
         JobRunStatus.FAILED,
+        JobRunStatus.FAILED,  # a fourth failure extends the hold, no second alert
     ]
-    assert await policy.paused_reason(ASHA, ModuleName.APPLY) is PauseReason.ADAPTER_FAILURES
+    assert await policy.paused_reason(ASHA, ModuleName.APPLY) is None
     assert await auto.adapter_status("greenhouse") == "degraded"
-    assert reports[6] is JobRunStatus.STOPPED
-    assert len(h.executor.jobs) == 6  # the seventh job never reached the browser
-    paused = [n for n in h.notifier.sent if "adapter failures" in n.title]
-    assert len(paused) == 1
-    assert "greenhouse" in paused[0].body
+    assert await auto.degraded_portals() == {"testbed"}
+    held = [n for n in h.notifier.sent if "holding" in n.title]
+    assert len(held) == 1
+    assert "testbed" in held[0].title
+    assert "greenhouse" in held[0].body
+
+
+async def test_a_held_portal_gets_one_job_a_run(h: Harness, sample_posting: JobPosting) -> None:
+    """Selection: other portals fill the run, a held portal sends one job to test it."""
+    health = RecordingHealth(degraded={"testbed"})
+    services = replace(h.services(), adapter_health=health)
+    held = [await h.eligible(_posting(sample_posting, n)) for n in range(3)]
+    other: list[Opportunity] = []
+    for n in range(3, 5):
+        posting = _posting(sample_posting, n)
+        route = posting.apply_route.model_copy(update={"portal": PortalKind.GREENHOUSE})
+        other.append(await h.eligible(posting.model_copy(update={"apply_route": route})))
+
+    due = await due_opportunities(services, ASHA, 10)
+    portals = sorted(o.posting.apply_route.portal.value for o in due)
+    assert portals == ["greenhouse", "greenhouse", "testbed"]
+    assert {o.id for o in other} <= {o.id for o in due}
+    assert len({o.id for o in held} & {o.id for o in due}) == 1
+
+    health.degraded.clear()  # the test job went through: the hold lifts
+    assert len(await due_opportunities(services, ASHA, 10)) == 5
 
 
 async def test_a_run_the_kill_switch_cut_short_is_stopped_not_a_failure(

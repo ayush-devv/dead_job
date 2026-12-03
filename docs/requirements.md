@@ -325,7 +325,7 @@ These would turn a personal assistant into an abuse tool, put users' accounts at
 | H4 | Dry-run mode for every module: everything except submit and send |
 | H5 | Run report: applied, skipped by reason, parked by reason, errors, tokens/cost |
 | H6 | **Autonomy switches per action** (submit, OTP, account creation, portal sign-in, outreach send). **Default after setup: fully automatic** (Q3), account creation and portal sign-in included. Each switch can be turned off. The safety caps (S1, S6) always apply |
-| H7 | **Kill switch and auto-pause.** One command stops every module immediately. Each module also pauses itself and notifies the user (E6) on any of these: a LinkedIn warning or restriction (S7), the bounce threshold (S6), the budget stop (T4), or repeated adapter failures (R4) |
+| H7 | **Kill switch and auto-pause.** One command stops every module immediately. Each module also pauses itself and notifies the user (E6) on any of these: a LinkedIn warning or restriction (S7), the bounce threshold (S6), the budget stop (T4), or repeated adapter failures (R4). Repeated failures of an adapter whose portal is known hold only that portal's jobs, not all of apply (change log, 4 December 2026) |
 | H8 | **User commands** inside Claude Code: setup, status, run now, pause / resume, review parked items, resolve a parked item, export, delete, doctor |
 | H10 | **Run window and keep-awake** (change log, 29 November 2026): a configurable active window (for example overnight), with the machine kept awake on macOS, Linux and Windows during it, and resume after sleep (H3) |
 | H9 | **Resume a parked job.** When the user resolves a parked item (signs in, answers a question, approves an ID upload), the agent continues that job from where it stopped, without redoing finished steps |
@@ -369,7 +369,7 @@ These would turn a personal assistant into an abuse tool, put users' accounts at
 | R1 | Exactly-once submits and sends, across overlapping runs. `[E]` Overlapping runs once sent duplicate emails |
 | R2 | When the DOM changes or a selector breaks: park and log. Never guess-click |
 | R3 | Every opportunity is always in a known lifecycle state, even after a crash |
-| R4 | Breakage is detected: a run marks an adapter as degraded after repeated failures, and the status matrix reflects it |
+| R4 | Breakage is detected: a run marks an adapter as degraded after repeated failures, and the status matrix reflects it. While it is degraded, that portal's jobs are held except one per apply run, whose success lifts the hold (change log, 4 December 2026) |
 
 ### 7.5 Performance, freshness and cost
 | ID | Requirement | Placeholder |
@@ -508,5 +508,6 @@ Pre-lock review added these, all consistent with the plan:
 | 29 Nov 2026 | **Clarifications from ADR-0005 to ADR-0011** (architecture closed by the owner's delegation):<br>• **M1:** Gmail uses an app password over IMAP/SMTP. OAuth is deferred.<br>• **E6:** the email digest is added as a zero-setup fallback. WhatsApp uses the official Cloud API only.<br>• **E7:** Google Sheets sync is one-way, through a service account.<br>• **TM5:** console sign-in uses Tailscale identity. On a laptop it binds to localhost.<br>• **TM6:** "the admin never sees secrets" is guaranteed by the application, not cryptographically against root on the server. This limit is documented.<br>• **OS1:** the license is Apache-2.0 with DCO sign-off | M1, E6, E7, TM5, TM6, OS1 | Accepted ADRs 0005–0011 |
 | 29 Nov 2026 | **PV6 added:** evidence retention. Keep confirmation and error screenshots (compressed), gzip saved pages, expire step traces after `[A]` 30 days | PV6 | Sizing §5: about 16 GB a year raw vs about 3 GB with the policy |
 | 30 Nov 2026 | **B3, B5 and H6 changed:** portal sign-in and account creation are **on by default** (they were opt-in). Each can still be turned off; `caps.account_creations_per_day` (default 3) still applies, and account creation verifies through the B4 mailbox flow | B3, B5, H6 | The owner wants careers-portal sign-in and account creation to run automatically after setup |
+| 4 Dec 2026 | **H7 and R4 changed:** when an adapter whose portal is known fails `caps.adapter_failures_before_pause` times in a row, it is marked degraded and only that portal's jobs are held, with a notification; other portals keep applying. One held job is tried per apply run, and its success lifts the hold. An adapter whose portal is unknown still pauses all of apply | H7, R4 | Found live: three Workday failures paused all of apply and left 49 non-Workday jobs waiting |
 
 **Already settled by the user's plan (28 November 2026):** the product *can* auto-submit, auto-fill email OTPs, auto-email posters who ask for email, let the collector trigger applies, use a configurable persistent page count, and run a max-3 tailor/scan loop with a 90 target.

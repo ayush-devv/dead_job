@@ -5,7 +5,8 @@ Each module pauses itself and notifies the member on:
 * a LinkedIn (or other source) warning, restriction or re-verification page (S7):
   every module using that account pauses, and nothing works around it;
 * the bounce threshold (S6): outreach pauses;
-* repeated adapter failures (R4): apply pauses and the adapter is marked degraded;
+* repeated adapter failures (R4): the adapter is marked degraded and its portal's jobs
+  are held (one per apply run is still tried); when its portal is unknown, apply pauses;
 * the budget stop (T4): the module pauses until the member's next local midnight;
 * an invalid or expired Claude token (TM3): everything pauses.
 """
@@ -21,6 +22,7 @@ from sqlalchemy import Table, case, func, select, update
 from snoozehire.config.paths import member_zone
 from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.config import ConfigProvider
+from snoozehire.contracts.connectors import Notification, NotificationKind, Priority
 from snoozehire.contracts.errors import AccountHealthWarning
 from snoozehire.contracts.policy import ModuleName, PauseReason
 from snoozehire.store.db import Database, insert_ignore
@@ -40,6 +42,10 @@ SOURCE_MODULES: dict[str, tuple[ModuleName, ...]] = {
 _DEFAULT_SOURCE_MODULES = (_M.APPLY, _M.DISCOVERY)
 
 _SENT, _BOUNCED, _ADAPTER_FAILS = "email_sent", "email_bounced", "adapter_consecutive_failures"
+_UNKNOWN_PORTAL = "unknown"
+_MULTI_PORTAL_ADAPTERS = frozenset({"tier2"})
+"""Adapters that serve many portals (``spine.apply.TIER2_ADAPTER``): holding the one
+portal they last failed on would not stop them, so their failures pause all of apply."""
 
 
 class AutoPause:
@@ -161,7 +167,10 @@ class AutoPause:
         self, member_id: str, adapter: str, *, ok: bool, portal: str = "unknown"
     ) -> bool:
         """Track consecutive failures of ``adapter``; at the configured count, mark it
-        degraded (R4) and pause apply (H7). Returns True when apply was paused."""
+        degraded (R4). A degraded adapter of a known ``portal`` holds only that portal's
+        jobs (:meth:`degraded_portals`) and notifies once; one whose portal is unknown
+        pauses all of apply (H7), as does the many-portal tier-2 adapter. Returns True when
+        apply was paused."""
         if ok:
             await self._reset_failures(member_id, adapter)
             await self._set_status(adapter, portal, "ok", 0)
@@ -173,8 +182,24 @@ class AutoPause:
             return False
         await self._set_status(adapter, portal, "degraded", failures)
         detail = f"adapter {adapter!r} failed {failures} times in a row"
-        await self._policy.pause(member_id, _M.APPLY, PauseReason.ADAPTER_FAILURES, detail)
-        return True
+        if portal == _UNKNOWN_PORTAL or adapter in _MULTI_PORTAL_ADAPTERS:
+            await self._policy.pause(member_id, _M.APPLY, PauseReason.ADAPTER_FAILURES, detail)
+            return True
+        if failures == limit:  # once per episode: later failures only extend the hold
+            await self._policy.notify(
+                Notification(
+                    member_id=member_id,
+                    kind=NotificationKind.PAUSED,
+                    priority=Priority.HIGH,
+                    title=f"SnoozeHire is holding {portal} jobs: {adapter} keeps failing",
+                    body=(
+                        f"{detail}. Other portals keep applying. One {portal} job is "
+                        "still tried each apply run, and the hold lifts when one goes through."
+                    ),
+                    dedupe_key=f"adapter-hold:{member_id}:{adapter}:{self._clock().isoformat()}",
+                )
+            )
+        return False
 
     async def _reset_failures(self, member_id: str, adapter: str) -> None:
         async with self._db.transaction() as session:
@@ -206,6 +231,8 @@ class AutoPause:
             "updated_at": now,
         }
         changes: dict[str, object] = {"updated_at": now}
+        if portal != _UNKNOWN_PORTAL:  # the first report may not have known it
+            changes["portal"] = portal
         if status == "ok":
             changes.update(status="ok", consecutive_failures=0)
         else:
@@ -223,6 +250,16 @@ class AutoPause:
                 .values(changes)
                 .execution_options(synchronize_session=False)
             )
+
+    async def degraded_portals(self) -> frozenset[str]:
+        """The known portals whose adapter is degraded: their jobs are held (R4)."""
+        stmt = select(AdapterStatusRow.portal).where(
+            AdapterStatusRow.status == "degraded",
+            AdapterStatusRow.portal != _UNKNOWN_PORTAL,
+            AdapterStatusRow.name.not_in(_MULTI_PORTAL_ADAPTERS),
+        )
+        async with self._db.session() as session:
+            return frozenset(str(p) for p in (await session.execute(stmt)).scalars())
 
     async def adapter_status(self, adapter: str) -> str:
         """``"ok"``, ``"degraded"`` or ``"unknown"`` for the R4 status matrix."""
