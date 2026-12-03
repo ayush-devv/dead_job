@@ -77,6 +77,8 @@ COMMUTE_TO_TARGET_CITIES = "commute_to_target_cities"
 """Standing answer the member may set ("Yes"): answer Yes to commuting or working from
 the office when the question names only cities the member searches in."""
 
+_WORK_RIGHTS = re.compile(r"\bwork(?:ing)? rights?\b", re.IGNORECASE)
+
 _COMMUTE = re.compile(
     r"\bcommut\w*|\bwork(?:ing)? from (?:the |your )?office\b|\b(?:on-?site|in-?office)\b|"
     r"\b(?:come|report(?:ing)?) to (?:the |our )?office\b",
@@ -264,6 +266,9 @@ class ProfileAnswerProvider:
             # Ticked only when the member opted in once; otherwise asked, as before.
             consent = self.profile.standing_answers.get(TRUTH_DECLARATION)
             return None if consent is None else (AnswerSource.STANDING_ANSWER, consent)
+        rights = self._work_rights(question, country)
+        if rights is not None:
+            return AnswerSource.PROFILE, rights
         if asks_which_citizenship(question):
             # "Country of citizenship" asks for a country, never a yes/no.
             citizen_of = [w.country for w in self.profile.work_authorization if w.citizen]
@@ -347,6 +352,22 @@ class ProfileAnswerProvider:
         }
         value = values.get(key)
         return value.strip() or None if value else None
+
+    def _work_rights(self, question: ScreeningQuestion, country: str | None) -> str | None:
+        """ "Work rights: Full or Limited" (Australian-style forms): Full when the profile
+        says the member is authorized without sponsorship in the country the question
+        names (else the job's). Anything else is asked. Seen live: the question parked an
+        India application although the profile answers it."""
+        if not _WORK_RIGHTS.search(question.text):
+            return None
+        where = (country_in(question.text) or country or "").upper()
+        auth = next((w for w in self.profile.work_authorization if w.country == where), None)
+        if auth is None or not auth.authorized or auth.needs_sponsorship:
+            return None
+        if not question.options:
+            return "Full"
+        full = [o for o in question.options if _norm(o).startswith("full")]
+        return full[0] if len(full) == 1 else None
 
     def _commutes_to_a_target_city(self, text: str) -> bool:
         """True for "are you comfortable commuting to <city> / working from the office in

@@ -98,6 +98,35 @@ _NUMBER_REJECTED = re.compile(
     re.I,
 )
 """Field errors a site shows when it wanted a bare number."""
+_DECIMAL = re.compile(r"\s*\d+\.\d+\s*")
+
+
+def bare_number(value: str) -> str | None:
+    """``value`` as the number a number-only field takes: the unit dropped ("0 days" ->
+    "0"), a bare decimal as its whole part ("1.4" -> "1": completed units, never
+    rounded up); None when ``value`` is not a number at all."""
+    unit = _NUMBER_WITH_UNIT.fullmatch(value)
+    if unit is not None:
+        return unit.group(1)
+    if _DECIMAL.fullmatch(value):
+        return str(int(float(value)))
+    return None
+
+
+def _number_error_near(tag: Tag) -> bool:
+    """True when the smallest container holding ``tag`` (and no other field) shows a
+    "number expected" error."""
+    node = tag.parent
+    for _ in range(4):
+        if not isinstance(node, Tag):
+            return False
+        if len(node.select("input, select, textarea")) > 1:
+            return False
+        if _NUMBER_REJECTED.search(text_of(node)):
+            return True
+        node = node.parent
+    return False
+
 
 MODEL_REPORT_LABEL = "Unverified report from the apply run (page text, not checked): "
 """Prefix of every park detail a model wrote (``park_job``), so the member never reads
@@ -300,6 +329,14 @@ _SUGGESTION_POLLS = 6
 _SUGGESTION_WAIT_S = 0.5
 
 
+async def _repick(ctx: ApplyContext, form_field: FormField) -> bool:
+    """Type a pre-filled type-ahead's own text again (which opens its list) and pick the
+    matching suggestion; False when the list offers no match."""
+    text = " ".join(form_field.value.split())
+    typed = await act(ctx, ActInput(target=form_field.selector, action=ActAction.TYPE, value=text))
+    return typed.ok and await _pick_suggestion(ctx, form_field.suggestions, text)
+
+
 async def _pick_suggestion(ctx: ApplyContext, listbox_id: str, typed: str) -> bool:
     """Click the suggestion of a type-ahead field that starts with (else contains) what
     was typed. Seen live (LinkedIn): the location field kept "Noida" typed but unpicked,
@@ -357,6 +394,13 @@ async def fill_fields(
             await _upload(ctx, form_field, progress)
             continue
         answer = await _answer(ctx, form_field)
+        if answer is None and form_field.suggestions and form_field.value.strip():
+            # Seen live (LinkedIn): the site pre-filled "Noida" from the member's profile
+            # into its location type-ahead but never picked it from the list, so the
+            # step would not advance. The site's own text is typed again and picked.
+            if await _repick(ctx, form_field):
+                progress.filled += 1
+            continue
         if answer is None:
             if form_field.required:
                 progress.unanswered.append(form_field.question())
@@ -604,23 +648,25 @@ class MultiStepAdapter(BaseFormAdapter):
         del ctx, progress
 
     async def _bare_numbers(self, ctx: ApplyContext) -> bool:
-        """After a step would not advance: when the page shows a "number expected" error,
-        retype each text field that holds a number with its unit as the number alone.
-        Seen live (LinkedIn): "0 days" for the notice period was "Invalid input", and
-        the job was set aside as stuck. True when a field was retyped."""
+        """After a step would not advance: each text field whose own error says it wanted
+        a number is retyped as one. "0 days" becomes "0"; a decimal such as "1.4" years
+        becomes the whole number "1" (completed units, never rounded up). Seen live
+        (LinkedIn): "0 days" and "1.4" were "Invalid input" and the jobs were set aside
+        as stuck. Only fields showing such an error are touched. True when one was."""
         html = await self.page_html(ctx)
         soup = soup_of(html)
-        if not _NUMBER_REJECTED.search(text_of(soup.body or soup)):
+        flagged = {css_for(tag) for tag in soup.select("input") if _number_error_near(tag)}
+        if not flagged:
             return False
         retyped = False
         for typed in await self.fields(ctx, html):
-            if typed.kind is not FieldKind.TEXT:
+            if typed.kind is not FieldKind.TEXT or typed.selector not in flagged:
                 continue
-            match = _NUMBER_WITH_UNIT.fullmatch(typed.value)
-            if match is None:
+            bare = bare_number(typed.value)
+            if bare is None or bare == typed.value.strip():
                 continue
             output = await act(
-                ctx, ActInput(target=typed.selector, action=ActAction.TYPE, value=match.group(1))
+                ctx, ActInput(target=typed.selector, action=ActAction.TYPE, value=bare)
             )
             retyped = retyped or output.ok
         return retyped

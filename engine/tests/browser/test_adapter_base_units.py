@@ -13,7 +13,7 @@ from typing import ClassVar
 
 import pytest
 
-from snoozehire.adapters.base import MultiStepAdapter, ScriptedAdapter
+from snoozehire.adapters.base import MultiStepAdapter, ScriptedAdapter, bare_number
 from snoozehire.browser.learning import render_adapter_module
 from snoozehire.contracts.adapters import ApplyContext, ApplyJob, ApplyStatus
 from snoozehire.contracts.errors import GateRefusalCode
@@ -374,3 +374,52 @@ async def test_a_type_ahead_without_a_matching_suggestion_stays_as_typed(job: Ap
     report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"city": "Agra"})))
     assert report.ready_to_submit, report
     assert not any(a.startswith("act:click:css=#o") for a in session.actions)
+
+
+STEP_DECIMAL_REJECTED = """<form id="apply">
+<div><label for="java">Years with Core Java</label><input id="java" name="java" value="1.4">
+<p>Invalid input</p></div>
+<div><label for="ctc">Current CTC</label><input id="ctc" name="ctc" value="12.75"></div>
+<button type="button" id="next">Next</button></form>"""
+
+
+async def test_a_decimal_the_field_rejected_becomes_its_whole_number(job: ApplyJob) -> None:
+    """Seen live (LinkedIn): "1.4" years with Core Java was "Invalid input". Only the field
+    showing the error is retyped, as completed years ("1"); the CTC beside it, with no
+    error, keeps "12.75"."""
+    stuck = ActOutput(ok=True, page_changed=False, detail="validation error shown")
+    session = PageFlow([STEP_DECIMAL_REJECTED, STEP_WITH_SUBMIT], acts=[stuck])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({})))
+    assert report.ready_to_submit, report
+    assert "act:type:css=#java" in session.actions
+    assert "act:type:css=#ctc" not in session.actions
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0 days", "0"),
+        ("12.75 LPA", "12.75"),
+        ("1.4", "1"),
+        ("2.9", "2"),
+        ("3", None),
+        ("abc", None),
+    ],
+)
+def test_bare_number(value: str, expected: str | None) -> None:
+    assert bare_number(value) == expected
+
+
+STEP_WITH_PREFILLED_TYPEAHEAD = STEP_WITH_TYPEAHEAD.replace(
+    'aria-owns="loc-results">', 'aria-owns="loc-results" value="Pune">'
+).replace(" required ", " ")
+
+
+async def test_a_type_ahead_the_site_prefilled_is_picked_from_its_list(job: ApplyJob) -> None:
+    """Seen live (LinkedIn): the site put "Noida" from the member's profile into its
+    location type-ahead without picking it, so the step would not advance."""
+    session = PageFlow([STEP_WITH_PREFILLED_TYPEAHEAD, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({})))
+    assert report.ready_to_submit, report
+    typed = session.actions.index("act:type:css=#loc")
+    assert session.actions[typed + 1] == "act:click:css=#o2"

@@ -1037,3 +1037,21 @@ async def test_lookup_answers_for_the_jobs_own_country_over_the_models() -> None
     unknown_country = LookupAnswerHandler(providers, job_country=lambda _ctx: None)
     asked = await unknown_country(ctx(), LookupAnswerInput(question=question, country="AU"))
     assert not asked.found  # the model said AU and the engine had no country: asked
+
+
+async def test_work_rights_full_only_where_the_profile_says_authorized() -> None:
+    """Seen live (Avature): "Work Rights (Country: India; Work rights: Full/Limited)"
+    parked an India application although the profile answers it."""
+    full_or_limited = ["Full", "Limited"]
+    india = q(
+        "Work Rights (Country: India; Work rights: Full/Limited)", FieldType.SELECT, full_or_limited
+    )
+    answer = await ask(india.text, FieldType.SELECT, full_or_limited)
+    assert answer is not None
+    assert answer.value == "Full"
+    # The fixture profile needs sponsorship in the US: never "Full" there.
+    us = await ask("Work rights in the United States", FieldType.SELECT, full_or_limited)
+    assert us is None
+    # No country named: the job's country decides.
+    assert (await ask("Work rights", FieldType.SELECT, full_or_limited, country="IN")) is not None
+    assert (await ask("Work rights", FieldType.SELECT, full_or_limited, country="US")) is None
