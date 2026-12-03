@@ -1632,7 +1632,11 @@ class GatedSession:
         else:
             traced = True
         if not traced:
-            self._refuse_untraced(facts.name or request.target)
+            # Seen live: a notice period looked up without the dropdown's options came
+            # back "0 days", and "Immediate" was refused; with the options the lookup
+            # answers with the option itself.
+            choice = action is not ActAction.TYPE
+            self._refuse_untraced(facts.name or request.target, choice=choice)
 
     @staticmethod
     def _choice_traced(known: KnownValues, facts: ElementFacts) -> bool:
@@ -1644,13 +1648,19 @@ class GatedSession:
             return known.traces_option(facts.name)
         return True
 
-    def _refuse_untraced(self, label: str) -> None:
+    def _refuse_untraced(self, label: str, *, choice: bool = False) -> None:
         label = " ".join(label.split())[:120]
         self._untraced.append(label)
+        how = (
+            "call lookup_answer for the question with its field_type and every option "
+            "shown (the answer is then the option to pick)"
+            if choice
+            else "call lookup_answer for the question"
+        )
         raise _Refused(
             GateRefusalCode.UNTRACED_ANSWER,
-            f"no saved answer or contact detail gives this value for {label!r}: call "
-            "lookup_answer for the question, or park_job as needs_answer; never guess (QA1)",
+            f"no saved answer or contact detail gives this value for {label!r}: {how}, "
+            "or park_job as needs_answer; never guess (QA1)",
         )
 
     def _upload_path(self, request: ActInput) -> Path:
@@ -1820,9 +1830,15 @@ class GatedSession:
                 except PlaywrightError:
                     continue
                 named.append((option, " ".join(label.split())))
+            # Whole words only. Seen live: "0 days" matched "15 - 30 Days", "30 - 60 Days"
+            # and two more by their characters, and the select failed as ambiguous.
             exact = [(h, n) for h, n in named if _option_key(n) == wanted]
-            leading = [(h, n) for h, n in named if wanted and _option_key(n).startswith(wanted)]
-            partial = [(h, n) for h, n in named if wanted and wanted in _option_key(n)]
+            leading = [
+                (h, n) for h, n in named if wanted and f"{_option_key(n)} ".startswith(f"{wanted} ")
+            ]
+            partial = [
+                (h, n) for h, n in named if wanted and f" {wanted} " in f" {_option_key(n)} "
+            ]
             for found in (exact, leading, partial):
                 if len(found) == 1:
                     return found[0]

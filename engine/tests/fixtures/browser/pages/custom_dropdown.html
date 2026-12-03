@@ -34,6 +34,22 @@
     <li role="option">Graduate/University</li>
     <li role="option">Diploma</li>
   </ul>
+
+  <label id="notice-label">Notice Period*</label>
+  <button type="button" id="notice" aria-haspopup="listbox" aria-labelledby="notice-label">Please Select</button>
+  <ul role="listbox" id="notice-list" hidden>
+    <li role="option">Immediate</li>
+    <li role="option">Less than 15 Days</li>
+    <li role="option">15 - 30 Days</li>
+    <li role="option">30 - 60 Days</li>
+  </ul>
+
+  <label id="years-label">Years of experience*</label>
+  <button type="button" id="years" aria-haspopup="listbox" aria-labelledby="years-label">Please Select</button>
+  <ul role="listbox" id="years-list" hidden>
+    <li role="option">1 year</li>
+    <li role="option">10 years</li>
+  </ul>
 </form>
 <script>
   function wireButton(buttonId, listId) {
@@ -47,6 +63,8 @@
   wireButton('code', 'code-list');
   wireButton('twin', 'twin-list');
   wireButton('qual', 'qual-list');
+  wireButton('notice', 'notice-list');
+  wireButton('years', 'years-list');
 
   const sources = ['Globex Career Site', 'LinkedIn', 'Indeed', 'LinkedIn Learning'];
   const input = document.getElementById('source');

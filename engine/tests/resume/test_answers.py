@@ -1119,8 +1119,11 @@ async def test_a_yes_no_current_location_compares_the_profile_city(
     question: str, expected: str | None
 ) -> None:
     """Seen live (LinkedIn): "Candidates applying current location should be Pune only"
-    (Yes / No) parked an application; the profile's city answers it truthfully."""
-    answer = await provider(profile()).answer(
-        q(question, FieldType.RADIO, ["Yes", "No"]), country="IN"
-    )
-    assert (answer.value if answer is not None else None) == expected
+    (Yes / No) parked an application; the profile's city answers it truthfully. The
+    LinkedIn adapter keys it "city": the city itself fits no option, so it is not the
+    answer (it parked the application once more)."""
+    p = provider(profile())
+    for keys in ({}, {"key": "city"}):
+        asked = q(question, FieldType.RADIO, ["Yes", "No"], **keys)
+        answer = await p.answer(asked, country="IN")
+        assert (answer.value if answer is not None else None) == expected, keys

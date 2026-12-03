@@ -502,3 +502,20 @@ async def test_a_selector_matching_several_elements_acts_on_the_visible_one(
     assert out.ok, out
     assert await session.page.locator("#opened").is_visible()
     assert await session.page.title() != "sticky"
+
+
+async def test_select_matches_options_by_whole_words(harness: Harness) -> None:
+    """Seen live (Angular Material): "0 days" matched "15 - 30 Days", "30 - 60 Days" and
+    two more by their characters, and the select failed as ambiguous. Options match by
+    whole words: "0 days" names none of them, and "1" is "1 year", not "10 years"."""
+    session = await harness.open("pages/custom_dropdown.html")
+    exact = await session.act(_select("css=#notice", "15 - 30 Days"))
+    assert exact.ok, exact.detail
+    assert (await session.page.inner_text("#notice")).strip() == "15 - 30 Days"
+    years = await session.act(_select("css=#years", "1"))
+    assert years.ok, years.detail
+    assert (await session.page.inner_text("#years")).strip() == "1 year"
+    none = await session.act(_select("css=#notice", "0 days"))
+    assert not none.ok
+    assert "no option" in none.detail
+    assert (await session.page.inner_text("#notice")).strip() == "15 - 30 Days"
