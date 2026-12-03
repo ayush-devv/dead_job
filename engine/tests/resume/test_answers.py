@@ -1076,3 +1076,51 @@ async def test_can_you_start_immediately_follows_the_notice_period(
         country="IN",
     )
     assert (answer.value if answer is not None else None) == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "days", "expected"),
+    [
+        ("Notice Period- 30 days", 0, "Yes"),
+        ("Notice Period- 30 days", 30, "Yes"),
+        ("Notice Period- 30 days", 60, "No"),
+        ("Can you join within 2 weeks?", 7, "Yes"),
+        ("Can you join within 2 weeks?", 30, "No"),
+        # Asked: a minimum, a range, or no period named.
+        ("Is your notice period more than 30 days?", 0, None),
+        ("Notice period 15-30 days", 0, None),
+        ("Are you serving your notice period?", 0, None),
+        ("Notice Period- 30 days", None, None),
+    ],
+)
+async def test_a_yes_no_notice_period_limit_follows_the_profile(
+    question: str, days: int | None, expected: str | None
+) -> None:
+    """Seen live (LinkedIn): "Notice Period- 30 days" (Yes / No) parked an application
+    although the profile's notice period is 0 days."""
+    p = provider(profile(notice_period_days=days))
+    answer = await p.answer(q(question, FieldType.RADIO, ["Yes", "No"]), country="IN")
+    assert (answer.value if answer is not None else None) == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Candidates applying current location should be Pune only", "Yes"),
+        ("Candidates applying current location should be Chennai only", "No"),
+        ("Is your current location Bengaluru?", "No"),
+        # Asked: an area rather than a city, or no city named.
+        ("Is your current location near Pune?", None),
+        ("Current location Delhi NCR?", None),
+        ("Is your current location the same as the job's?", None),
+    ],
+)
+async def test_a_yes_no_current_location_compares_the_profile_city(
+    question: str, expected: str | None
+) -> None:
+    """Seen live (LinkedIn): "Candidates applying current location should be Pune only"
+    (Yes / No) parked an application; the profile's city answers it truthfully."""
+    answer = await provider(profile()).answer(
+        q(question, FieldType.RADIO, ["Yes", "No"]), country="IN"
+    )
+    assert (answer.value if answer is not None else None) == expected

@@ -438,6 +438,11 @@ class ProfileAnswerProvider:
                 now = next((o for o in question.options if _IMMEDIATE.search(o)), None)
                 if now is not None:
                     return AnswerSource.PROFILE, now
+            if _yes_no(question.options):
+                # Seen live: "Notice Period- 30 days" (Yes / No) parked although the
+                # profile says 0 days. Yes when the member's notice fits the limit named.
+                limit = _notice_limit_days(text)
+                return None if limit is None else (AnswerSource.CONVERTED, days <= limit)
             lowered = text.casefold()
             if "month" in lowered:
                 return AnswerSource.CONVERTED, round(days_to_months(days), 1)
@@ -449,11 +454,14 @@ class ProfileAnswerProvider:
         if field is FieldKey.RELOCATION:
             return AnswerSource.PROFILE, profile.willing_to_relocate
         if field is FieldKey.CURRENT_CITY:
-            return (
-                None
-                if profile.contact.city is None
-                else (AnswerSource.PROFILE, profile.contact.city)
-            )
+            city = profile.contact.city
+            if city is None:
+                return None
+            if _yes_no(question.options):
+                # Seen live: "current location should be <city>" (Yes / No) parked.
+                lives = _lives_in_named_city(text, city)
+                return None if lives is None else (AnswerSource.PROFILE, lives)
+            return AnswerSource.PROFILE, city
         if field in {FieldKey.CURRENT_PAY, FieldKey.EXPECTED_PAY}:
             salary = profile.current_pay if field is FieldKey.CURRENT_PAY else profile.expected_pay
             return None if salary is None else self._pay(salary, question, country)
@@ -610,6 +618,47 @@ _IMMEDIATE = re.compile(
     r"\bimmediate(?:ly)?\b|\b0\s*(?:days?|weeks?|months?)\b|\bno notice\b",
     re.IGNORECASE,
 )
+
+_PERIOD = re.compile(r"(\d+(?:\.\d+)?)\s*(day|week|month)s?\b", re.IGNORECASE)
+_UNIT_DAYS = {"day": 1.0, "week": 7.0, "month": 30.0}
+_NOT_A_LIMIT = re.compile(
+    r"\b(?:more than|above|over|greater|longer|exceed\w*|beyond|at least|minimum|between)\b|"
+    r"\d\s*(?:-|to)\s*\d",
+    re.IGNORECASE,
+)
+_AREA = re.compile(r"\b(?:ncr|region|near(?:by)?|around|area|state|district|km)\b", re.IGNORECASE)
+
+
+def _yes_no(options: Sequence[str]) -> bool:
+    """True when the options are a Yes / No choice."""
+    return _option_for(True, options) is not None and _option_for(False, options) is not None
+
+
+def _notice_limit_days(text: str) -> float | None:
+    """The upper limit a notice-period question names ("Notice period - 30 days", "join
+    within 2 weeks"), in days; None for anything else: no single period, a range, or a
+    minimum ("more than 30 days"), which are asked."""
+    if _NOT_A_LIMIT.search(text):
+        return None
+    found = _PERIOD.findall(text)
+    if len(found) != 1:
+        return None
+    number, unit = found[0]
+    return float(number) * _UNIT_DAYS[unit.casefold()]
+
+
+def _lives_in_named_city(text: str, city: str) -> bool | None:
+    """For "is your current location <city>?": whether the member's current city is the
+    one the question names; None (asked) when it names no city it can place, or an area
+    rather than a city ("Delhi NCR", "near Pune")."""
+    if _AREA.search(text):
+        return None
+    resolver = LocationResolver()
+    named = {fold(loc.city) for loc in resolver.find_in_text(text) if loc.city}
+    home = {fold(loc.city) for loc in resolver.find_in_text(city) if loc.city}
+    if not named or len(home) != 1:
+        return None
+    return home <= named
 
 
 def _unversioned(name: str) -> str:
