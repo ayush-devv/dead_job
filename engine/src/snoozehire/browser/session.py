@@ -183,6 +183,9 @@ __all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
 
 _log = logging.getLogger(__name__)
 
+_SCREENSHOT_TIMEOUT_MS = 15_000
+"""Per screenshot attempt (the full page, then the visible part), well under a step."""
+
 _REF = re.compile(r"^e\d+$")
 _FORM_PROBE_JS = r"""
 () => {
@@ -1890,6 +1893,24 @@ class GatedSession:
 
     # ------------------------------------------------------------------ evidence
 
+    async def _screenshot(self) -> bytes:
+        """The whole page, else the visible part; always with the secret fields masked
+        (BF3), never without. Found live: the full-page capture failed on a long
+        application form, so the evidence was missing and every submit there was refused.
+        """
+        masks = self._mask_locators()
+        try:
+            return await self._page.screenshot(
+                full_page=True, mask=masks, type="png", timeout=_SCREENSHOT_TIMEOUT_MS
+            )
+        except PlaywrightError as exc:
+            _log.info(
+                "full-page screenshot failed (%s); capturing the visible page", type(exc).__name__
+            )
+        return await self._page.screenshot(
+            full_page=False, mask=masks, type="png", timeout=_SCREENSHOT_TIMEOUT_MS
+        )
+
     async def save_evidence(self, kind: EvidenceKind, label: str) -> EvidenceRef:
         """Capture evidence with secrets masked (BF3)."""
         async with self._lock:
@@ -1900,10 +1921,7 @@ class GatedSession:
         secrets = tuple(self._secret_values)
         state = await self._state()
         if kind is EvidenceKind.SCREENSHOT:
-            png = await self._page.screenshot(
-                full_page=True, mask=self._mask_locators(), type="png"
-            )
-            ref = store.write_screenshot(png, label)
+            ref = store.write_screenshot(await self._screenshot(), label)
         elif kind is EvidenceKind.PAGE_HTML:
             ref = store.write_page(await self._page.content(), label, secrets)
         elif kind is EvidenceKind.STEP_TRACE:
@@ -2009,9 +2027,15 @@ class GatedSession:
             await self._check_walls(state)
             evidence = await self._pre_submit_evidence(state)
             if evidence is None:
-                return self._submit_refused(
-                    GateRefusalCode.EVIDENCE_MISSING.value, "save a screenshot and the page first"
+                # Seen live: with auto-capture on, "save a screenshot first" sent the model
+                # looking for a tool it does not have; the capture is the engine's own.
+                detail = (
+                    "the engine could not capture this page for evidence; nothing was "
+                    "submitted (retry later, or apply by hand)"
+                    if self._settings.auto_capture_pre_submit_evidence
+                    else "save a screenshot and the page first"
                 )
+                return self._submit_refused(GateRefusalCode.EVIDENCE_MISSING.value, detail)
             try:
                 await handle.click(trial=True, timeout=self._settings.action_timeout_ms)
             except PlaywrightError as exc:

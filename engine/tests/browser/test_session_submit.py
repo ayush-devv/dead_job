@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from snoozehire.browser.services import is_held
 from snoozehire.browser.session import GatedSession
@@ -344,3 +345,42 @@ async def test_confirmation_already_on_page_is_not_unplanned(harness: Harness) -
     assert out.confirmation_detected
     assert not out.submitted_unplanned
     assert session.submit_status is None
+
+
+async def test_a_failing_full_page_screenshot_falls_back_to_the_visible_page(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen live: the full-page capture failed on a long form, the pre-submit evidence
+    was missing and the submit was refused. The visible page (still masked) is used."""
+    session = await _open_filled(harness)
+    page = session._page  # pyright: ignore[reportPrivateUsage]
+    real = page.screenshot
+    calls: list[bool | None] = []
+
+    async def screenshot(**kw: Any) -> bytes:
+        calls.append(kw.get("full_page"))
+        assert kw.get("mask") is not None  # never without the secret masks (BF3)
+        if kw.get("full_page"):
+            raise PlaywrightError("Unable to capture screenshot")
+        return await real(**kw)
+
+    monkeypatch.setattr(page, "screenshot", screenshot)
+    out = await session.submit_application(SUBMIT)
+    assert out.status is SubmitStatus.SUBMITTED
+    assert calls[:2] == [True, False]
+
+
+async def test_when_no_screenshot_works_nothing_is_submitted_and_it_says_why(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = await _open_filled(harness)
+    page = session._page  # pyright: ignore[reportPrivateUsage]
+
+    async def screenshot(**kw: Any) -> bytes:
+        raise PlaywrightError("Unable to capture screenshot")
+
+    monkeypatch.setattr(page, "screenshot", screenshot)
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == GateRefusalCode.EVIDENCE_MISSING.value
+    assert "could not capture" in out.detail  # not "save a screenshot": no such tool
+    assert harness.site.state.posts("/submit") == []
