@@ -87,6 +87,7 @@ from ..normalize import (
     unwrap_redirect,
 )
 from ..observations import REPOSTED_EXTRA
+from ..pages import EASY_APPLY_ONLY
 
 __all__ = [
     "EASY_APPLY_EXTRA",
@@ -610,6 +611,8 @@ class LinkedInSearchSource:
         levels = sorted({_EXPERIENCE_LEVELS[lv] for lv in query.levels})
         if levels:
             params["f_E"] = ",".join(levels)
+        if query.extras.get(EASY_APPLY_ONLY) == "true":
+            params["f_AL"] = "true"  # LinkedIn's own "Easy Apply" filter
         if page:
             params["start"] = str(page * RESULTS_PER_PAGE)
         return f"{self._base}/jobs/search/?{urlencode(params)}"

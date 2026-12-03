@@ -11,6 +11,7 @@ import pytest
 from testbed.export import SNAPSHOT_DIR
 
 from snoozehire.contracts.adapters import DiscoveryStatus, SearchQuery, SourceContext
+from snoozehire.contracts.config import SearchConfig, SnoozeHireConfig
 from snoozehire.contracts.errors import (
     AccountHealthWarning,
     AdapterError,
@@ -33,6 +34,7 @@ from snoozehire.discovery.fetch import FetchedPage, HttpPageFetcher
 from snoozehire.discovery.guard import LINKEDIN_MODULES, LinkedInBudgetRefused
 from snoozehire.discovery.normalize import LINKEDIN_JOB_ID
 from snoozehire.discovery.observations import REPOSTED_EXTRA
+from snoozehire.discovery.pages import build_query
 from snoozehire.discovery.sources.linkedin_search import (
     EASY_APPLY_EXTRA,
     JD_FETCHED_EXTRA,
@@ -289,6 +291,19 @@ def test_search_url_uses_linkedin_filters() -> None:
     assert params["f_WT"] == ["2"]
     assert params["f_E"] == ["3,4"]
     assert params["start"] == ["50"]
+    assert "f_AL" not in params
+
+
+def test_an_easy_apply_search_uses_linkedins_easy_apply_filter(
+    asha_config: SnoozeHireConfig,
+) -> None:
+    """The member's Easy Apply search (``easy_apply: true``) asks LinkedIn for Easy
+    Apply jobs only, the kind that applied best so far."""
+    search = SearchConfig(name="easy", keywords=["backend engineer"], easy_apply=True)
+    query = build_query(search, asha_config)
+    source = LinkedInSearchSource(FixtureFetcher(lambda _: None))
+    params = parse_qs(urlsplit(source.search_url(query, "Pune", 0)).query)
+    assert params["f_AL"] == ["true"]
 
 
 # --------------------------------------------------------------------------- discover

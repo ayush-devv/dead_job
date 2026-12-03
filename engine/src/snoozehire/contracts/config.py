@@ -161,6 +161,10 @@ class SearchConfig(ContractModel):
         description="Result pages per run; None uses the suggestion from the caps (A2).",
     )
     companies: list[str] = Field(default_factory=list[str], description="BF22 target companies.")
+    easy_apply: bool = Field(
+        default=False,
+        description="LinkedIn search: only jobs with Easy Apply (LinkedIn's own filter).",
+    )
     sites: list[str] = Field(
         default_factory=list[str],
         description=(

@@ -112,6 +112,14 @@ _AREA_SUFFIXES = (
     # Seen live (LinkedIn): "Pune Division" skipped 30 jobs in a day as not a target.
     " division",
     " urban",
+    # Seen live (LinkedIn): "Pune City" (10 jobs) and "Bengaluru East" (2). Tried only
+    # after the full name, and only to find a city, so "Kansas City" stays itself.
+    " city",
+    " east",
+    " west",
+    " north",
+    " south",
+    " central",
 )
 _TEXT_ALIAS_MIN = 4
 """Aliases shorter than this ("hyd", "sf") are too ambiguous to look for in a JD."""

@@ -231,6 +231,13 @@ def test_infer_level(title: str, seniority: str | None, level: Level | None) -> 
         ("Founded 20 years ago, we build tools", None),
         ("We celebrate 10 years in business", None),
         ("No years mentioned", None),
+        # Seen live: the company's boast set the bar and skipped a 2.5-5 year job.
+        (
+            "With 30 years of quarterly profitability, we look for candidates with "
+            "2.5-5 years of relevant experience",
+            2.5,
+        ),
+        ("5+ years of experience serving enterprise customers", 5.0),
     ],
 )
 def test_years_required(text: str, years: float | None) -> None:

@@ -99,6 +99,9 @@ def test_extra_alias_on_a_metro() -> None:
         ("Pune District, Maharashtra, India", [("Pune", "IN", False)]),
         ("Pune Division, Maharashtra, India", [("Pune", "IN", False)]),
         ("Bangalore Urban, Karnataka, India", [("Bengaluru", "IN", False)]),
+        # Seen live too: "Pune City" (10 jobs) and "Bengaluru East" (2).
+        ("Pune City, Maharashtra, India", [("Pune", "IN", False)]),
+        ("Bengaluru East, Karnataka, India", [("Bengaluru", "IN", False)]),
         ("India (Remote)", [(None, "IN", True)]),
         ("Remote - India", [(None, "IN", True)]),
         ("Remote within India", [(None, "IN", True)]),

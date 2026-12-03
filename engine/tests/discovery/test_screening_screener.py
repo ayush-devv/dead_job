@@ -115,6 +115,15 @@ def test_stack_match_uses_jd_extraction(screener: Screener) -> None:
     assert ScreenCode.STACK_MATCH in _codes(decision)
 
 
+def test_one_named_skill_is_too_little_to_skip_on(screener: Screener) -> None:
+    """Seen live: "tech match 0% (missing system design)", from the one skill the JD
+    named, skipped a job. One named skill is too thin a signal to skip on."""
+    jd = JdExtraction(title="Software Engineer", company="Acme", required_skills=["Rust"])
+    decision = screener.screen(make_posting(), jd=jd, now=NOW)
+    assert ScreenCode.STACK_MATCH not in _codes(decision)
+    assert decision.eligible
+
+
 def test_no_fact_bank_skips_stack_rule(asha_config: SnoozeHireConfig) -> None:
     decision = Screener(asha_config).screen(make_posting(), now=NOW)
     assert decision.eligible

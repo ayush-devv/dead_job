@@ -46,6 +46,9 @@ from .skills import SkillVocabulary, stack_match
 
 __all__ = ["CLOSED_EXTRA", "PrescreenVerdict", "Screener"]
 
+_MIN_STACK_TERMS = 2
+"""Fewer skills than this named in a JD: the stack match is too thin to skip on."""
+
 CLOSED_EXTRA = "closed"
 """``JobPosting.extras`` flag a source sets to ``"true"`` when the posting says it no
 longer accepts applications (BF1 signal from the source page)."""
@@ -240,6 +243,10 @@ class Screener:
             required, nice = list(found.required), list(found.nice_to_have)
         match = stack_match(required, nice, self.fact_bank.skills(), self.vocabulary)
         minimum = self.config.screening.min_stack_match
+        if len(set(required) | set(nice)) < _MIN_STACK_TERMS:
+            # Seen live: "0% (missing system design)" from one named skill skipped a job.
+            # Too few skills named to judge the fit: never a reason to skip.
+            return match.score, None, f"{match.detail} (too few skills named to judge)"
         if match.score is not None and match.score < minimum:
             detail = f"{match.detail}; minimum is {minimum:.0%}"
             return match.score, _reason(ScreenCode.STACK_MATCH, detail), match.detail

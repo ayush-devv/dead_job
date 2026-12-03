@@ -25,6 +25,7 @@ from snoozehire.screening.locations import LocationResolver
 
 __all__ = [
     "COUNTRIES_EXTRA",
+    "EASY_APPLY_ONLY",
     "ELIGIBLE_RATE",
     "FRESH_SOURCES",
     "FRESH_WINDOW_HOURS",
@@ -48,6 +49,9 @@ MAX_PAGES = 40
 """The config schema's upper bound for pages per search."""
 COUNTRIES_EXTRA = "countries"
 """``SearchQuery.extras`` key: comma-separated ISO codes of the target countries."""
+
+EASY_APPLY_ONLY = "easy_apply_only"
+"""``SearchQuery.extras`` key: "true" for a LinkedIn search of Easy Apply jobs only."""
 
 
 def suggest_pages(
@@ -104,6 +108,8 @@ def build_query(
     countries = _target_countries(config, loc)
     if countries:
         extras[COUNTRIES_EXTRA] = ",".join(countries)
+    if search.easy_apply:
+        extras[EASY_APPLY_ONLY] = "true"
     return SearchQuery(
         name=search.name,
         keywords=list(search.keywords),

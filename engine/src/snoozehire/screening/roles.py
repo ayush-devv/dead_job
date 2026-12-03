@@ -191,8 +191,8 @@ def infer_level(title: str, seniority: str | None = None) -> Level | None:
 # --------------------------------------------------------------------------- years
 
 _YEARS = re.compile(
-    r"(?P<min>\d{1,2}(?:\.\d)?)\s*(?:\+|plus)?\s*(?:(?:-|\u2013|\u2014|to)\s*(?P<max>\d{1,2})\s*\+?\s*)?"
-    r"(?:years?|yrs?)\b(?P<after>[^.\n;]{0,60})",
+    r"(?<![\d.])(?P<min>\d{1,2}(?:\.\d)?)\s*(?:\+|plus)?\s*(?:(?:-|\u2013|\u2014|to)\s*(?P<max>\d{1,2})\s*\+?\s*)?"
+    r"(?:years?|yrs?)\b(?=(?P<after>[^.\n;]{0,60}))",
     re.IGNORECASE,
 )
 _YEARS_CONTEXT = re.compile(
@@ -205,7 +205,9 @@ _YEARS_BEFORE = re.compile(
     re.IGNORECASE,
 )
 _YEARS_NOT_EXPERIENCE = re.compile(
-    r"\b(?:old|history|anniversary|founded|in business|warranty|of age|ago|degree)\b",
+    r"\b(?:old|history|anniversary|founded|in business|warranty|of age|ago|degree|"
+    # Seen live: "30 years of quarterly profitability" skipped a 2.5-5 year job.
+    r"profit\w*|revenue|legacy|heritage|track record|existence|excellence)\b",
     re.IGNORECASE,
 )
 
