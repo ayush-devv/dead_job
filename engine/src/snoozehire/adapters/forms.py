@@ -302,18 +302,62 @@ def _plain_field(soup: BeautifulSoup, tag: Tag) -> FormField:
     )
 
 
+def _shared_aria_label(radios: list[Tag]) -> str:
+    """The one aria-label every radio of the group carries, or ''."""
+    labels = {attr(r, "aria-label").strip() for r in radios}
+    return next(iter(labels)) if len(labels) == 1 else ""
+
+
+def _row_text(radio: Tag, question: str) -> str:
+    """The visible text next to one radio (its option), from the smallest container that
+    holds this radio and no other; '' when there is none."""
+    node = radio.parent
+    for _ in range(4):
+        if not isinstance(node, Tag) or len(node.select("input[type=radio]")) > 1:
+            break
+        text = text_of(node).strip()
+        if text and text != question:
+            return text
+        node = node.parent
+    return ""
+
+
+def _option_label(soup: BeautifulSoup, radio: Tag, question: str) -> str:
+    """A radio's option text: its own label, else the text in its row when its own label
+    is empty or only repeats the question."""
+    own = _own_label(soup, radio)
+    if own and own != question:
+        return own
+    return _row_text(radio, question) or attr(radio, "value") or own
+
+
+def _starred(soup: BeautifulSoup, label: str) -> bool:
+    """True when the page shows ``label`` followed by an asterisk (a required question)."""
+    if not label:
+        return False
+    page = text_of(soup.body) if isinstance(soup.body, Tag) else soup.get_text(" ")
+    return re.search(re.escape(label) + r"\s*\*", page) is not None
+
+
 def _radio_field(soup: BeautifulSoup, radios: list[Tag]) -> FormField:
     first = radios[0]
     label = _group_label(soup, first)
+    shared = _shared_aria_label(radios)
+    if shared and label == attr(first, "name"):
+        # Seen live (LinkedIn, 2026): no group label; every radio's aria-label is the
+        # question, its <label> is empty, and "Yes" / "No" sit next to it. The group's
+        # name ("radio-group-_r_9u_") was taken as the question and the question as each
+        # option, so the question could never be answered.
+        label = shared
     choices = tuple(
         Choice(
-            label=clean_label(_own_label(soup, r) or attr(r, "value")),
+            label=clean_label(_option_label(soup, r, shared)),
             value=attr(r, "value"),
             selector=css_for(r),
         )
         for r in radios
     )
-    required = any(_required(r, label) for r in radios)
+    required = any(_required(r, label) for r in radios) or (bool(shared) and _starred(soup, label))
     return FormField(
         kind=FieldKind.RADIO,
         label=clean_label(label),

@@ -104,7 +104,10 @@ _EEO = re.compile(
 )
 _GDPR = re.compile(
     r"\b(gdpr|privacy (notice|policy)|data protection|consent to (the )?(processing|storage|use)|"
-    r"process(ing)? (of )?my personal data|retain my (data|information))\b",
+    r"process(ing)? (of )?my personal data|retain my (data|information)|"
+    # Seen live (Ceipal): "Choose one of the Consent Request for job" / "Consent for all
+    # jobs": consent for the employer to keep the profile for its openings.
+    r"consent requests?|consent for (all|this|future|other) (jobs?|openings?|roles?|positions?))\b",
     re.I,
 )
 

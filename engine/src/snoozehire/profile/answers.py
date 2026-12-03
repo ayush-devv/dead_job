@@ -43,6 +43,7 @@ from snoozehire.contracts.resume import (
     ScreeningQuestion,
 )
 from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
+from snoozehire.screening.locations import LocationResolver, fold
 
 from .converters import CurrencyConverter, days_to_months, days_to_weeks, format_lakhs
 from .country_packs import EEO_DEFAULT, FieldKey, SalaryStyle, currency_for, match_field, pack_for
@@ -58,11 +59,29 @@ from .education import currency_answer, education_answer, experience_level_answe
 from .qa_bank import QaBank, question_key
 from .work_auth import answer_authorization, classify, country_in
 
-__all__ = ["DEFAULT_SKILL_YEARS", "ProfileAnswerProvider", "fit_answer"]
+__all__ = [
+    "COMMUTE_TO_TARGET_CITIES",
+    "DEFAULT_SKILL_YEARS",
+    "ProfileAnswerProvider",
+    "consent_option",
+    "current_role",
+    "current_role_answer",
+    "fit_answer",
+]
 
 DEFAULT_SKILL_YEARS = "default_skill_years"
 """Standing answer the member may set: their years for a skill the fact bank has no
 years for (answers "years of experience with <skill>" instead of asking each time)."""
+
+COMMUTE_TO_TARGET_CITIES = "commute_to_target_cities"
+"""Standing answer the member may set ("Yes"): answer Yes to commuting or working from
+the office when the question names only cities the member searches in."""
+
+_COMMUTE = re.compile(
+    r"\bcommut\w*|\bwork(?:ing)? from (?:the |your )?office\b|\b(?:on-?site|in-?office)\b|"
+    r"\b(?:come|report(?:ing)?) to (?:the |our )?office\b",
+    re.IGNORECASE,
+)
 
 _YES = ("yes", "y", "true", "i am", "i do", "i will", "agree", "i agree", "accept")
 _NO = ("no", "n", "false", "i am not", "i do not", "i don't", "i will not", "decline")
@@ -82,6 +101,21 @@ _DECLINE = (
 
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def _affirmative(value: str) -> bool:
+    return _norm(value) in {_norm(w) for w in _YES}
+
+
+_GRANTS = re.compile(r"^(?:i )?(?:consent|agree|accept)\b|^yes\b", re.IGNORECASE)
+_REFUSES = re.compile(r"\b(?:not|don ?t|do not|decline|withdraw|refuse|no)\b", re.IGNORECASE)
+
+
+def consent_option(options: Sequence[str]) -> str | None:
+    """The single option that grants consent ("Consent for all jobs", "I agree"), or
+    None when there is none or more than one (then the member is asked)."""
+    granting = [o for o in options if _GRANTS.search(_norm(o)) and not _REFUSES.search(_norm(o))]
+    return granting[0] if len(granting) == 1 else None
 
 
 def _option_for(value: AnswerValue, options: Sequence[str]) -> str | None:
@@ -169,6 +203,7 @@ class ProfileAnswerProvider:
         fact_bank: FactBank | None = None,
         converter: CurrencyConverter | None = None,
         reference_date: date | None = None,
+        target_cities: Sequence[str] = (),
     ) -> None:
         if qa_bank.member_id != profile.member_id or (
             fact_bank is not None and fact_bank.member_id != profile.member_id
@@ -180,6 +215,8 @@ class ProfileAnswerProvider:
         self.fact_bank = fact_bank
         self.converter = converter or CurrencyConverter()
         self.reference_date = reference_date
+        self.target_cities = tuple(target_cities)
+        """The member's searched cities (``locations.cities``), for commute questions."""
 
     # ------------------------------------------------------------------ protocol
 
@@ -247,7 +284,12 @@ class ProfileAnswerProvider:
             return AnswerSource.DEFAULT, EEO_DEFAULT
         if field is FieldKey.GDPR_CONSENT:
             consent = self.profile.standing_answers.get("gdpr_consent")
-            return None if consent is None else (AnswerSource.STANDING_ANSWER, consent)
+            if consent is None:
+                return None
+            # The member's "Yes" picks the one option that grants consent ("Consent for
+            # all jobs", "I agree"), when there is exactly one.
+            granted = consent_option(question.options) if _affirmative(consent) else None
+            return AnswerSource.STANDING_ANSWER, granted or consent
         if field is not None:
             value = self._field_value(field, question, country)
             if value is not None:
@@ -267,6 +309,8 @@ class ProfileAnswerProvider:
         role = current_role_answer(question, key, self.fact_bank)
         if role is not None:
             return AnswerSource.FACT_BANK, role
+        if self._commutes_to_a_target_city(question.text):
+            return AnswerSource.STANDING_ANSWER, True
         level = experience_level_answer(question, self.fact_bank)
         if level is not None:
             return AnswerSource.FACT_BANK, level
@@ -303,6 +347,21 @@ class ProfileAnswerProvider:
         }
         value = values.get(key)
         return value.strip() or None if value else None
+
+    def _commutes_to_a_target_city(self, text: str) -> bool:
+        """True for "are you comfortable commuting to <city> / working from the office in
+        <city>" when the member opted in (standing answer :data:`COMMUTE_TO_TARGET_CITIES`)
+        and every city the question names is one of their searched cities. A question
+        naming no city, or another city, is asked (seen live: "commute to Gurgaon, 5 days
+        a week" parked a LinkedIn application although Gurugram is a target city)."""
+        opted_in = self.profile.standing_answers.get(COMMUTE_TO_TARGET_CITIES)
+        if opted_in is None or not _affirmative(opted_in) or not self.target_cities:
+            return False
+        if not _COMMUTE.search(text):
+            return False
+        resolver = LocationResolver()
+        named = {fold(loc.city) for loc in resolver.find_in_text(text) if loc.city}
+        return bool(named) and named <= resolver.target_cities(self.target_cities)
 
     def _default_skill_years(self) -> float | None:
         """The member's own answer to "years of experience with <skill>" when the fact

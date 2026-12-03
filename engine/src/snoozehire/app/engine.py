@@ -352,6 +352,19 @@ def _naukri_enabled(configs: ConfigProvider) -> Callable[[MemberId], bool]:
     return enabled
 
 
+def _target_cities(configs: ConfigProvider) -> Callable[[MemberId], list[str]]:
+    """Each member's searched cities (``locations.cities``), read again for every job;
+    none without a config."""
+
+    def cities(member_id: MemberId) -> list[str]:
+        try:
+            return list(configs.get(member_id).locations.cities)
+        except ConfigError:
+            return []
+
+    return cities
+
+
 def _naukri_apply_gap(configs: ConfigProvider) -> Callable[[MemberId], float]:
     """Each member's least seconds between two Naukri Apply clicks (the default without
     a config)."""
@@ -449,7 +462,12 @@ def build_engine(
     fact_banks = FileFactBankProvider(members_root)
     profiles = FileProfileStore(members_root)
     qa_banks = FileQaBankStore(members_root)
-    answers = AnswerProviders(profiles=profiles, qa_banks=qa_banks, fact_banks=fact_banks)
+    answers = AnswerProviders(
+        profiles=profiles,
+        qa_banks=qa_banks,
+        fact_banks=fact_banks,
+        target_cities=_target_cities(configs),
+    )
     provenance = FileProvenanceStore(members_root)
     cooldowns = SiteCooldowns(members_root)
     mail_for = mail or _default_mail(configs, secrets, policy, members_root, data_dir)

@@ -10,6 +10,7 @@ parks the job, it never guesses (BF11).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Sequence
 
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.resume import (
@@ -39,11 +40,13 @@ class StoredAnswerProvider:
         profiles: ProfileSource,
         qa_banks: FileQaBankStore,
         fact_banks: FactBankProvider,
+        target_cities: Sequence[str] = (),
     ) -> None:
         self.member_id = member_id
         self._profiles = profiles
         self._qa_banks = qa_banks
         self._fact_banks = fact_banks
+        self._target_cities = tuple(target_cities)
         self._waiting = WaitingQuestions(qa_banks.root)
         self._provider: ProfileAnswerProvider | None = None
         self._loaded = False
@@ -59,6 +62,7 @@ class StoredAnswerProvider:
                         profile,
                         self._qa_banks.load(self.member_id),
                         fact_bank=await self._fact_banks.latest(self.member_id),
+                        target_cities=self._target_cities,
                     )
                 self._loaded = True
         return self._provider
@@ -111,11 +115,17 @@ class AnswerProviders:
     """Builds answer providers for the adapter executor and the ``lookup_answer`` tool."""
 
     def __init__(
-        self, *, profiles: ProfileSource, qa_banks: FileQaBankStore, fact_banks: FactBankProvider
+        self,
+        *,
+        profiles: ProfileSource,
+        qa_banks: FileQaBankStore,
+        fact_banks: FactBankProvider,
+        target_cities: Callable[[MemberId], Sequence[str]] | None = None,
     ) -> None:
         self._profiles = profiles
         self._qa_banks = qa_banks
         self._fact_banks = fact_banks
+        self._target_cities = target_cities
 
     def for_member(self, member_id: MemberId) -> StoredAnswerProvider:
         """A fresh provider per job, so answers saved meanwhile are seen (ON8)."""
@@ -124,6 +134,7 @@ class AnswerProviders:
             profiles=self._profiles,
             qa_banks=self._qa_banks,
             fact_banks=self._fact_banks,
+            target_cities=self._target_cities(member_id) if self._target_cities else (),
         )
 
     async def lookup(self, member_id: MemberId) -> AnswerProvider | None:

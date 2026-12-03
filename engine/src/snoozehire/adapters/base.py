@@ -86,6 +86,15 @@ _NEXT_TEXT = re.compile(
 NEEDS_ANSWER_PREFIX = "no saved answer for: "
 """How a ``needs_answer`` park names its question (``ParkInfo.detail``, BF11, ON8)."""
 
+_NUMBER_WITH_UNIT = re.compile(r"\s*(\d+(?:\.\d+)?)\s*[A-Za-z][A-Za-z .]*")
+"""A typed answer such as "0 days" or "12.75 LPA": a number and its unit."""
+_NUMBER_REJECTED = re.compile(
+    r"\binvalid input\b|\benter an? (?:whole |decimal |valid )?number\b|"
+    r"\bmust be a (?:whole |decimal )?number\b|\bonly (?:numbers|digits)\b",
+    re.I,
+)
+"""Field errors a site shows when it wanted a bare number."""
+
 MODEL_REPORT_LABEL = "Unverified report from the apply run (page text, not checked): "
 """Prefix of every park detail a model wrote (``park_job``), so the member never reads
 it as the engine's own finding in the console or a notification (S3)."""
@@ -556,6 +565,28 @@ class MultiStepAdapter(BaseFormAdapter):
         """Hook run on each step after the native fields (custom widgets)."""
         del ctx, progress
 
+    async def _bare_numbers(self, ctx: ApplyContext) -> bool:
+        """After a step would not advance: when the page shows a "number expected" error,
+        retype each text field that holds a number with its unit as the number alone.
+        Seen live (LinkedIn): "0 days" for the notice period was "Invalid input", and
+        the job was set aside as stuck. True when a field was retyped."""
+        html = await self.page_html(ctx)
+        soup = soup_of(html)
+        if not _NUMBER_REJECTED.search(text_of(soup.body or soup)):
+            return False
+        retyped = False
+        for typed in await self.fields(ctx, html):
+            if typed.kind is not FieldKind.TEXT:
+                continue
+            match = _NUMBER_WITH_UNIT.fullmatch(typed.value)
+            if match is None:
+                continue
+            output = await act(
+                ctx, ActInput(target=typed.selector, action=ActAction.TYPE, value=match.group(1))
+            )
+            retyped = retyped or output.ok
+        return retyped
+
     async def next_target(self, ctx: ApplyContext, html: str) -> str | None:
         """The selector of the step's forward button."""
         del ctx
@@ -610,6 +641,9 @@ class MultiStepAdapter(BaseFormAdapter):
                     await ctx.session.save_evidence(EvidenceKind.SCREENSHOT, "filled")
                 ]
                 return report
+            if (not output.ok or not output.page_changed) and await self._bare_numbers(ctx):
+                # Once per step: the site rejected a number typed with its unit.
+                output = await act(ctx, ActInput(target=target, action=ActAction.CLICK))
             if not output.ok or not output.page_changed:
                 progress.park = ParkInfo(
                     reason=ParkReason.STUCK,

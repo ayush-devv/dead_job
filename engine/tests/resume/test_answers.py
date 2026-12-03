@@ -41,7 +41,7 @@ from snoozehire.profile import (
     parse_money,
     register_tools,
 )
-from snoozehire.profile.answers import DEFAULT_SKILL_YEARS, current_role
+from snoozehire.profile.answers import COMMUTE_TO_TARGET_CITIES, DEFAULT_SKILL_YEARS, current_role
 from snoozehire.profile.converters import (
     annual_to_interval,
     days_to_months,
@@ -970,3 +970,47 @@ async def test_no_current_role_means_the_question_is_asked() -> None:
     p = ProfileAnswerProvider(profile(), qa, fact_bank=bank.model_copy(update={"items": ended}))
     assert await p.answer(ScreeningQuestion(text="Current Company"), country="IN") is None
     assert current_role(bank.model_copy(update={"items": ended})) is None
+
+
+async def test_standing_consent_picks_the_single_consenting_option() -> None:
+    """Seen live (Ceipal): "Choose one of the Consent Request for job" with the one option
+    "Consent for all jobs" was left empty, so the site refused the application."""
+    consenting = provider(profile(standing_answers={"gdpr_consent": "Yes"}))
+    question = q(
+        "Choose one of the Consent Request for job", FieldType.RADIO, ["Consent for all jobs"]
+    )
+    answer = await consenting.answer(question, country="IN")
+    assert answer is not None
+    assert answer.value == "Consent for all jobs"
+    # Two options that grant consent: which one is the member's call, so it is asked.
+    both = q(
+        "Choose one of the Consent Request for job",
+        FieldType.RADIO,
+        ["Consent for this job only", "Consent for all jobs"],
+    )
+    assert await consenting.answer(both, country="IN") is None
+    # Without a standing consent nothing is chosen.
+    assert await provider().answer(question, country="IN") is None
+
+
+async def test_commuting_to_a_target_city_is_yes_only_when_opted_in() -> None:
+    """Seen live (LinkedIn): "This job requires commute to Gurgaon, 5 days a week" parked
+    an application although Gurugram is a target city."""
+    standing = {"eeo_gender": "Prefer not to say", COMMUTE_TO_TARGET_CITIES: "Yes"}
+    opted = provider(profile(standing_answers=standing), target_cities=["GURUGRAM", "Pune"])
+    yes_no = ["Yes", "No"]
+    gurgaon = q(
+        "This job requires commute to Gurgaon, 5 days a week. Comfortable?", FieldType.RADIO, yes_no
+    )
+    answer = await opted.answer(gurgaon, country="IN")
+    assert answer is not None
+    assert answer.value == "Yes"
+    other_city = q(
+        "Are you comfortable working from the office in Chennai?", FieldType.RADIO, yes_no
+    )
+    assert await opted.answer(other_city, country="IN") is None
+    no_city = q("Are you comfortable commuting to the office?", FieldType.RADIO, yes_no)
+    assert await opted.answer(no_city, country="IN") is None
+    # Not opted in: asked, even for a target city.
+    plain = provider(target_cities=["GURUGRAM"])
+    assert await plain.answer(gurgaon, country="IN") is None

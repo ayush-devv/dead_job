@@ -627,3 +627,38 @@ def test_a_long_country_list_keeps_every_option_for_the_answer() -> None:
     question = field.question()
     assert "India (+91)" in question.options
     assert len(question.options) == len(countries)
+
+
+LINKEDIN_2026_RADIO = """<div role="dialog"><div>
+<p>Are you comfortable working from our Globex office in Pune, 5 days a week?*</p>
+<div><div><div>
+  <input aria-label="Are you comfortable working from our Globex office in Pune, 5 days a week?"
+         id="_r_a0_" name="radio-group-_r_9u_" type="radio"/>
+  <label for="_r_a0_"></label></div><div><p>Yes</p></div></div></div>
+<div><div><div>
+  <input aria-label="Are you comfortable working from our Globex office in Pune, 5 days a week?"
+         id="_r_a2_" name="radio-group-_r_9u_" type="radio"/>
+  <label for="_r_a2_"></label></div><div><p>No</p></div></div></div>
+</div></div>"""
+
+
+def test_a_radio_group_labelled_only_by_aria_label_reads_its_question_and_options() -> None:
+    """Seen live (LinkedIn, 2026): each radio's aria-label is the question, its <label>
+    is empty and "Yes"/"No" sit next to it. The group's name was taken as the question
+    and the question as each option, so the question could never be answered."""
+    (field,) = parse_fields(LINKEDIN_2026_RADIO, scope="div[role=dialog]")
+    assert field.kind is FieldKind.RADIO
+    assert field.label.startswith("Are you comfortable working from our Globex office")
+    assert [c.label for c in field.options] == ["Yes", "No"]
+    assert field.required  # shown with an asterisk
+
+
+def test_a_normal_radio_group_is_read_as_before() -> None:
+    html = """<form id="f"><fieldset><legend>Willing to relocate?</legend>
+    <input type="radio" id="y" name="reloc" value="yes"><label for="y">Yes</label>
+    <input type="radio" id="n" name="reloc" value="no"><label for="n">No</label>
+    </fieldset></form>"""
+    (field,) = parse_fields(html, scope="#f")
+    assert field.label == "Willing to relocate?"
+    assert [c.label for c in field.options] == ["Yes", "No"]
+    assert not field.required

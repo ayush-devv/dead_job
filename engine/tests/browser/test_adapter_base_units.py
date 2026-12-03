@@ -319,3 +319,30 @@ async def test_scripted_adapter_verify_needs_the_gate(job: ApplyJob) -> None:
     page = "<form><button>Submit application</button></form><p>Thanks for applying!</p>"
     verified = await adapter.verify(_ctx(job, PageFlow([page])))
     assert verified.status is ApplyStatus.UNKNOWN
+
+
+STEP_NUMBER_REJECTED = """<form id="apply">
+<label for="np">Notice period</label><input id="np" name="notice" value="0 days">
+<p>Invalid input</p>
+<button type="button" id="next">Next</button></form>"""
+
+
+async def test_a_number_typed_with_its_unit_is_retyped_bare_once(job: ApplyJob) -> None:
+    """Seen live (LinkedIn): "0 days" for the notice period was "Invalid input" and the
+    job was set aside as stuck. The number alone is typed and Next pressed once more."""
+    stuck = ActOutput(ok=True, page_changed=False, detail="validation error shown")
+    session = PageFlow([STEP_NUMBER_REJECTED, STEP_WITH_SUBMIT], acts=[stuck])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({})))
+    assert report.ready_to_submit, report
+    assert "act:type:css=#np" in session.actions
+    assert session.actions.count("act:click:css=#next") == 2
+
+
+async def test_without_a_number_error_a_stuck_step_is_not_retyped(job: ApplyJob) -> None:
+    unitless = STEP_NUMBER_REJECTED.replace("<p>Invalid input</p>", "<p>Please review</p>")
+    stuck = ActOutput(ok=True, page_changed=False, detail="validation error shown")
+    session = PageFlow([unitless], acts=[stuck])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({})))
+    assert report.park is not None
+    assert report.park.reason is ParkReason.STUCK
+    assert not any(a.startswith("act:type") for a in session.actions)
