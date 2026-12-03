@@ -156,6 +156,26 @@ async def test_record_screening_moves_state(
     assert [e.reason for e in await store.history(member_id, opp.id)] == ["screening"]
 
 
+async def test_screening_again_fills_the_postings_blank_fields(
+    store: OpportunityStore, member_id: str, sample_posting: JobPosting
+) -> None:
+    """A job skipped on its card and screened again once its page was read keeps that
+    page's description; what the posting already had is never overwritten (X8)."""
+    card = sample_posting.model_copy(update={"description": ""})
+    opp = (await store.upsert_posting(member_id, card)).opportunity
+    skipped = ScreeningDecision(eligible=False, outcome=S.SCREENED_SKIPPED)
+    await store.record_screening(member_id, opp.id, skipped)
+    read = card.model_copy(update={"description": "Build APIs in Java.", "title": "Other"})
+    eligible = ScreeningDecision(eligible=True, outcome=S.SCREENED_ELIGIBLE)
+    saved = await store.record_screening(member_id, opp.id, eligible, filled=read)
+    assert saved.state is S.SCREENED_ELIGIBLE
+    assert saved.posting.description == "Build APIs in Java."
+    assert saved.posting.title == card.title
+    stored = await store.get(member_id, opp.id)
+    assert stored is not None
+    assert stored.posting.description == "Build APIs in Java."
+
+
 async def test_members_are_isolated(
     store: OpportunityStore, member_id: str, sample_posting: JobPosting
 ) -> None:

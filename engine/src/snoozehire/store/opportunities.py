@@ -433,15 +433,24 @@ class SqlOpportunityStore:
             return _to_opportunity(row)
 
     async def record_screening(
-        self, member_id: str, opportunity_id: str, decision: ScreeningDecision
+        self,
+        member_id: str,
+        opportunity_id: str,
+        decision: ScreeningDecision,
+        *,
+        filled: JobPosting | None = None,
     ) -> Opportunity:
-        """Store the screening decision and move to its outcome state (A4)."""
+        """Store the screening decision and move to its outcome state (A4); ``filled``
+        fills the stored posting's blank fields (a job screened again, its page read)."""
         async with self._db.transaction() as session:
             row = await self._require(session, member_id, opportunity_id)
             if LifecycleState(row.state) is not decision.outcome:
                 await self._transition(
                     session, member_id, opportunity_id, decision.outcome, "screening", "engine"
                 )
+            if filled is not None:
+                existing = JobPosting.model_validate(row.posting)
+                row.posting = _merge_posting(existing, filled, []).model_dump(mode="json")
             row.screening = decision.model_dump(mode="json")
             if decision.park is not None:
                 _set_parked(row, decision.park)

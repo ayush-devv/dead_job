@@ -78,6 +78,9 @@ class DiscoveryReport(BaseModel):
     merged: int = 0
     deferred: int = 0
     eligible: int = 0
+    rescreened: int = Field(
+        default=0, description="Jobs skipped before, seen again and eligible now (in eligible)."
+    )
     skipped: int = 0
     closed: int = 0
     parked: int = 0
@@ -223,32 +226,90 @@ class DiscoveryRunner:
                 result = await self._store.upsert_posting(member, align_to(posting, known))
                 report.merged += int(result.merged_sources)
                 index.add(result.opportunity)
+                opp = result.opportunity
+                if opp.state is LifecycleState.SCREENED_SKIPPED and not opp.is_parked:
+                    enrich_open = await self._rescreen(
+                        opp, ctx, index, history, report, enrich_open
+                    )
                 continue
             if not posting.description:
                 verdict = self._screener.prescreen(posting, history=history, now=ctx.now)
-                enricher = self._registry.enricher_for(posting) if verdict.keep else None
-                if enricher is not None:
-                    if not enrich_open:
-                        report.deferred += 1
+                if verdict.keep:
+                    read, enrich_open = await self._read_page(posting, ctx, report, enrich_open)
+                    if read is None:
                         continue
-                    try:
-                        posting = await enricher.enrich(posting, ctx)
-                        report.jd_pages_opened += 1
-                    except (
-                        LinkedInBudgetRefused,
-                        ModulePaused,
-                        AccountHealthWarning,
-                        Blocked,
-                    ) as exc:
-                        enrich_open = False
-                        report.deferred += 1
-                        report.notes.append(f"stopped opening job pages: {exc}")
-                        continue
-                    except AdapterError as exc:
-                        report.deferred += 1
-                        report.notes.append(str(exc))
-                        continue
+                    posting = read
             await self._store_and_screen(posting, ctx, index, history, report)
+
+    async def _read_page(
+        self, posting: JobPosting, ctx: SourceContext, report: DiscoveryReport, open_: bool
+    ) -> tuple[JobPosting | None, bool]:
+        """The posting with its job page read (unchanged when its source has no job page;
+        None when the page cannot be read now: deferred to a later run), and whether job
+        pages may still be opened in this run."""
+        enricher = self._registry.enricher_for(posting)
+        if enricher is None:
+            return posting, open_
+        if not open_:
+            report.deferred += 1
+            return None, open_
+        try:
+            read = await enricher.enrich(posting, ctx)
+        except (LinkedInBudgetRefused, ModulePaused, AccountHealthWarning, Blocked) as exc:
+            report.deferred += 1
+            report.notes.append(f"stopped opening job pages: {exc}")
+            return None, False
+        except AdapterError as exc:
+            report.deferred += 1
+            report.notes.append(str(exc))
+            return None, open_
+        report.jd_pages_opened += 1
+        return read, open_
+
+    async def _rescreen(
+        self,
+        opp: Opportunity,
+        ctx: SourceContext,
+        index: ExistingIndex,
+        history: ApplicationHistory,
+        report: DiscoveryReport,
+        open_: bool,
+    ) -> bool:
+        """Screen a job skipped before again when a search shows it again: a fixed rule or
+        a change to the member's settings may let it through now (seen live: "Pune
+        Division" was not read as Pune, and 30 jobs a day were skipped). Its job page is
+        opened only once its card passes, and nothing is recorded while it stays skipped
+        without one. Returns whether job pages may still be opened in this run."""
+        posting = opp.posting
+        filled: JobPosting | None = None
+        if not posting.description:
+            if not self._screener.prescreen(posting, history=history, now=ctx.now).keep:
+                return open_
+            read, open_ = await self._read_page(posting, ctx, report, open_)
+            if read is None:
+                return open_
+            if read.description:
+                posting = filled = read
+        decision = self._screener.screen(
+            posting,
+            history=history,
+            observations=observe(posting, now=ctx.now),
+            now=ctx.now,
+            exclude_id=opp.id,
+        )
+        if decision.outcome is LifecycleState.SCREENED_SKIPPED and filled is None:
+            return open_
+        opp = await self._store.record_screening(ctx.member_id, opp.id, decision, filled=filled)
+        index.add(opp)
+        history.add(opp)
+        if decision.outcome is LifecycleState.SCREENED_ELIGIBLE:
+            report.eligible += 1
+            report.rescreened += 1
+            if self._on_new is not None:
+                self._on_new(ctx.member_id, opp.id)
+        elif decision.outcome is LifecycleState.SCREENED_CLOSED:
+            report.closed += 1
+        return open_
 
     async def _store_and_screen(
         self,

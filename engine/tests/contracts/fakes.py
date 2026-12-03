@@ -185,7 +185,12 @@ class InMemoryOpportunityStore:
         return self._save(opp.model_copy(update={"parked": None, "next_action": resolution}))
 
     async def record_screening(
-        self, member_id: str, opportunity_id: str, decision: ScreeningDecision
+        self,
+        member_id: str,
+        opportunity_id: str,
+        decision: ScreeningDecision,
+        *,
+        filled: JobPosting | None = None,
     ) -> Opportunity:
         opp = self._require(member_id, opportunity_id)
         if opp.state is not decision.outcome:
@@ -194,6 +199,15 @@ class InMemoryOpportunityStore:
             )
         opp = self._require(member_id, opportunity_id)
         update: dict[str, object] = {"screening": decision}
+        if filled is not None:
+            blanks = ("description", "company_about", "salary", "posted_at", "requisition_id")
+            update["posting"] = opp.posting.model_copy(
+                update={
+                    name: getattr(filled, name)
+                    for name in blanks
+                    if not getattr(opp.posting, name) and getattr(filled, name)
+                }
+            )
         if decision.park is not None:
             update["parked"] = decision.park
         return self._save(opp.model_copy(update=update))

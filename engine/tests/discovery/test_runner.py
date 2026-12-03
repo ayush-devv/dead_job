@@ -374,3 +374,48 @@ def test_factory_registers_only_configured_sources(
         config.model_copy(update={"searches": SEARCHES[1:2]}), jobspy_sites=["glassdoor"]
     )
     assert picked.names() == ["jobspy_glassdoor"]
+
+
+async def test_a_skipped_job_seen_again_is_screened_on_the_current_rules(
+    world: World, asha_profile: Profile, asha_fact_bank: FactBank
+) -> None:
+    """Seen live: a rule fix ("Pune Division" read as Pune) or a new target city only
+    helped jobs found afterwards; those skipped before stayed skipped. A skipped job a
+    search shows again is screened again: its page is opened once its card passes, and
+    a job still skipped on its card is neither opened nor recorded again."""
+    await world.runner(InMemoryPolicy()).run(world.config, now=NOW)
+    opps = {o.posting.title: o for o in await world.store.list_for_member("asha", limit=1000)}
+    bengaluru = opps["Software Engineer, Python"]
+    assert bengaluru.state is LifecycleState.SCREENED_SKIPPED
+    assert bengaluru.screening is not None
+    assert ScreenCode.LOCATION in {r.code for r in bengaluru.screening.reasons}
+    recruiter_screening = opps["Talent Acquisition Partner"].screening
+
+    # The member adds Bengaluru to their cities.
+    cities = [*world.config.locations.cities, "Bengaluru"]
+    config = world.config.model_copy(
+        update={"locations": world.config.locations.model_copy(update={"cities": cities})}
+    )
+    world.screener = Screener(config, profile=asha_profile, fact_bank=asha_fact_bank)
+    page = (LI / "job_4000000001.html").read_text()
+    served = world.fetcher.answer
+    world.fetcher.answer = lambda url: (
+        FetchedPage(url=url, status=200, html=page) if "/4000000003" in url else served(url)
+    )
+    await world.runner(InMemoryPolicy()).run(config, now=NOW + timedelta(hours=1))
+
+    again = await world.store.get("asha", bengaluru.id)
+    assert again is not None
+    assert again.posting.description  # its page was read, and kept
+    assert again.screening is not None
+    assert ScreenCode.LOCATION not in {r.code for r in again.screening.reasons}
+    assert sum("/4000000003" in url for url in world.fetcher.calls) == 1
+    # Still skipped on its card: never opened, its screening untouched.
+    assert not any("/4000000002" in url for url in world.fetcher.calls)
+    recruiter = await world.store.get("asha", opps["Talent Acquisition Partner"].id)
+    assert recruiter is not None
+    assert recruiter.screening == recruiter_screening
+
+    # Seen a third time: it has its description now, so nothing is opened again.
+    await world.runner(InMemoryPolicy()).run(config, now=NOW + timedelta(hours=2))
+    assert sum("/4000000003" in url for url in world.fetcher.calls) == 1

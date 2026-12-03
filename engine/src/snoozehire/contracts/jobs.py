@@ -737,9 +737,16 @@ class OpportunityStore(Protocol):
         ...
 
     async def record_screening(
-        self, member_id: MemberId, opportunity_id: OpportunityId, decision: ScreeningDecision
+        self,
+        member_id: MemberId,
+        opportunity_id: OpportunityId,
+        decision: ScreeningDecision,
+        *,
+        filled: JobPosting | None = None,
     ) -> Opportunity:
-        """Store the screening decision and move to its outcome state (A4)."""
+        """Store the screening decision and move to its outcome state (A4). ``filled`` is
+        the same posting read in full (its job page) for a job screened again: its fields
+        fill the stored posting's blank ones (X8)."""
         ...
 
     async def record_preparation(

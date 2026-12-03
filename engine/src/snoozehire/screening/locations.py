@@ -109,6 +109,8 @@ _AREA_SUFFIXES = (
     " area",
     " region",
     " district",
+    # Seen live (LinkedIn): "Pune Division" skipped 30 jobs in a day as not a target.
+    " division",
     " urban",
 )
 _TEXT_ALIAS_MIN = 4
