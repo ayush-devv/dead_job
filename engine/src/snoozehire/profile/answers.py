@@ -268,7 +268,7 @@ class ProfileAnswerProvider:
         contact = self._contact_value(key)
         # A Yes / No question about a contact detail ("current location should be
         # <city>", keyed "city" by the adapter) asks about the value, not for it: the
-        # field rules below answer it. Seen live: "Noida" fit neither option, so parked.
+        # field rules below answer it. Seen live: the city fit neither option, so parked.
         if contact is not None and not _yes_no(question.options):
             return AnswerSource.PROFILE, contact
         if is_truth_declaration(question):
