@@ -532,6 +532,7 @@ def build_engine(
         on_answer=runs.record_answer,
         found_on=runs.found_on,
         field_choices=runs.field_choices,
+        job_country=runs.job_country,
     )
     tool_server = EngineToolServer(
         registry,

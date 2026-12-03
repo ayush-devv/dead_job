@@ -1014,3 +1014,26 @@ async def test_commuting_to_a_target_city_is_yes_only_when_opted_in() -> None:
     # Not opted in: asked, even for a target city.
     plain = provider(target_cities=["GURUGRAM"])
     assert await plain.answer(gurgaon, country="IN") is None
+
+
+async def test_lookup_answers_for_the_jobs_own_country_over_the_models() -> None:
+    """Seen live: a work-rights answer saved for India was missed on an India job, the
+    country the model passed being another one. The engine's record of the job's
+    country wins; the model's is used only when the engine has none."""
+    bank = QaBank("asha")
+    bank.add("Work rights", "Full", country="IN")
+
+    async def providers(member_id: str) -> ProfileAnswerProvider | None:
+        del member_id
+        return ProfileAnswerProvider(profile(), bank, fact_bank=rich_bank())
+
+    question = q("Work rights", FieldType.SELECT, ["Full", "Limited"])
+    india_job = LookupAnswerHandler(providers, job_country=lambda _ctx: "IN")
+    found = await india_job(ctx(), LookupAnswerInput(question=question, country="AU"))
+    assert found.found
+    assert found.answer is not None
+    assert found.answer.value == "Full"
+
+    unknown_country = LookupAnswerHandler(providers, job_country=lambda _ctx: None)
+    asked = await unknown_country(ctx(), LookupAnswerInput(question=question, country="AU"))
+    assert not asked.found  # the model said AU and the engine had no country: asked

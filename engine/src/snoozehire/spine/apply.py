@@ -265,7 +265,14 @@ def get_job_output(job: ApplyJob, playbook: str | None = None) -> GetJobOutput:
         cover_letter_available=job.cover_letter is not None,
         dry_run=job.dry_run,
         found_on=found_on(job.posting),
+        country=job_country(job.posting),
     )
+
+
+def job_country(posting: JobPosting) -> str | None:
+    """The one country of the job's locations, or None when there is none or several."""
+    countries = {loc.country.upper() for loc in posting.locations if loc.country}
+    return next(iter(countries)) if len(countries) == 1 else None
 
 
 _JOB_BOARDS = ("linkedin.com", "naukri.com")

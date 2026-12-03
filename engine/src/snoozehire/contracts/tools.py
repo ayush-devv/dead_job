@@ -161,6 +161,13 @@ class GetJobOutput(ContractModel):
             "lookup_answer gives for 'How did you hear about us?'."
         ),
     )
+    country: str | None = Field(
+        default=None,
+        description=(
+            "ISO country of the job's location when the engine knows it: lookup_answer "
+            "answers country-specific questions (work rights, pay) for this country."
+        ),
+    )
 
 
 # --------------------------------------------------------------------------- tier 2 browser

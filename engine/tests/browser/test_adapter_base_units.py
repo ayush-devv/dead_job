@@ -346,3 +346,31 @@ async def test_without_a_number_error_a_stuck_step_is_not_retyped(job: ApplyJob)
     assert report.park is not None
     assert report.park.reason is ParkReason.STUCK
     assert not any(a.startswith("act:type") for a in session.actions)
+
+
+STEP_WITH_TYPEAHEAD = """<form id="apply">
+<label for="loc">City</label>
+<input id="loc" name="city" required aria-autocomplete="list" aria-owns="loc-results">
+<div id="loc-results" role="listbox">
+  <div role="option" id="o1">Mumbai, Maharashtra, India</div>
+  <div role="option" id="o2">Pune, Maharashtra, India</div>
+  <div role="option" id="o3">Pune Cantonment, Maharashtra, India</div>
+</div>
+<button type="button" id="next">Next</button></form>"""
+
+
+async def test_a_type_ahead_field_picks_the_matching_suggestion(job: ApplyJob) -> None:
+    """Seen live (LinkedIn): the location field kept "Noida" typed but never picked from
+    its list, so the step never advanced and the job was set aside as stuck."""
+    session = PageFlow([STEP_WITH_TYPEAHEAD, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"city": "Pune"})))
+    assert report.ready_to_submit, report
+    typed = session.actions.index("act:type:css=#loc")
+    assert session.actions[typed + 1] == "act:click:css=#o2"  # the first that starts with it
+
+
+async def test_a_type_ahead_without_a_matching_suggestion_stays_as_typed(job: ApplyJob) -> None:
+    session = PageFlow([STEP_WITH_TYPEAHEAD, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"city": "Agra"})))
+    assert report.ready_to_submit, report
+    assert not any(a.startswith("act:click:css=#o") for a in session.actions)

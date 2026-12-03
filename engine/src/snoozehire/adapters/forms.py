@@ -94,6 +94,9 @@ class FormField:
     max_length: int | None = None
     value: str = ""
     checked: bool = False
+    suggestions: str = ""
+    """The id of the suggestion list a type-ahead field owns ('' for a plain field): its
+    value counts only when picked from that list."""
 
     @property
     def key(self) -> str:
@@ -289,6 +292,7 @@ def _plain_field(soup: BeautifulSoup, tag: Tag) -> FormField:
     elif kind is FieldKind.TEXTAREA:
         value = text_of(tag)
     max_length = attr(tag, "maxlength")
+    typeahead = attr(tag, "aria-autocomplete").lower() in {"list", "both"}
     return FormField(
         kind=kind,
         label=clean_label(label),
@@ -299,6 +303,7 @@ def _plain_field(soup: BeautifulSoup, tag: Tag) -> FormField:
         max_length=int(max_length) if max_length.isdigit() and int(max_length) > 0 else None,
         value=value,
         checked=tag.has_attr("checked"),
+        suggestions=(attr(tag, "aria-owns") or attr(tag, "aria-controls")) if typeahead else "",
     )
 
 

@@ -384,3 +384,26 @@ async def test_when_no_screenshot_works_nothing_is_submitted_and_it_says_why(
     assert out.refusal == GateRefusalCode.EVIDENCE_MISSING.value
     assert "could not capture" in out.detail  # not "save a screenshot": no such tool
     assert harness.site.state.posts("/submit") == []
+
+
+async def test_a_form_the_site_kept_open_with_errors_was_not_sent(harness: Harness) -> None:
+    """Seen live (a careers portal): Submit was pressed with a required custom field
+    empty; the site showed "This field is required", sent nothing, and the job was
+    recorded as maybe sent. Now: refused with the site's errors, key released, so the
+    run fixes the field and submits again in the same session."""
+    session = await harness.open("pages/custom_validation.html")
+    out = await session.act(ActInput(target="css=#first_name", action=ActAction.TYPE, value="Asha"))
+    assert out.ok
+    first = await session.submit_application(SUBMIT)
+    assert first.status is SubmitStatus.REFUSED, first
+    assert first.refusal == GateRefusalCode.FORM_INCOMPLETE.value
+    assert "This field is required" in first.detail
+    assert harness.site.state.posts("/submit") == []
+    key = IdempotencyKey.for_submit(MEMBER, "opp-1").value
+    assert harness.policy.keys.get(key) is not SideEffectOutcome.UNCERTAIN  # released
+
+    checked = await session.act(ActInput(target="css=#consent", action=ActAction.CHECK))
+    assert checked.ok
+    second = await session.submit_application(SUBMIT)
+    assert second.status is SubmitStatus.SUBMITTED, second
+    assert len(harness.site.state.posts("/submit")) == 1

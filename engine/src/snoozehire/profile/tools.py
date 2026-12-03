@@ -90,12 +90,14 @@ class LookupAnswerHandler:
         on_answer: AnswerRecorder | None = None,
         found_on: JobSourceLookup | None = None,
         field_choices: FieldChoices | None = None,
+        job_country: JobSourceLookup | None = None,
     ) -> None:
         self._providers = providers
         self._on_miss = on_miss
         self._on_answer = on_answer
         self._found_on = found_on
         self._field_choices = field_choices
+        self._job_country = job_country
 
     async def __call__(self, ctx: ToolContext, args: LookupAnswerInput, /) -> LookupAnswerOutput:
         """Answer ``args.question`` for the token's member only (TM2)."""
@@ -105,10 +107,14 @@ class LookupAnswerHandler:
         member_id = ctx.claims.member_id
         provider = await self._providers(member_id)
         question = plain_question(args.question)
+        # The job's country as the engine recorded it, before the model's word (S3). Seen
+        # live: a work-rights answer saved for India was missed on an India job.
+        known = self._job_country(ctx) if self._job_country is not None else None
+        country = known or args.country
         answer: Answer | None = None
         if provider is not None:
             for attempt in self._attempts(ctx, question):
-                answer = await provider.answer(attempt, country=args.country)
+                answer = await provider.answer(attempt, country=country)
                 if answer is not None:
                     break
         if answer is None and self._found_on is not None:
@@ -172,6 +178,7 @@ def register_tools(
     on_answer: AnswerRecorder | None = None,
     found_on: JobSourceLookup | None = None,
     field_choices: FieldChoices | None = None,
+    job_country: JobSourceLookup | None = None,
 ) -> None:
     """Register the resume module's tool handlers (``lookup_answer``) with the spine."""
     registry.register(
@@ -182,5 +189,6 @@ def register_tools(
             on_answer=on_answer,
             found_on=found_on,
             field_choices=field_choices,
+            job_country=job_country,
         ),
     )

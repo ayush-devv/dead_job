@@ -304,6 +304,19 @@ _INVALID_FIELDS_JS = """(e) => {
 }"""
 """Names of the fields that would make the browser block the submit (HTML5 validation)."""
 
+_FIELD_ERRORS_JS = r"""() => {
+  const pattern = /\b(this field is required|is required|required field|please (enter|select|fill|choose|provide)|invalid input|not valid|must be (a|an|at)\b)/i;
+  const out = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.children.length || !el.offsetParent) continue;
+    const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (text && text.length <= 120 && pattern.test(text)) out.push(text);
+    if (out.length >= 30) break;
+  }
+  return out;
+}"""
+"""Visible field-error messages a site's own validation shows (custom widgets included)."""
+
 
 _OTP_PROMPT = re.compile(
     r"verification (?:code|link|e-?mail)|one[- ]time (?:pass ?code|password|code)|\botp\b|"
@@ -529,6 +542,8 @@ class GatedSession:
         self._blocked_submissions: list[str] = []
         self._submit_responses: list[tuple[str, int]] = []
         """(host, HTTP status) of each submission request answered since the press."""
+        self._press_writes = 0
+        """Requests that could carry data (POST, PUT...) to any host since the press."""
         self._blocked_writes: list[str] = []
         self._write_window: str | None = None
         self._dry_run_stop: str | None = None
@@ -566,6 +581,7 @@ class GatedSession:
         await self._context.route("**/*", self._route)
         await self._bypass_service_workers(self._page)
         self._page.on("popup", self._on_popup)
+        self._page.on("request", self._on_request)
         self._page.on("response", self._on_response)
         self._page.on("download", self._on_download)
         self._page.on("framenavigated", self._on_frame_navigated)
@@ -856,6 +872,14 @@ class GatedSession:
             if urlsplit(url).scheme.lower() in {"http", "https"} and self._pin.allows_url(url)
         ]
 
+    def _on_request(self, request: Request) -> None:
+        """Count requests that could carry the application while Submit is pressed."""
+        try:
+            if self._gate_open and request.method.upper() not in _READ_METHODS:
+                self._press_writes += 1
+        except PlaywrightError:
+            return
+
     def _on_response(self, response: Response) -> None:
         try:
             request = response.request
@@ -900,6 +924,7 @@ class GatedSession:
             ):
                 self._page = popup
                 popup.on("popup", self._on_popup)
+                popup.on("request", self._on_request)
                 popup.on("response", self._on_response)
                 popup.on("download", self._on_download)
                 popup.on("framenavigated", self._on_frame_navigated)
@@ -2112,6 +2137,8 @@ class GatedSession:
         hold: bool = False,
     ) -> SubmitApplicationOutput:
         self._submit_responses = []
+        errors_before = await self._field_errors()
+        self._press_writes = 0
         self._gate_open = True
         conf: Confirmation | None = None
         detail = ""
@@ -2140,7 +2167,66 @@ class GatedSession:
                 detail=f"{HELD_PREFIX} pressed; answer the site's questions, then settle it",
                 evidence=evidence,
             )
+        if conf is None:
+            kept = await self._form_kept(handle, errors_before)
+            if kept and await self._settle_grant(auth, SideEffectOutcome.NOT_PERFORMED):
+                return await self._form_rejected(target, facts, evidence, kept)
         return await self._finish_submit(conf, detail, auth, target, facts, evidence)
+
+    async def _field_errors(self) -> list[str]:
+        """The field errors the page shows now (:data:`_FIELD_ERRORS_JS`); [] on failure."""
+        try:
+            found: object = await self._page.evaluate(_FIELD_ERRORS_JS)
+        except PlaywrightError:
+            return []
+        return [str(t) for t in cast("list[object]", found)] if isinstance(found, list) else []
+
+    async def _form_kept(self, handle: ElementHandle, before: list[str]) -> list[str]:
+        """The new field errors when the pressed form is still there, showing errors it
+        did not show before, and **no request that could carry data** (POST, PUT...)
+        left the browser during the press: the site's own validation stopped it and
+        nothing was sent. [] otherwise (any write, or no new error: the outcome stays
+        unknown, BF2). Seen live (Ceipal): required custom fields left empty showed
+        "This field is required" and the job was recorded as maybe sent."""
+        if self._press_writes:
+            return []
+        try:
+            if not await handle.is_visible():
+                return []
+        except PlaywrightError:
+            return []
+        remaining = list(before)
+        new: list[str] = []
+        for text in await self._field_errors():
+            if text in remaining:
+                remaining.remove(text)
+            else:
+                new.append(text)
+        return new
+
+    async def _form_rejected(
+        self, target: str, facts: ElementFacts, evidence: list[EvidenceRef], errors: list[str]
+    ) -> SubmitApplicationOutput:
+        """The form stayed open with field errors and nothing was sent: the key is
+        released and the caps refunded already (R1), so the run can fix the fields and
+        submit again."""
+        shown = "; ".join(dict.fromkeys(errors))[:400]
+        detail = (
+            f"the site kept the form open and showed: {shown}. Nothing was sent; fix those "
+            "fields (look for the ones marked as errors), then submit again"
+        )
+        self._trace(
+            "submit_application", target=target, facts=facts, outcome="form_rejected", detail=detail
+        )
+        ref = await self._safe_evidence(EvidenceKind.SCREENSHOT, "submit-rejected")
+        if ref is not None:
+            evidence.append(ref)
+        return SubmitApplicationOutput(
+            status=SubmitStatus.REFUSED,
+            refusal=GateRefusalCode.FORM_INCOMPLETE.value,
+            detail=self._scrub(detail),
+            evidence=evidence,
+        )
 
     async def _finish_submit(
         self,

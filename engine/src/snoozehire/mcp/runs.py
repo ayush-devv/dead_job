@@ -163,6 +163,14 @@ class ActiveRuns:
             return None
         return job.found_on if job is not None else None
 
+    def job_country(self, ctx: ToolContext) -> str | None:
+        """The country of the caller's job as the engine recorded it, or None."""
+        try:
+            job = self.get(ctx).job
+        except ToolAuthError:
+            return None
+        return job.country if job is not None else None
+
     def get(self, ctx: ToolContext) -> ActiveRun:
         """Return the caller's run or raise :class:`ToolAuthError` (TM9)."""
         claims = ctx.claims

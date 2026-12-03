@@ -15,10 +15,13 @@ Adapters never touch the raw browser: only :class:`~snoozehire.contracts.adapter
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar
+
+from bs4 import Tag
 
 from snoozehire.browser.confirm import detect_confirmation
 from snoozehire.browser.hosts import host_matches, host_of
@@ -50,6 +53,7 @@ from .forms import (
     Choice,
     FieldKind,
     FormField,
+    css_for,
     find_button,
     is_hidden,
     parse_fields,
@@ -286,7 +290,41 @@ async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> Ac
         text = text[: form_field.max_length]
     if form_field.kind is not FieldKind.TEXTAREA:
         text = " ".join(text.split())
-    return await act(ctx, ActInput(target=target, action=ActAction.TYPE, value=text))
+    output = await act(ctx, ActInput(target=target, action=ActAction.TYPE, value=text))
+    if output.ok and form_field.suggestions:
+        await _pick_suggestion(ctx, form_field.suggestions, text)
+    return output
+
+
+_SUGGESTION_POLLS = 6
+_SUGGESTION_WAIT_S = 0.5
+
+
+async def _pick_suggestion(ctx: ApplyContext, listbox_id: str, typed: str) -> bool:
+    """Click the suggestion of a type-ahead field that starts with (else contains) what
+    was typed. Seen live (LinkedIn): the location field kept "Noida" typed but unpicked,
+    the step never advanced and the job was set aside as stuck. False when no
+    suggestion matched (the field stays as typed)."""
+    wanted = _norm(typed)
+    for _ in range(_SUGGESTION_POLLS):
+        soup = soup_of(await ctx.session.html())
+        box = soup.find(id=listbox_id)
+        options = (
+            [o for o in box.select("[role=option]") if not is_hidden(o)]
+            if isinstance(box, Tag)
+            else []
+        )
+        if options:
+            texts = [(_norm(text_of(o)), o) for o in options]
+            chosen = next((o for t, o in texts if t.startswith(wanted)), None) or next(
+                (o for t, o in texts if wanted and wanted in t), None
+            )
+            if chosen is None or not css_for(chosen):
+                return False
+            output = await act(ctx, ActInput(target=css_for(chosen), action=ActAction.CLICK))
+            return output.ok
+        await asyncio.sleep(_SUGGESTION_WAIT_S)
+    return False
 
 
 async def fill_fields(

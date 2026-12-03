@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Initech Careers Testbed - Apply</title></head>
+<body>
+<h1>Backend Developer</h1>
+<p>Fictional testbed posting. No real company.</p>
+<!-- The site's own validation (no HTML5 "required"): an unselected consent option shows
+     "This field is required" and nothing is sent, as seen live on a careers portal. -->
+<form id="apply" action="/submit" method="post" novalidate>
+  <label for="first_name">First name</label>
+  <input id="first_name" name="first_name">
+  <p>Choose one of the Consent Request for job *</p>
+  <label><input type="radio" id="consent" name="consent" value="all"> Consent for all jobs</label>
+  <p id="consent-error" hidden>This field is required</p>
+  <button type="submit" id="submit">Apply</button>
+</form>
+<script>
+  document.getElementById('apply').addEventListener('submit', (event) => {
+    if (!document.getElementById('consent').checked) {
+      event.preventDefault();
+      document.getElementById('consent-error').hidden = false;
+    }
+  });
+</script>
+</body>
+</html>
