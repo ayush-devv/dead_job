@@ -79,6 +79,12 @@ the office when the question names only cities the member searches in."""
 
 _WORK_RIGHTS = re.compile(r"\bwork(?:ing)? rights?\b", re.IGNORECASE)
 
+_START_NOW = re.compile(
+    r"\b(?:start|join)(?:ing)? (?:immediately|right away|asap|now)\b|"
+    r"\bimmediate(?:ly)? (?:joiner|joining|start|available)\b|\bavailable to (?:start|join) immediately\b",
+    re.IGNORECASE,
+)
+
 _COMMUTE = re.compile(
     r"\bcommut\w*|\bwork(?:ing)? from (?:the |your )?office\b|\b(?:on-?site|in-?office)\b|"
     r"\b(?:come|report(?:ing)?) to (?:the |our )?office\b",
@@ -316,6 +322,9 @@ class ProfileAnswerProvider:
             return AnswerSource.FACT_BANK, role
         if self._commutes_to_a_target_city(question.text):
             return AnswerSource.STANDING_ANSWER, True
+        now = self._starts_now(question.text)
+        if now is not None:
+            return AnswerSource.PROFILE, now
         level = experience_level_answer(question, self.fact_bank)
         if level is not None:
             return AnswerSource.FACT_BANK, level
@@ -352,6 +361,15 @@ class ProfileAnswerProvider:
         }
         value = values.get(key)
         return value.strip() or None if value else None
+
+    def _starts_now(self, text: str) -> bool | None:
+        """ "Can you start / join immediately?": yes exactly when the profile's notice
+        period is 0 days, no when it is longer; None (asked) when the profile has none.
+        Seen live: two LinkedIn applications parked on it although the profile says it."""
+        days = self.profile.notice_period_days
+        if days is None or not _START_NOW.search(text):
+            return None
+        return days == 0
 
     def _work_rights(self, question: ScreeningQuestion, country: str | None) -> str | None:
         """ "Work rights: Full or Limited" (Australian-style forms): Full when the profile

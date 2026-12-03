@@ -1055,3 +1055,24 @@ async def test_work_rights_full_only_where_the_profile_says_authorized() -> None
     # No country named: the job's country decides.
     assert (await ask("Work rights", FieldType.SELECT, full_or_limited, country="IN")) is not None
     assert (await ask("Work rights", FieldType.SELECT, full_or_limited, country="US")) is None
+
+
+@pytest.mark.parametrize(
+    ("days", "expected"),
+    [(0, "Yes"), (30, "No"), (None, None)],
+)
+async def test_can_you_start_immediately_follows_the_notice_period(
+    days: int | None, expected: str | None
+) -> None:
+    """Seen live (LinkedIn): "We must fill this position urgently. Can you start
+    immediately?" parked two applications although the profile's notice period says it."""
+    p = provider(profile(notice_period_days=days))
+    answer = await p.answer(
+        q(
+            "We must fill this position urgently. Can you start immediately?",
+            FieldType.RADIO,
+            ["Yes", "No"],
+        ),
+        country="IN",
+    )
+    assert (answer.value if answer is not None else None) == expected

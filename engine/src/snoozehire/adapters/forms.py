@@ -95,8 +95,9 @@ class FormField:
     value: str = ""
     checked: bool = False
     suggestions: str = ""
-    """The id of the suggestion list a type-ahead field owns ('' for a plain field): its
-    value counts only when picked from that list."""
+    """For a type-ahead field (its value counts only when picked from its list): the id
+    of the list it owns, or :data:`TYPEAHEAD` when the list gets its id only once open;
+    '' for a plain field."""
 
     @property
     def key(self) -> str:
@@ -303,8 +304,28 @@ def _plain_field(soup: BeautifulSoup, tag: Tag) -> FormField:
         max_length=int(max_length) if max_length.isdigit() and int(max_length) > 0 else None,
         value=value,
         checked=tag.has_attr("checked"),
-        suggestions=(attr(tag, "aria-owns") or attr(tag, "aria-controls")) if typeahead else "",
+        suggestions=(
+            (attr(tag, "aria-owns") or attr(tag, "aria-controls") or TYPEAHEAD) if typeahead else ""
+        ),
     )
+
+
+TYPEAHEAD = "typeahead"
+"""``FormField.suggestions`` of a type-ahead whose list is not open yet (seen live on
+LinkedIn: ``aria-owns`` appears only once the list opens)."""
+
+
+def owned_list(soup: BeautifulSoup, selector: str, hint: str) -> Tag | None:
+    """The suggestion list of the type-ahead at ``selector`` as the page shows it now:
+    by the input's current ``aria-owns``/``aria-controls``, else by ``hint``."""
+    css = selector.removeprefix("css=")
+    field_tag = soup.select_one(css) if css else None
+    owns = ""
+    if isinstance(field_tag, Tag):
+        owns = attr(field_tag, "aria-owns") or attr(field_tag, "aria-controls")
+    target = owns or (hint if hint != TYPEAHEAD else "")
+    box = soup.find(id=target) if target else None
+    return box if isinstance(box, Tag) else None
 
 
 def _shared_aria_label(radios: list[Tag]) -> str:

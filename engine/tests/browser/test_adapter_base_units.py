@@ -425,3 +425,30 @@ async def test_a_type_ahead_the_site_prefilled_is_picked_from_its_list(job: Appl
     assert report.ready_to_submit, report
     typed = session.actions.index("act:type:css=#loc")
     assert session.actions[typed + 1] == "act:click:css=#o2"
+
+
+STEP_CLOSED_TYPEAHEAD = """<form id="apply">
+<label for="loc">City</label>
+<input id="loc" name="city" required aria-autocomplete="list">
+<button type="button" id="next">Next</button></form>"""
+
+
+class OpensOnTyping(PageFlow):
+    """LinkedIn's type-ahead: no list and no aria-owns until something is typed."""
+
+    async def act(self, request: ActInput) -> ActOutput:
+        output = await super().act(request)
+        if request.action.value == "type" and request.target == "css=#loc":
+            self._pages[0] = STEP_WITH_TYPEAHEAD  # the list opens, linked by aria-owns
+        return output
+
+
+async def test_a_type_ahead_whose_list_opens_only_after_typing_is_picked(job: ApplyJob) -> None:
+    """Seen live (LinkedIn): aria-owns appears only once the list opens, so the field read
+    before typing looked plain and nothing was picked; the list is found through the
+    field after typing."""
+    session = OpensOnTyping([STEP_CLOSED_TYPEAHEAD, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"city": "Pune"})))
+    assert report.ready_to_submit, report
+    typed = session.actions.index("act:type:css=#loc")
+    assert session.actions[typed + 1] == "act:click:css=#o2"

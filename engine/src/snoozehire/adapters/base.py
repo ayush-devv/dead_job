@@ -56,6 +56,7 @@ from .forms import (
     css_for,
     find_button,
     is_hidden,
+    owned_list,
     parse_fields,
     soup_of,
     text_of,
@@ -321,7 +322,7 @@ async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> Ac
         text = " ".join(text.split())
     output = await act(ctx, ActInput(target=target, action=ActAction.TYPE, value=text))
     if output.ok and form_field.suggestions:
-        await _pick_suggestion(ctx, form_field.suggestions, text)
+        await _pick_suggestion(ctx, form_field, text)
     return output
 
 
@@ -334,18 +335,19 @@ async def _repick(ctx: ApplyContext, form_field: FormField) -> bool:
     matching suggestion; False when the list offers no match."""
     text = " ".join(form_field.value.split())
     typed = await act(ctx, ActInput(target=form_field.selector, action=ActAction.TYPE, value=text))
-    return typed.ok and await _pick_suggestion(ctx, form_field.suggestions, text)
+    return typed.ok and await _pick_suggestion(ctx, form_field, text)
 
 
-async def _pick_suggestion(ctx: ApplyContext, listbox_id: str, typed: str) -> bool:
+async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str) -> bool:
     """Click the suggestion of a type-ahead field that starts with (else contains) what
     was typed. Seen live (LinkedIn): the location field kept the city typed but unpicked,
-    the step never advanced and the job was set aside as stuck. False when no
+    the step never advanced and the job was set aside as stuck; its list gets its id
+    only once open, so the list is found through the field on every look. False when no
     suggestion matched (the field stays as typed)."""
     wanted = _norm(typed)
     for _ in range(_SUGGESTION_POLLS):
         soup = soup_of(await ctx.session.html())
-        box = soup.find(id=listbox_id)
+        box = owned_list(soup, form_field.selector, form_field.suggestions)
         options = (
             [o for o in box.select("[role=option]") if not is_hidden(o)]
             if isinstance(box, Tag)
