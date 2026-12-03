@@ -62,6 +62,7 @@ from .work_auth import answer_authorization, classify, country_in
 __all__ = [
     "COMMUTE_TO_TARGET_CITIES",
     "DEFAULT_SKILL_YEARS",
+    "EEO_IF_REQUIRED_SUFFIX",
     "ProfileAnswerProvider",
     "consent_option",
     "current_role",
@@ -72,6 +73,11 @@ __all__ = [
 DEFAULT_SKILL_YEARS = "default_skill_years"
 """Standing answer the member may set: their years for a skill the fact bank has no
 years for (answers "years of experience with <skill>" instead of asking each time)."""
+
+EEO_IF_REQUIRED_SUFFIX = "_if_required"
+"""Suffix of a standing answer (``eeo_gender_if_required``) the member may set: their
+answer to that diversity question only when the form offers no way to decline; where it
+offers one, "prefer not to say" is still chosen."""
 
 COMMUTE_TO_TARGET_CITIES = "commute_to_target_cities"
 """Standing answer the member may set ("Yes"): answer Yes to commuting or working from
@@ -295,6 +301,15 @@ class ProfileAnswerProvider:
             chosen = self._eeo_standing(text)
             if chosen is not None:
                 return AnswerSource.STANDING_ANSWER, chosen
+            # The member's answer only for a choice that offers no way to decline (seen
+            # live: a required Gender dropdown without "prefer not to say" parked a job).
+            fallback = self._eeo_standing(text, suffix=EEO_IF_REQUIRED_SUFFIX)
+            if (
+                fallback is not None
+                and question.options
+                and _option_for(EEO_DEFAULT, question.options) is None
+            ):
+                return AnswerSource.STANDING_ANSWER, fallback
             return AnswerSource.DEFAULT, EEO_DEFAULT
         if field is FieldKey.GDPR_CONSENT:
             consent = self.profile.standing_answers.get("gdpr_consent")
@@ -419,13 +434,13 @@ class ProfileAnswerProvider:
             return None
         return years if 0 <= years <= 50 else None
 
-    def _eeo_standing(self, text: str) -> str | None:
+    def _eeo_standing(self, text: str, *, suffix: str = "") -> str | None:
         for name in ("gender", "race", "ethnicity", "veteran", "disability", "orientation"):
             if name in text.casefold() or (name == "race" and "racial" in text.casefold()):
-                value = self.profile.standing_answers.get(f"eeo_{name}")
+                value = self.profile.standing_answers.get(f"eeo_{name}{suffix}")
                 if value is not None:
                     return value
-        return self.profile.standing_answers.get("eeo_default")
+        return self.profile.standing_answers.get(f"eeo_default{suffix}")
 
     def _field_value(
         self, field: FieldKey, question: ScreeningQuestion, country: str | None

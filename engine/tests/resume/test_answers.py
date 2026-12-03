@@ -1127,3 +1127,25 @@ async def test_a_yes_no_current_location_compares_the_profile_city(
         asked = q(question, FieldType.RADIO, ["Yes", "No"], **keys)
         answer = await p.answer(asked, country="IN")
         assert (answer.value if answer is not None else None) == expected, keys
+
+
+async def test_a_gender_answer_if_required_is_used_only_without_a_way_to_decline() -> None:
+    """Seen live: a required Gender dropdown without "prefer not to say" parked a job.
+    The member's ``eeo_gender_if_required`` answers it; a form that offers a way to
+    decline still gets "prefer not to say", and so does a free-text field."""
+    p = provider(profile(standing_answers={"eeo_gender_if_required": "Male"}))
+    no_decline = await p.answer(q("Gender", FieldType.SELECT, ["Male", "Female"]), country="IN")
+    assert no_decline is not None
+    assert no_decline.value == "Male"
+    offered = ["Male", "Female", "Prefer not to say"]
+    with_decline = await p.answer(q("Gender", FieldType.SELECT, offered), country="IN")
+    assert with_decline is not None
+    assert with_decline.value == "Prefer not to say"
+    free_text = await p.answer(q("Gender"), country="IN")
+    assert free_text is not None
+    assert free_text.value == "prefer not to say"
+    # Without the member's answer, a choice with no way to decline is still asked.
+    none = await provider(profile()).answer(
+        q("Gender", FieldType.SELECT, ["Male", "Female"]), country="IN"
+    )
+    assert none is None

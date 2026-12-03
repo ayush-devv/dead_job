@@ -662,3 +662,20 @@ def test_a_normal_radio_group_is_read_as_before() -> None:
     assert field.label == "Willing to relocate?"
     assert [c.label for c in field.options] == ["Yes", "No"]
     assert not field.required
+
+
+@pytest.mark.parametrize(
+    "name", ["Apply Manually", "Autofill with Resume", "Use My Last Application"]
+)
+def test_a_choice_that_only_opens_the_form_is_not_a_submit(name: str) -> None:
+    """Seen live: Workday's "Start Your Application" dialog; "Apply Manually" was refused
+    as a Submit and the form never opened. Outside a form, the whole name only."""
+    in_dialog = _facts(name=name, in_form=False, in_dialog=True)
+    assert not classify_control(in_dialog, review_step=False).submit_like
+    # Inside a form (where "apply" is a submit word), or with more words, it is gated.
+    in_form = classify_control(_facts(name=name, in_dialog=True), review_step=False)
+    assert in_form.submit_like is ("apply" in name.lower())
+    longer = _facts(name=f"{name} and submit", in_form=False, in_dialog=True)
+    assert classify_control(longer, review_step=False).submit_like
+    plain_apply = _facts(name="Apply", in_form=False, in_dialog=True)
+    assert classify_control(plain_apply, review_step=False).submit_like

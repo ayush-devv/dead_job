@@ -89,6 +89,11 @@ _ACCOUNT_STEP = re.compile(
 """The whole name of an account form's own button (seen live: SuccessFactors' "Create
 Account"). It counts as a step only in a form with a password field, matched in full,
 so "Create account and apply" or "Register and submit" never qualifies."""
+_START_CHOICE = re.compile(r"^(apply manually|autofill with resume|use my last application)$")
+"""The whole name of a choice that only opens the application form (seen live: Workday's
+"Start Your Application" dialog; its "Apply Manually" was refused as a Submit, and the
+form never opened). A closed list, matched in full and only outside a form: nothing is
+filled yet, so nothing can be sent."""
 _SIGN_IN_STEP = re.compile(r"^(sign in|log in|login|sign-in|log-in)$")
 """Signing in never sends an application, so this button is a step in any form (seen
 live: a SuccessFactors "Sign In" in a form without a password field was refused, and
@@ -205,6 +210,7 @@ class VerdictReason(StrEnum):
     LABEL_FOR_SUBMIT = "label_for_submit"
     STEP_ADVANCE = "step_advance"
     SITE_SUBMIT = "site_submit"
+    START_CHOICE = "start_choice"
     ORDINARY = "ordinary"
 
 
@@ -285,6 +291,8 @@ def classify_control(
         return GateVerdict(False, VerdictReason.NOT_A_CONTROL)
     name = normalise_name(facts.name)
     in_form = facts.in_form or facts.in_dialog
+    if not facts.in_form and _START_CHOICE.fullmatch(name):
+        return GateVerdict(False, VerdictReason.START_CHOICE)
     if _names_submit(name, in_form=in_form):
         return GateVerdict(True, VerdictReason.SUBMIT_NAME)
     form_submit = facts.in_form and (
