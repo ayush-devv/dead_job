@@ -18,6 +18,7 @@ from snoozehire.live import LiveBoard
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.log import NotificationLog
 from snoozehire.notify.whatsapp_webhook import WhatsAppWebhook
+from snoozehire.outreach.store import OutreachStore
 
 from .ports import (
     BudgetReader,
@@ -78,6 +79,9 @@ class ConsoleDeps:
     waiting: WaitingAnswers | None = None
     """Questions skipped after an application went out (Naukri), for Needs attention;
     None hides them."""
+    outreach: OutreachStore | None = None
+    """The member's outreach drafts and sent log, for the read-only outreach page (O3,
+    O4); None shows the page empty."""
     whatsapp_webhook: WhatsAppWebhook | None = None
     live: LiveBoard | None = None
     """What the engine is doing right now (in memory), for the live view; None: the

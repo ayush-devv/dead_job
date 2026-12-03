@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Outreach{% endblock %}
+{% block content %}
+<h1>Outreach emails</h1>
+{% if sending_on %}
+<section class="card danger" role="status">
+  <p><strong>Sending is on.</strong> Drafts below go out on the next outreach run.
+  Untick "outreach send" in <a href="/settings">Settings</a> to keep them as drafts.</p>
+</section>
+{% else %}
+<section class="card ok" role="status">
+  <p><strong>Sending is off.</strong> SnoozeHire drafts each email and keeps it here; nothing is sent.
+  {% if drafts %}If you turn sending on, these {{ drafts }} draft{{ "s" if drafts != 1 }} go out on the next outreach run, so read them first.{% endif %}</p>
+</section>
+{% endif %}
+{% if not available %}
+<p class="muted">Outreach is not set up on this install.</p>
+{% elif not rows %}
+<p class="muted">No outreach emails yet. They are drafted for "email me" hiring posts that pass screening and have a verified address.</p>
+{% else %}
+<p class="muted">{{ rows | length }} email{{ "s" if rows | length != 1 }}, {{ drafts }} draft{{ "s" if drafts != 1 }}.</p>
+{% for row in rows %}
+<article class="card{{ ' error' if row.status.value in ('failed', 'uncertain', 'bounced') else '' }}">
+  <p><strong>{{ row.status_label }}</strong>{% if row.follow_up %} · follow-up{% endif %}
+    <span class="muted">· {{ row.when.strftime("%Y-%m-%d %H:%M") }} UTC</span></p>
+  <p>To: {{ row.to }}{% if row.contact_name %} ({{ row.contact_name }}{% if row.contact_company %}, {{ row.contact_company }}{% endif %}){% endif %}</p>
+  {% if row.job %}<p class="muted">Job: {{ row.job }}</p>{% endif %}
+  <p>Subject: <strong>{{ row.subject }}</strong></p>
+  <details>
+    <summary>Email text{% if row.attachments %} and attachment{% endif %}</summary>
+    <pre class="email-body">{{ row.body }}</pre>
+    {% if row.attachments %}<p class="muted">Attached: {{ row.attachments | join(", ") }}</p>{% endif %}
+  </details>
+  {% if row.detail %}<p class="muted">{{ row.detail }}</p>{% endif %}
+</article>
+{% endfor %}
+{% endif %}
+{% endblock %}

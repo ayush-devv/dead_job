@@ -84,3 +84,4 @@ th { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
 .health li.ok strong { color: var(--ok); }
 .health li.error strong { color: var(--error); }
 iframe.novnc { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 6px; }
+.email-body { white-space: pre-wrap; font: inherit; }

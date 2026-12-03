@@ -94,6 +94,7 @@ from snoozehire.driver.claude_code import ClaudeCodeDriver
 from snoozehire.notify.dispatcher import NotificationDispatcher
 from snoozehire.notify.email_digest import EmailNotifier, InMemoryDigestQueue
 from snoozehire.notify.sql_log import SqlNotificationLog
+from snoozehire.outreach.sql_store import SqlOutreachStore
 from snoozehire.profile.ai_import import AiProposal, RejectedFact, add_ai_facts
 from snoozehire.profile.importer import ImportResult
 from snoozehire.profile.readers import SourceLine
@@ -888,6 +889,8 @@ def build_console(
         runs=SqlRunLog(engine.db),
         # ON8: questions skipped after a Naukri application went out, answered once.
         waiting=FileWaitingAnswers(engine.qa_banks),
+        # O3/O4: drafts kept while sending is off, and the sent log (read-only page).
+        outreach=SqlOutreachStore(engine.db),
         # Served on its own port by ``console serve --server`` (Funnel), never mounted
         # on the console app itself.
         whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,
