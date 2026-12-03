@@ -166,6 +166,11 @@ class FillProgress:
     unanswered: list[ScreeningQuestion] = field(default_factory=list[ScreeningQuestion])
     park: ParkInfo | None = None
     skipped: list[str] = field(default_factory=list[str])
+    typed: dict[str, FormField] = field(default_factory=dict[str, FormField])
+    """The text fields typed, by selector (to find any the page emptied again)."""
+
+
+_TYPED_KINDS = frozenset({FieldKind.TEXT, FieldKind.TEXTAREA, FieldKind.NUMBER})
 
 
 def report_from(progress: FillProgress, *, ready: bool) -> FillReport:
@@ -268,15 +273,22 @@ def _hard_stop(form_field: FormField) -> ParkReason | None:
     return reason
 
 
+_COVER_INPUT = re.compile(r"cover", re.IGNORECASE)
+_RESUME_INPUT = re.compile(r"resume|(?<![a-z])cv(?![a-z])", re.IGNORECASE)
+
+
 async def _upload(ctx: ApplyContext, form_field: FormField, progress: FillProgress) -> None:
     key = form_field.key
-    if key == "cover_letter":
+    # Seen live (Greenhouse): the file input's label is its button ("Attach"), so the
+    # resume was never attached; the input's own id ("resume", "cover_letter") says it.
+    ident = f"{form_field.selector} {form_field.name or ''}"
+    if key == "cover_letter" or (key != "resume" and _COVER_INPUT.search(ident)):
         if ctx.job.cover_letter is None:
             if form_field.required:
                 progress.unanswered.append(form_field.question())
             return
         artifact = UploadArtifact.COVER_LETTER
-    elif key == "resume" or "upload" in form_field.label.lower():
+    elif key == "resume" or "upload" in form_field.label.lower() or _RESUME_INPUT.search(ident):
         artifact = UploadArtifact.RESUME
     else:
         if form_field.required:
@@ -432,6 +444,23 @@ async def fill_fields(
                 progress.unanswered.append(form_field.question())
             continue
         progress.filled += 1
+        if form_field.kind in _TYPED_KINDS:
+            progress.typed[form_field.selector] = form_field
+
+
+def wiped_fields(html: str, progress: FillProgress, scope: str | None) -> list[FormField]:
+    """Text fields typed in this fill that the page shows empty again. Seen live
+    (Greenhouse): the first field, typed as the page loaded, was emptied when its script
+    took over, and the form was refused at Submit ("First Name is required"). Only a page
+    that shows typed values in its markup (as React's does) can tell: when no typed field
+    shows its value, the markup says nothing and none is reported."""
+    if not progress.typed:
+        return []
+    now = {f.selector: f for f in parse_fields(html, scope=scope)}
+    shown = [now[s] for s in progress.typed if s in now]
+    if not any(f.value.strip() for f in shown):
+        return []
+    return [progress.typed[f.selector] for f in shown if not f.value.strip()]
 
 
 _POLICY_RETRY = {
@@ -565,6 +594,13 @@ class BaseFormAdapter:
             await fill_fields(
                 ctx, await self.fields(ctx, html), progress, min_confidence=self.min_confidence
             )
+        if progress.park is None:
+            wiped = wiped_fields(await self.page_html(ctx), progress, self.form_scope)
+            if wiped:
+                # Typed once more; a field still empty after that is caught at Submit.
+                again = FillProgress()
+                await fill_fields(ctx, wiped, again, min_confidence=self.min_confidence)
+                progress.park = again.park
         ready = progress.park is None and await self.submit_target(ctx) is not None
         report = report_from(progress, ready=ready)
         if report.ready_to_submit:

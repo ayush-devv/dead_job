@@ -13,7 +13,12 @@ from typing import ClassVar
 
 import pytest
 
-from snoozehire.adapters.base import MultiStepAdapter, ScriptedAdapter, bare_number
+from snoozehire.adapters.base import (
+    BaseFormAdapter,
+    MultiStepAdapter,
+    ScriptedAdapter,
+    bare_number,
+)
 from snoozehire.browser.learning import render_adapter_module
 from snoozehire.contracts.adapters import ApplyContext, ApplyJob, ApplyStatus
 from snoozehire.contracts.errors import GateRefusalCode
@@ -481,3 +486,81 @@ async def test_a_step_still_loading_is_waited_for(job: ApplyJob) -> None:
     report = await PatientTwoStep().fill(_ctx(job, session))
     assert report.ready_to_submit, report
     assert "act:click:css=#next" in session.actions
+
+
+# --------------------------------------------------------------------------- single page
+
+
+class OnePage(BaseFormAdapter):
+    adapter_name: ClassVar[str] = "one-page"
+    form_scope: ClassVar[str | None] = "#application-form"
+
+
+class ReactForm(FakeSession):
+    """A one-page form whose markup shows typed values (as React's does). With
+    ``hydrates``, the first value typed is lost once the second is typed: the page's
+    script took over after it (seen live on Greenhouse)."""
+
+    def __init__(self, *, shows_values: bool = True, hydrates: bool = True) -> None:
+        super().__init__("asha", "opp-1")
+        self.values = {"first_name": "", "last_name": ""}
+        self._shows = shows_values
+        self._hydrates = hydrates
+
+    async def html(self) -> str:
+        first = self.values["first_name"] if self._shows else ""
+        last = self.values["last_name"] if self._shows else ""
+        return f"""<form id="application-form">
+          <label for="first_name">First Name</label>
+          <input id="first_name" type="text" required value="{first}">
+          <label for="last_name">Last Name</label>
+          <input id="last_name" type="text" required value="{last}">
+          <label>Resume/CV</label><button type="button">Attach</button>
+          <input id="resume" class="visually-hidden" type="file">
+          <label>Cover Letter</label><button type="button">Attach</button>
+          <input id="cover_letter" class="visually-hidden" type="file">
+          <button type="submit">Submit application</button>
+        </form>"""
+
+    async def act(self, request: ActInput) -> ActOutput:
+        output = await super().act(request)
+        if request.action.value == "type":
+            field_id = request.target.removeprefix("css=#")
+            self.values[field_id] = request.value or ""
+            if field_id == "last_name" and self._hydrates:
+                self._hydrates = False
+                self.values["first_name"] = ""
+        return output
+
+
+NAMES = StaticAnswerProvider({"first_name": "Asha", "last_name": "Test"})
+
+
+async def test_a_field_the_page_emptied_after_typing_is_typed_again(job: ApplyJob) -> None:
+    """Seen live (Greenhouse): "First Name" was typed as the page loaded and emptied when
+    its script took over; Submit was refused with "First Name is required"."""
+    session = ReactForm()
+    report = await OnePage().fill(_ctx(job, session, NAMES))
+    assert report.ready_to_submit, report
+    assert session.actions.count("act:type:css=#first_name") == 2
+    assert session.actions.count("act:type:css=#last_name") == 1
+    assert session.values == {"first_name": "Asha", "last_name": "Test"}
+
+
+async def test_markup_without_typed_values_types_each_field_once(job: ApplyJob) -> None:
+    """A plain page keeps typed values out of its markup: nothing tells a field was
+    emptied, so nothing is typed twice."""
+    session = ReactForm(shows_values=False, hydrates=False)
+    report = await OnePage().fill(_ctx(job, session, NAMES))
+    assert report.ready_to_submit, report
+    assert session.actions.count("act:type:css=#first_name") == 1
+
+
+async def test_the_resume_goes_to_the_file_input_named_resume(job: ApplyJob) -> None:
+    """Seen live (Greenhouse): the file inputs' labels are their buttons ("Attach"), so
+    the resume was never attached. The input's own id says which is which; the cover
+    letter input stays empty when the job has no cover letter."""
+    session = ReactForm(hydrates=False)
+    await OnePage().fill(_ctx(job, session, NAMES))
+    assert "act:upload:css=#resume" in session.actions
+    assert "act:upload:css=#cover_letter" not in session.actions
