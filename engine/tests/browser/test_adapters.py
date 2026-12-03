@@ -357,3 +357,40 @@ async def test_a_linkedin_job_applied_outside_snoozehire_says_so(harness: Harnes
             "portals/linkedin/applied.html",
             portal=PortalKind.LINKEDIN,
         )
+
+
+async def test_greenhouse_enters_the_emailed_security_code_and_submits_once(
+    harness: Harness,
+) -> None:
+    """Seen live: the first Submit on a Greenhouse board only mailed the member an
+    8-character security code (one box per character); the job was left "unknown". The
+    press is held, the code is read from the mailbox and entered, Submit is pressed again
+    and the application is recorded once."""
+    harness.mail.code = "AB12CD34"
+    status, outcome, session = await _run(
+        harness,
+        GreenhouseAdapter(),
+        "portals/greenhouse/security_code.html",
+        portal=PortalKind.GREENHOUSE,
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    posts = harness.site.state.posts("/portals/greenhouse/applications")
+    assert len(posts) == 1
+    assert "AB12CD34" in posts[0].body.decode("latin-1")
+    assert len(harness.mail.requests) == 1
+    assert session.submit_status is ApplyStatus.SUBMITTED
+    assert all("AB12CD34" not in repr(e) for e in session.trace)
+
+
+async def test_greenhouse_without_the_code_in_the_mail_stays_unknown(harness: Harness) -> None:
+    """No code in the mailbox: Submit is not pressed again and nothing is sent; the
+    first press is recorded as unknown (a re-check), never as submitted (BF2)."""
+    harness.mail.code = None
+    status, outcome, _ = await _run(
+        harness,
+        GreenhouseAdapter(),
+        "portals/greenhouse/security_code.html",
+        portal=PortalKind.GREENHOUSE,
+    )
+    assert status is ApplyStatus.UNKNOWN, outcome
+    assert harness.site.state.posts("/portals/greenhouse/applications") == []

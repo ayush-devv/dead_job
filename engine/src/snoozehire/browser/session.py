@@ -2016,9 +2016,14 @@ class GatedSession:
         Held, the result's ``status`` is ``unknown`` with a ``held:`` detail."""
         return await self._submit(request, hold=True)
 
-    async def settle_submit(self) -> SubmitApplicationOutput:
+    async def settle_submit(self, *, press: str | None = None) -> SubmitApplicationOutput:
         """Record the held Submit once: ``submitted`` when a confirmation shows, else
-        ``unknown`` (BF2, R1). Refused when nothing is held."""
+        ``unknown`` (BF2, R1). Refused when nothing is held.
+
+        ``press``: the site's Submit control, pressed once more as part of this same held
+        Submit, on the job's pinned page only. Seen live (Greenhouse): the first press
+        only mails the member a security code; once it is entered, Submit is pressed
+        again and that press sends the application. One authorisation, one record."""
         async with self._lock:
             held = self._held
             if held is None:
@@ -2031,7 +2036,17 @@ class GatedSession:
                 if held.confirmation is not None:
                     conf, detail = held.confirmation, held.detail
                 else:
-                    conf, detail = await self._await_confirmation(held.detail)
+                    detail = held.detail
+                    if press is not None:
+                        # Open while the second press's request goes out, as for the first.
+                        self._gate_open = True
+                        try:
+                            detail = await self._press_again(press, detail)
+                            conf, detail = await self._await_confirmation(detail)
+                        finally:
+                            self._gate_open = False
+                    else:
+                        conf, detail = await self._await_confirmation(detail)
             except BaseException:
                 self._held = None
                 await self._unknown_after_error(held.auth)
@@ -2040,6 +2055,27 @@ class GatedSession:
             return await self._finish_submit(
                 conf, detail, held.auth, held.target, held.facts, held.evidence
             )
+
+    async def _press_again(self, target: str, detail: str) -> str:
+        """Press the held Submit's control once more (:meth:`settle_submit`); returns the
+        detail to keep. Only a control on the job's pinned page, posting to it, is
+        pressed; anything else is noted and left alone (the outcome stays ``unknown``)."""
+        resolved = await self._resolve(target)
+        if resolved is None:
+            return f"{detail}; the second Submit was not found".strip("; ")
+        handle, _frame = resolved
+        facts = await self._facts(handle)
+        refusal = self._submit_pin_refusal(
+            [u for u in (self._page.url, facts.frame_url, facts.form_action) if u]
+        )
+        if refusal is not None:
+            return f"{detail}; the second Submit was not pressed: {refusal}".strip("; ")
+        try:
+            await handle.click(timeout=self._settings.action_timeout_ms)
+        except PlaywrightError as exc:
+            return f"{detail}; the second Submit raised: {exc.message[:120]}".strip("; ")
+        self._trace("submit_application", target=target, facts=facts, outcome="pressed_again")
+        return detail
 
     async def _submit(
         self, request: SubmitApplicationInput, *, hold: bool
@@ -2798,7 +2834,14 @@ class GatedSession:
                 self._mask_selectors.add(facts.stable_selector)
             self._write_window = _FIELDS_WINDOW
             try:
-                await handle.fill(value, timeout=self._settings.action_timeout_ms)
+                if facts is not None and facts.max_length == 1 and len(value) > 1:
+                    # Seen live (Greenhouse): one box per character. Typed key by key from
+                    # the first box; the site moves to the next box after each character.
+                    await handle.fill("", timeout=self._settings.action_timeout_ms)
+                    await handle.focus()
+                    await self._page.keyboard.type(value, delay=60)
+                else:
+                    await handle.fill(value, timeout=self._settings.action_timeout_ms)
             finally:
                 self._write_window = None
             self._trace("fill_otp", target=request.target or "", facts=facts, value_hint="[secret]")

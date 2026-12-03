@@ -470,7 +470,7 @@ class RecordingSession:
             self.record.submits.append(output)
         return output
 
-    async def settle_submit(self) -> SubmitApplicationOutput:
+    async def settle_submit(self, *, press: str | None = None) -> SubmitApplicationOutput:
         """Delegate and record the held Submit's outcome. Never refused for an earlier
         engine park: the press happened, so its outcome must be recorded (BF2, R1)."""
         inner = self._inner
@@ -479,7 +479,7 @@ class RecordingSession:
                 status=SubmitStatus.REFUSED, refusal="unknown_target", detail="nothing is held"
             )
         try:
-            output = await inner.settle_submit()
+            output = await inner.settle_submit(press=press)
         except Parked as exc:
             self.record.engine_parks.append(exc.info)
             raise

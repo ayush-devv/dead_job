@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like the new Greenhouse job board when it confirms the
+     e-mail address: the first Submit only reveals a security code step (one box per
+     character, "A verification code was sent to ..."); Submit again, with the code
+     entered, posts the application. Code checked against data-code. -->
+<head><meta charset="utf-8"><title>Backend Engineer II - Globex Careers Testbed</title></head>
+<body>
+<h1>Backend Engineer II</h1>
+<form id="application-form" action="/portals/greenhouse/applications" method="post"
+      enctype="multipart/form-data" data-code="AB12CD34">
+  <label for="first_name">First Name *</label>
+  <input id="first_name" name="first_name" type="text" required>
+  <label for="last_name">Last Name *</label>
+  <input id="last_name" name="last_name" type="text" required>
+  <label for="email">Email *</label>
+  <input id="email" name="email" type="email" required>
+  <label for="resume">Resume/CV</label>
+  <input id="resume" name="resume" type="file">
+  <input type="hidden" id="security_code" name="security_code" value="">
+  <div id="verify" hidden>
+    <p>A verification code was sent to your e-mail. To submit your application, enter the
+       8-character code to confirm you're a human.</p>
+    <label id="email-verification-label" for="security-input-0">Security code</label>
+    <div class="boxes"></div>
+    <p id="code-error" hidden>Incorrect security code</p>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  const form = document.getElementById('application-form');
+  const verify = document.getElementById('verify');
+  const boxes = verify.querySelector('.boxes');
+  for (let i = 0; i < 8; i++) {
+    const box = document.createElement('input');
+    box.id = 'security-input-' + i; box.type = 'text'; box.maxLength = 1;
+    box.setAttribute('aria-required', 'true');
+    box.addEventListener('input', () => {
+      const next = document.getElementById('security-input-' + (i + 1));
+      if (box.value && next) next.focus();
+    });
+    boxes.appendChild(box);
+  }
+  form.addEventListener('submit', (event) => {
+    if (verify.hidden) { event.preventDefault(); verify.hidden = false; return; }
+    const code = [...boxes.querySelectorAll('input')].map((b) => b.value).join('');
+    if (code !== form.dataset.code) {
+      event.preventDefault(); document.getElementById('code-error').hidden = false; return;
+    }
+    document.getElementById('security_code').value = code;
+  });
+</script>
+</body>
+</html>

@@ -138,8 +138,10 @@ class HoldsSubmit(Protocol):
         """Press Submit through every gate check; the outcome may be held open."""
         ...
 
-    async def settle_submit(self) -> SubmitApplicationOutput:
-        """Record the held Submit once: ``submitted`` or ``unknown``."""
+    async def settle_submit(self, *, press: str | None = None) -> SubmitApplicationOutput:
+        """Record the held Submit once: ``submitted`` or ``unknown``. ``press``: the
+        site's Submit control, pressed once more as part of the same held Submit (a site
+        that asks for an emailed code after the first press, then needs Submit again)."""
         ...
 
 
