@@ -163,7 +163,7 @@ class WorkdayAdapter(MultiStepAdapter):
                 await act(
                     ctx, ActInput(target=_automation("button", submit_id), action=ActAction.CLICK)
                 )
-            return None
+            return await self._signed_in(ctx, creating=creating)
         target = find_button(
             html,
             re.compile(r"^(create account)$" if creating else r"^(sign in)$", re.I),
@@ -175,6 +175,33 @@ class WorkdayAdapter(MultiStepAdapter):
             )
         await act(ctx, ActInput(target=target, action=ActAction.CLICK))
         return None
+
+    async def _signed_in(self, ctx: ApplyContext, *, creating: bool) -> ParkInfo | None:
+        """None once the sign-in form is gone; else a sign-in park with the page's own
+        error. Seen live: the form was still showing a moment after Create Account, the
+        fill step typed into it again and the job parked as "no Next or Submit control"."""
+        waited = 0.0
+        while waited < self.load_wait_s:
+            await asyncio.sleep(self._POLL_S)
+            waited += self._POLL_S
+            soup = soup_of(await ctx.session.html())
+            password = soup.select_one(f"input[{_AUTOMATION}=password]")
+            if password is None or is_hidden(password):
+                return None
+        errors = [
+            " ".join(tag.get_text(" ").split())
+            for tag in soup.select(f"[role=alert], [{_AUTOMATION}=errorMessage]")
+            if not is_hidden(tag) and tag.get_text(strip=True)
+        ]
+        action = "create account" if creating else "sign in"
+        return ParkInfo(
+            reason=ParkReason.SIGN_IN_REQUIRED,
+            detail=f"Workday {action} did not go through: {'; '.join(errors) or 'no message'}"[
+                :400
+            ],
+            action="sign in to this Workday portal once (or verify the account email), then retry",
+            step="sign_in",
+        )
 
     async def fields(self, ctx: ApplyContext, html: str) -> list[FormField]:
         """Native inputs of the current step (dropdown widgets are handled separately)."""
