@@ -103,7 +103,7 @@ from .apply import adapter_health, allowed_hosts
 from .approvals import approval_site, auto_allowable
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
-from .dead_posting import CLOSABLE_PARKS, dead_posting_phrase
+from .dead_posting import CLOSABLE_PARKS, closing_note, dead_posting_phrase
 from .self_heal import audit_dead_posting
 from .services import JobServices
 from .steps import (
@@ -985,21 +985,22 @@ class JobWorkflow:
         if outcome.status is ApplyStatus.PARKED and outcome.park is not None:
             if outcome.park.reason not in CLOSABLE_PARKS:
                 return outcome
-            text = outcome.park.detail
+            text, page_report = outcome.park.detail, True
         elif outcome.status is ApplyStatus.FAILED and outcome.failure is not FailureKind.EXPIRED:
-            text = outcome.reason
+            text, page_report = outcome.reason, False  # an error message: no 404s
         else:
             return outcome
-        phrase = dead_posting_phrase(text)
+        phrase = dead_posting_phrase(text, page_report=page_report)
         if phrase is None:
             return outcome
         opp = await self._load(member_id, opportunity_id)
         if not can_transition(opp.state, LifecycleState.SCREENED_CLOSED):
             return outcome
-        await audit_dead_posting(self._s, member_id, opportunity_id, phrase)
+        note = closing_note(text, phrase)
+        await audit_dead_posting(self._s, member_id, opportunity_id, phrase, note)
         return ApplyOutcome(
             status=ApplyStatus.CLOSED,
-            reason=f"dead posting, closed by the engine: {phrase}"[:500],
+            reason=note,
             evidence=outcome.evidence,
             steps=outcome.steps,
             finished_at=outcome.finished_at,

@@ -14,11 +14,11 @@ Two kinds of park need no member:
   park with no recorded version (parked before versions were recorded) counts as an
   older engine and is retried once.
 
-  Retries go one portal at a time, as a canary: at most one job per portal is retried
-  per pass, and when a retried job parks again with an engine fault under the same
-  engine, the portal's other jobs wait for the next engine. So an engine that did not
-  fix a portal costs one more failure there, not a burst of them that would pause
-  apply (R4, H7).
+  Retries go one portal at a time, as a canary: one job per portal is retried and the
+  portal's other jobs wait until it has run. If it parks again with an engine fault
+  under the same engine, they wait for the next engine; if it went through, the next
+  one is retried. So an engine that did not fix a portal costs one more failure
+  there, not a burst of them that would pause apply (R4, H7).
 * **Dead postings**: a park whose detail says the job is gone ("this job has expired",
   "position has been filled", a 404...) closes the job (``screened_closed``) with an
   audit note instead of waiting in the member's queue (:mod:`.dead_posting`).
@@ -50,7 +50,7 @@ from snoozehire.contracts.policy import AuditEvent
 from snoozehire.engine_version import current_engine_version
 from snoozehire.profile.store import atomic_write, member_dir
 
-from .dead_posting import CLOSABLE_PARKS, dead_posting_phrase
+from .dead_posting import CLOSABLE_PARKS, closing_note, dead_posting_phrase
 from .services import JobServices
 
 __all__ = [
@@ -133,7 +133,11 @@ class EngineRetries:
 
 
 async def audit_dead_posting(
-    services: JobServices, member_id: MemberId, opportunity_id: OpportunityId, phrase: str
+    services: JobServices,
+    member_id: MemberId,
+    opportunity_id: OpportunityId,
+    phrase: str,
+    note: str,
 ) -> None:
     """Record that the engine closed a dead posting; a failed audit never stops it."""
     if services.audit is None:
@@ -146,8 +150,8 @@ async def audit_dead_posting(
                 action="apply.dead_posting.closed",
                 target=opportunity_id,
                 outcome=LifecycleState.SCREENED_CLOSED.value,
-                reason=f"the page said the posting is gone: {phrase}"[:500],
-                details={"phrase": phrase[:200]},
+                reason=note[:500],
+                details={"phrase": phrase[:200], "unverified": "unverified" in note},
             )
         )
     except Exception:
@@ -165,15 +169,24 @@ async def heal_parked(services: JobServices, member_id: MemberId) -> list[Opport
     except Exception:
         _log.warning("could not list parked jobs to settle", exc_info=True)
         return []
-    version = current_engine_version()
+    version = await asyncio.to_thread(current_engine_version)  # hashes once per process
     retries = EngineRetries(services.data_root)
     try:
         retried = await asyncio.to_thread(retries.retried_under, member_id, version)
     except Exception:
         _log.warning("could not read the engine retries", exc_info=True)
         return []
-    # portals where a job retried on this engine failed again: wait for the next one
-    held = {
+    try:
+        waiting = await services.store.list_for_member(
+            member_id, states=list(_HEAL_STATES), parked=False, limit=1000
+        )
+    except Exception:
+        _log.warning("could not list the jobs waiting to run", exc_info=True)
+        return []
+    # portals whose retried job has not run yet (its canary is pending), or ran on this
+    # engine and failed again: their other jobs wait
+    held = {_portal_of(opp) for opp in waiting if opp.id in retried}
+    held |= {
         _portal_of(opp)
         for opp in parked
         if opp.id in retried
@@ -221,17 +234,12 @@ async def _close_dead(services: JobServices, member_id: MemberId, opp: Opportuni
     phrase = dead_posting_phrase(info.detail)
     if phrase is None or not can_transition(opp.state, LifecycleState.SCREENED_CLOSED):
         return False
+    note = closing_note(info.detail, phrase)
     await services.store.transition(
-        member_id,
-        opp.id,
-        LifecycleState.SCREENED_CLOSED,
-        reason=f"dead posting, closed by the engine: {phrase}"[:500],
-        actor=_ACTOR,
+        member_id, opp.id, LifecycleState.SCREENED_CLOSED, reason=note, actor=_ACTOR
     )
-    await services.store.unpark(
-        member_id, opp.id, resolution=f"closed: the posting is gone ({phrase})"[:500]
-    )
-    await audit_dead_posting(services, member_id, opp.id, phrase)
+    await services.store.unpark(member_id, opp.id, resolution=f"closed: {note}"[:500])
+    await audit_dead_posting(services, member_id, opp.id, phrase, note)
     _log.info("closed %s: dead posting (%s)", opp.id, phrase)
     return True
 

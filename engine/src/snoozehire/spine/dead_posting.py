@@ -8,7 +8,10 @@ it sat in the member's queue although nothing was left to do. The engine now clo
 Conservative on purpose: a phrase counts only when it is about the job or the page
 (a job noun next to "expired", "filled", "no longer ..."), so form text such as
 "expired documents are not accepted" or "this option is no longer available" never
-closes a job. A 404 counts only next to "error", "HTTP", "status" or "not found".
+closes a job. A 404 counts only in what a run saw on the page (a park's detail) and
+only next to "error", "HTTP", "status" or "not found": an error message (a failed run,
+the BF9 "last error") may carry a 404 from an API or upload endpoint, not the posting.
+BF1 already closes a posting whose own URL answers 404.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import re
 from snoozehire.adapters.base import MODEL_REPORT_LABEL
 from snoozehire.contracts.jobs import ParkReason
 
-__all__ = ["CLOSABLE_PARKS", "dead_posting_phrase"]
+__all__ = ["CLOSABLE_PARKS", "closing_note", "dead_posting_phrase"]
 
 CLOSABLE_PARKS = frozenset(
     {
@@ -66,19 +69,38 @@ _PATTERNS = tuple(
         r"\bpage\s+(?:was\s+)?not\s+found\b",
         r"\b(?:job|posting|position|vacancy|requisition)\s+(?:was\s+)?not\s+found\b",
         r"\b(?:job|posting|position|vacancy|requisition)\s+could\s+not\s+be\s+found\b",
-        # 404, only as an error
+    )
+)
+
+_STATUS_PATTERNS = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
         r"\b(?:http|error|status(?:\s+code)?)\s*[:#]?\s*404\b",
         r"\b404\s*[-:\u2013\u2014]?\s*(?:not\s+found|error|page)\b",
     )
 )
+"""A 404, only as an error: trusted in a park's page report only."""
+
+_BF9_PARK = "retried "
+"""Prefix of the BF9 park detail ("retried n times; last error: ..."): an error message."""
 
 
-def dead_posting_phrase(text: str) -> str | None:
+def dead_posting_phrase(text: str, *, page_report: bool = True) -> str | None:
     """The phrase in ``text`` that says the posting is gone, or None. The label a model's
-    report carries (S3) is ignored."""
+    report carries (S3) is ignored. ``page_report=False`` (an error message) never
+    counts a 404; neither does a BF9 park's "last error"."""
     body = text.removeprefix(MODEL_REPORT_LABEL)
-    for pattern in _PATTERNS:
+    status = page_report and not body.startswith(_BF9_PARK)
+    for pattern in (*_PATTERNS, *_STATUS_PATTERNS) if status else _PATTERNS:
         match = pattern.search(body)
         if match:
             return match.group(0)
     return None
+
+
+def closing_note(text: str, phrase: str) -> str:
+    """The lifecycle note for closing on ``phrase`` found in ``text``: a model's report
+    stays labelled as unverified (S3), never shown as the engine's own finding."""
+    if text.startswith(MODEL_REPORT_LABEL):
+        return f"dead posting: the apply run reported (unverified): {phrase}"[:500]
+    return f"dead posting, closed by the engine: {phrase}"[:500]

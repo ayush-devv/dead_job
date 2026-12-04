@@ -255,6 +255,10 @@ async def test_a_canary_that_went_through_lets_the_next_job_run(
         for n in (1, 2)
     ]
     [canary] = await heal_parked(h.services(), "asha")
-    # the canary was not parked again (it applied): the next job is retried
+    # the canary has not run yet: the portal's other job waits for its result
+    assert await heal_parked(h.services(), "asha") == []
+    # the canary went through on the new engine: the next job is retried
+    for state in (LifecycleState.PREPARED, LifecycleState.SUBMITTED):
+        await h.store.transition("asha", canary, state, reason="test", actor="engine")
     [following] = await heal_parked(h.services(), "asha")
     assert {canary, following} == set(jobs)
