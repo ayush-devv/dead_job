@@ -30,7 +30,7 @@ from snoozehire.adapters.base import (
     AppliesOffsite,
     SubmittedDuringFill,
 )
-from snoozehire.browser.hosts import employer_domain, host_matches, host_of
+from snoozehire.browser.hosts import employer_domain, host_matches, host_of, path_pins_for_job
 from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.browser.posting import closed_notice
 from snoozehire.browser.services import (
@@ -276,7 +276,13 @@ def get_job_output(job: ApplyJob, playbook: str | None = None) -> GetJobOutput:
         company=job.posting.company,
         apply_url=job.apply_url,
         portal=job.portal,
-        allowed_hosts=list(job.allowed_hosts),
+        # A short link's path pin (forms.gle -> docs.google.com/forms/) is shown to the
+        # run so it does not take the form for a forbidden site; display only: the
+        # browser pins the path itself (path_pins_for_job), never the whole host.
+        allowed_hosts=[
+            *job.allowed_hosts,
+            *(f"{host}{prefix}" for host, prefix in path_pins_for_job(job.apply_url)),
+        ],
         playbook=playbook,
         resume_available=True,
         cover_letter_available=job.cover_letter is not None,

@@ -12,6 +12,7 @@ import pytest
 from snoozehire.adapters.base import needs_answer_question
 from snoozehire.adapters.linkedin_easy_apply import LinkedInEasyApplyAdapter
 from snoozehire.contracts.adapters import (
+    ApplyContext,
     ApplyJob,
     ApplyOutcome,
     ApplySession,
@@ -993,6 +994,39 @@ async def test_no_visible_retry_without_an_engine_blank_page_and_a_stopped_run(
     assert outcome.status is first.status
     assert len(fallback.jobs) == 1
     assert sessions.visible == []
+
+
+async def test_tier1_a_blank_page_is_tried_once_in_the_visible_browser(job: ApplyJob) -> None:
+    """The record reaches _apply_once from a tier-1 run too (the factory keeps it)."""
+    sessions = _BlankSessions()
+
+    class _BlankOnce(FakeAdapter):
+        async def fill(self, ctx: ApplyContext) -> FillReport:
+            if not self.calls:
+                self.calls.append("fill")
+                sessions.blank.add(ctx.job.opportunity_id)
+                raise AdapterError("browser", FailureKind.RETRIABLE, "no form rendered")
+            return await super().fill(ctx)
+
+    adapter = _BlankOnce()
+    executor = AdapterApplyExecutor(
+        [adapter], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy()
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert adapter.calls.count("fill") == 2
+    assert sessions.visible == [job.apply_url]
+
+
+def test_get_job_shows_a_short_links_form_path(job: ApplyJob) -> None:
+    form = job.model_copy(
+        update={
+            "apply_url": "https://forms.gle/AbCdEf123",
+            "allowed_hosts": allowed_hosts("https://forms.gle/AbCdEf123", PortalKind.UNKNOWN),
+        }
+    )
+    assert get_job_output(form).allowed_hosts == ["forms.gle", "docs.google.com/forms/"]
+    assert "docs.google.com" not in form.allowed_hosts  # the pin itself stays the path
 
 
 async def test_tier2_a_blank_page_is_not_escalated_to_the_strong_model(job: ApplyJob) -> None:
