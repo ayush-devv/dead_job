@@ -15,17 +15,28 @@ My Experience -> Application Questions -> Voluntary Disclosures -> Review -> Sub
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from typing import ClassVar
 
-from bs4 import Tag
+from bs4 import BeautifulSoup, Tag
 
+from snoozehire.browser.posting import closed_notice
 from snoozehire.contracts.adapters import ApplyContext
+from snoozehire.contracts.errors import AdapterError, FailureKind
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.resume import AnswerValue
 from snoozehire.contracts.tools import ActAction, ActInput, CredentialField, FillCredentialInput
 
-from .base import FillProgress, MultiStepAdapter, act, answer_text, match_choice
+from .base import (
+    FillProgress,
+    MultiStepAdapter,
+    act,
+    answer_text,
+    fill_fields,
+    match_choice,
+    report_from,
+)
 from .fields import clean_label, question_key, sensitive_reason
 from .forms import (
     Choice,
@@ -70,6 +81,38 @@ def _automation(tag_name: str, value: str) -> str:
     return f'css={tag_name}[{_AUTOMATION}="{value}"]'
 
 
+_EMAIL_CHOOSER = "SignInWithEmailButton"
+"""The "Sign in with email" button of a sign-in chooser (next to Apple, Google and
+LinkedIn sign-in, which the engine never uses)."""
+
+
+def _shown(soup: BeautifulSoup, css: str) -> Tag | None:
+    """The first visible element matching ``css``."""
+    return next((t for t in soup.select(css) if not is_hidden(t)), None)
+
+
+def _password_shown(soup: BeautifulSoup) -> bool:
+    return _shown(soup, f"input[{_AUTOMATION}=password]") is not None
+
+
+def _chooser_shown(soup: BeautifulSoup) -> bool:
+    return _shown(soup, f"[{_AUTOMATION}={_EMAIL_CHOOSER}]") is not None
+
+
+def _closed_page(html: str) -> str | None:
+    """The closed-job phrase of Workday's own error page ("The page you are looking for
+    doesn't exist"), shown where the job page was when the posting was taken down; None
+    on a job page, an apply step, a sign-in error or any other error (a transient one
+    is not a closed job)."""
+    soup = soup_of(html)
+    if _shown(soup, f"[{_AUTOMATION}=errorContainer]") is None:
+        return None
+    for live in ("jobPostingPage", "applyFlowPage", "adventureButton", "signInContent"):
+        if soup.select_one(f"[{_AUTOMATION}={live}]") is not None:
+            return None
+    return closed_notice(html, PortalKind.WORKDAY)
+
+
 class WorkdayAdapter(MultiStepAdapter):
     """The ``workday`` adapter."""
 
@@ -112,12 +155,27 @@ class WorkdayAdapter(MultiStepAdapter):
 
     async def _wait_for(self, ctx: ApplyContext, automation: str) -> bool:
         """True once ``automation`` shows; False when the page instead shows a form step
-        (a Next or Submit control) or nothing came within :attr:`start_wait_s`."""
+        (a Next or Submit control, a sign-in form or chooser) or nothing came within
+        :attr:`start_wait_s`.
+
+        Raises :class:`AdapterError` (expired) when Workday shows its "page not found"
+        page instead of the job (seen live: a taken-down posting waited out every wait
+        and parked as "no Next or Submit control")."""
         waited = 0.0
         while True:
             html = await ctx.session.html()
-            if soup_of(html).select_one(f"[{_AUTOMATION}={automation}]") is not None:
+            soup = soup_of(html)
+            if soup.select_one(f"[{_AUTOMATION}={automation}]") is not None:
                 return True
+            closed = _closed_page(html)
+            if closed is not None:
+                raise AdapterError(
+                    self.adapter_name,
+                    FailureKind.EXPIRED,
+                    f"the posting page says {closed!r} (BF1)",
+                )
+            if _password_shown(soup) or _chooser_shown(soup):
+                return False
             if await self.submit_target(ctx) is not None or await self.next_target(ctx, html):
                 return False
             if waited >= self.start_wait_s:
@@ -126,14 +184,13 @@ class WorkdayAdapter(MultiStepAdapter):
             waited += self._POLL_S
 
     async def _loaded_step(self, ctx: ApplyContext) -> str:
-        """As the base, but a shown sign-in or create-account form also counts as loaded
-        (it has no Next or Submit control)."""
+        """As the base, but a shown sign-in or create-account form, or a sign-in chooser,
+        also counts as loaded (it has no Next or Submit control)."""
         waited = 0.0
         while True:
             html = await self.page_html(ctx)
             soup = soup_of(html)
-            password = soup.select_one(f"input[{_AUTOMATION}=password]")
-            if password is not None and not is_hidden(password):
+            if _password_shown(soup) or _chooser_shown(soup):
                 return html
             if await self.submit_target(ctx) is not None or await self.next_target(ctx, html):
                 return html
@@ -150,9 +207,21 @@ class WorkdayAdapter(MultiStepAdapter):
     async def before_step(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
         """Sign in with the stored portal account, if the step asks for it (B5)."""
         soup = soup_of(html)
+        if not _password_shown(soup) and _chooser_shown(soup):
+            opened = await self._email_sign_in(ctx)
+            if opened is None:
+                return ParkInfo(
+                    reason=ParkReason.SELECTOR_BROKEN,
+                    detail='"Sign in with email" did not open the sign-in form',
+                    step="sign_in",
+                )
+            html, soup = opened, soup_of(opened)
         password = soup.select_one(f"input[{_AUTOMATION}=password]")
         if password is None or is_hidden(password) or attr(password, "value"):
             return None
+        terms = await self._account_terms(ctx, html)
+        if terms is not None:
+            return terms
         email = soup.select_one(f"input[{_AUTOMATION}=email]")
         steps = (
             [(f"input[{_AUTOMATION}=email]", CredentialField.EMAIL)] if email is not None else []
@@ -198,6 +267,50 @@ class WorkdayAdapter(MultiStepAdapter):
             )
         await act(ctx, ActInput(target=target, action=ActAction.CLICK))
         return None
+
+    async def _email_sign_in(self, ctx: ApplyContext) -> str | None:
+        """Press "Sign in with email" on a sign-in chooser and return the page once its
+        password form shows; None if it never does. Seen live: the chooser (Apple,
+        Google, LinkedIn or email) has no password field, nothing was pressed and the
+        job parked as "no Next or Submit control". Only the email button is pressed:
+        the engine never signs in through another company's account."""
+        await act(
+            ctx, ActInput(target=_automation("button", _EMAIL_CHOOSER), action=ActAction.CLICK)
+        )
+        waited = 0.0
+        while waited < self.load_wait_s:
+            html = await self.page_html(ctx)
+            if _password_shown(soup_of(html)):
+                return html
+            await asyncio.sleep(self._POLL_S)
+            waited += self._POLL_S
+        return None
+
+    async def _account_terms(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
+        """Answer the create-account form's own checkbox ("I accept the Terms and
+        Conditions", "I am 16 or older and have read the Privacy Notice"; seen live)
+        from the member's answers, like any question: Workday will not create the
+        account without it, and it is never ticked on the member's behalf without an
+        answer. None when there is none or it is answered; else the park asking it."""
+        soup = soup_of(html)
+        ids = {
+            attr(tag, "id")
+            for tag in soup.select(f"input[{_AUTOMATION}=createAccountCheckbox]")
+            if attr(tag, "id") and not is_hidden(tag)
+        }
+        boxes = [
+            dataclasses.replace(f, required=True)
+            for f in parse_fields(html)
+            if f.kind is FieldKind.CHECKBOX
+            and not f.checked
+            and f.selector.removeprefix("css=#") in ids
+        ]
+        if not boxes:
+            return None
+        progress = FillProgress()
+        await fill_fields(ctx, boxes, progress, min_confidence=self.min_confidence)
+        park = report_from(progress, ready=False).park
+        return None if park is None else park.model_copy(update={"step": "sign_in"})
 
     async def _signed_in(self, ctx: ApplyContext, *, creating: bool) -> ParkInfo | None:
         """None once the sign-in form is gone; else a sign-in park with the page's own

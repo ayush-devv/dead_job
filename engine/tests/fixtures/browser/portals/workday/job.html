@@ -60,6 +60,17 @@
     apply.remove();
     setTimeout(() => document.getElementById('job').appendChild(apply), 2000);
   }
+  // ?closed=1, as live Workday for a taken-down posting: its "page not found" page,
+  // drawn a second after load, where the job page was.
+  if (location.search.includes('closed')) {
+    document.getElementById('job').remove();
+    setTimeout(() => {
+      const error = document.createElement('div');
+      error.dataset.automationId = 'errorContainer';
+      error.innerHTML = '<h2>Introduce Yourself</h2><p data-automation-id="errorMessage">The page you are looking for doesn\'t exist.</p><button type="button" data-automation-id="searchForJobsButton">Search for Jobs</button>';
+      document.body.prepend(error);
+    }, 1000);
+  }
   // ?signin=1&create=1: the tenant has no account for this email yet ("Create Account").
   if (location.search.includes('create')) {
     const step = document.getElementById('signin');
@@ -76,6 +87,14 @@
     step.insertBefore(verify, button);
     button.textContent = 'Create Account';
     button.dataset.automationId = 'createAccountSubmitButton';
+  }
+  // ?create=1&terms=1, as live Workday on some tenants: Create Account also needs its
+  // own terms checkbox ticked (no "required" mark in the markup).
+  if (location.search.includes('terms')) {
+    const step = document.getElementById('signin');
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<input id="wd-terms" type="checkbox" aria-checked="false" data-automation-id="createAccountCheckbox"><label for="wd-terms">I willingly accept the Terms and Conditions for submitting an application with Acme.</label>';
+    step.insertBefore(wrap, step.querySelector('button'));
   }
   // ?overlay=1, as live Workday: a header "Sign In" that only reopens the form, and the
   // form's own submit hidden under a "click_filter" overlay that takes the click.
@@ -100,11 +119,37 @@
     filter.onclick = signInClick;
     wrap.appendChild(filter);
   }
+  // ?signin=1&chooser=1, as live Workday: the sign-in step first offers Apple, Google,
+  // LinkedIn or email; the email form shows only after "Sign in with email" (drawn late).
+  // The other sign-ins only record that they were pressed.
+  window.ssoPressed = [];
+  if (location.search.includes('chooser')) {
+    const step = document.getElementById('signin');
+    const form = document.createElement('div');
+    form.id = 'signin-form';
+    form.hidden = true;
+    for (const node of [...step.children].slice(1)) form.appendChild(node);
+    step.appendChild(form);
+    const chooser = document.createElement('div');
+    chooser.innerHTML = '<button type="button" aria-label="Sign in with Apple" data-automation-id="AppleSignInButton">Sign in with Apple</button>'
+      + '<button type="button" aria-label="Sign in with Google" data-automation-id="GoogleSignInButton">Sign in with Google</button>'
+      + '<button type="button" aria-label="Sign in with LinkedIn" data-automation-id="LinkedInSignInButton">Sign in with LinkedIn</button>'
+      + '<p>OR</p><button data-automation-id="SignInWithEmailButton">Sign in with email</button>';
+    step.appendChild(chooser);
+    for (const sso of chooser.querySelectorAll('[aria-label]')) {
+      sso.onclick = () => window.ssoPressed.push(sso.dataset.automationId);
+    }
+    chooser.querySelector('[data-automation-id=SignInWithEmailButton]').onclick = () => {
+      chooser.remove();
+      setTimeout(() => { form.hidden = false; }, 500);
+    };
+  }
   function signInClick() {
     const email = document.getElementById('wd-email').value;
     const password = document.getElementById('wd-password').value;
     const verify = document.getElementById('wd-verify');
-    if (!email || !password || (verify && verify.value !== password)) {
+    const terms = document.getElementById('wd-terms');
+    if (!email || !password || (verify && verify.value !== password) || (terms && !terms.checked)) {
       document.getElementById('signin-error').hidden = false;
       return;
     }
