@@ -39,7 +39,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qs, quote, quote_plus, urlsplit
@@ -146,6 +146,7 @@ from .classify import (
     is_step_control,
 )
 from .confirm import Confirmation, ConfirmationTracker, detect_confirmation
+from .dates import MONTH_NAMES, DateFormat, date_readings, field_format
 from .evidence import EvidenceStore, TraceEntry
 from .extract import extract_fields
 from .hosts import (
@@ -293,6 +294,119 @@ _SHOWN_VALUE_JS = """(e) => {
   return own + ' ' + (box.innerText || '').trim();
 }"""
 """What a custom dropdown shows after a choice: its own value or text, and its box's."""
+
+_DATE_FIELD_JS = r"""(e) => {
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const labels = e.labels ? [...e.labels].map((l) => l.innerText).join(' ') : '';
+  const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+    .map((i) => (document.getElementById(i) || {}).innerText || '').join(' ');
+  const words = [e.id, e.getAttribute('name'), e.getAttribute('placeholder'),
+    e.getAttribute('aria-label'), labels, by].map(str).join(' ');
+  let picker = /date|calendar|picker/i.test(str(e.className));
+  for (let p = e.parentElement, n = 0; p && !picker && n < 4; p = p.parentElement, n += 1) {
+    picker = /date|calendar|picker/i.test(str(p.className));
+  }
+  return {
+    native: e.tagName === 'INPUT' && e.type === 'date',
+    readonly: !!e.readOnly,
+    placeholder: str(e.getAttribute('placeholder')).slice(0, 40),
+    label: [labels, by, str(e.getAttribute('aria-label'))].join(' ').slice(0, 200),
+    dateish: picker || /date|\bdob\b|birth|\bdd\b|yyyy/i.test(words),
+  };
+}"""
+"""Whether a field is a date field: a native date input, or a text field whose name,
+label, placeholder or wrapper says date (a picker's own classes included)."""
+
+_CALENDAR_JS = r"""(input) => {
+  const shown = (e) => {
+    const r = e.getBoundingClientRect();
+    const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  };
+  const own = (e) => (e.innerText || e.textContent || '').trim();
+  const isCell = (e) => /^\d{1,2}$/.test(own(e)) && ![...e.children].some((k) => own(k) === own(e));
+  const cells = (root) => [...root.querySelectorAll('*')].filter((c) => isCell(c) && shown(c));
+  const isGrid = (root) => cells(root).length >= 28;
+  const reach = (e) => {
+    let n = 0;
+    for (let p = e; p; p = p.parentElement, n += 1) if (p.contains(input)) return n;
+    return 1e6;
+  };
+  const MONTH = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+  const texts = (s) => [...s.options].map((o) => o.text.trim())
+    .filter((t) => t && !/^(select|choose|-)/i.test(t));
+  // A calendar holds day numbers and its own selects, never other form fields.
+  const fields = (p) => [...p.querySelectorAll('input:not([type=hidden]),textarea')]
+    .filter((f) => f !== input).length + p.querySelectorAll('select').length;
+  const rootOf = (e) => {
+    for (let p = e, n = 0; p && n < 8; p = p.parentElement, n += 1) {
+      if (fields(p) > 3) return null;
+      if (isGrid(p)) return p;
+    }
+    return null;
+  };
+  // A picker's own month and year selects sit in a calendar (a grid of day numbers);
+  // a form's "graduation month" select does not.
+  const selects = [...document.querySelectorAll('select')]
+    .filter((s) => s !== input && shown(s) && rootOf(s));
+  const nearest = (list) => list.sort((a, b) => reach(a) - reach(b))[0] || null;
+  const monthSelect = nearest(selects.filter((s) => {
+    const t = texts(s);
+    return t.length === 12 && t.every((x) => MONTH.test(x));
+  }));
+  const yearSelect = nearest(selects.filter((s) => {
+    const t = texts(s);
+    return t.length >= 2 && t.every((x) => /^\d{4}$/.test(x));
+  }));
+  let root = rootOf(monthSelect || yearSelect || input);
+  if (!root) {
+    const boxes = [...document.querySelectorAll(
+      '[role=grid],[role=dialog],[class*="calendar" i],[class*="picker" i],table'
+    )].filter((b) => shown(b) && isGrid(b));
+    root = nearest(boxes.filter((b) => !boxes.some((o) => o !== b && b.contains(o))));
+  }
+  return {monthSelect, yearSelect, root};
+}"""
+"""The open calendar of a date field: its month and year selects (when it has them) and
+the element holding its day grid, nearest the field."""
+
+_DAY_CELL_JS = r"""(root, {year, day, name, monthShown}) => {
+  const shown = (e) => {
+    const r = e.getBoundingClientRect();
+    const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  };
+  const own = (e) => (e.innerText || e.textContent || '').trim();
+  const near = (c, read) => {
+    for (let p = c, n = 0; p && p !== root && n < 3; p = p.parentElement, n += 1) {
+      const v = read(p);
+      if (v) return v;
+    }
+    return '';
+  };
+  const off = (c) => near(c, (p) => {
+    const cls = typeof p.className === 'string' ? p.className : '';
+    return /outside|other-?month|(prev|next)-?month|(prev|next)monthday|adjacent|not-?current|disabled/i
+      .test(cls) || p.getAttribute('aria-disabled') === 'true' || p.hasAttribute('disabled');
+  });
+  const label = (c) => near(c, (p) => (p.getAttribute('aria-label') || p.getAttribute('title') || '')
+    .toLowerCase());
+  const days = [...root.querySelectorAll('*')].filter((c) => shown(c) && own(c) === String(day)
+    && ![...c.children].some((k) => own(k) === own(c)));
+  const dayWord = new RegExp('(^|\\D)0?' + day + '(st|nd|rd|th)?(\\D|$)');
+  const named = days.filter((c) => {
+    const a = label(c);
+    return a.includes(String(year)) && a.includes(name.slice(0, 3))
+      && dayWord.test(a.replace(String(year), ' '));
+  });
+  if (named.length === 1) return off(named[0]) ? null : named[0];
+  if (!monthShown) return null;
+  const plain = days.filter((c) => !off(c));
+  return plain.length === 1 ? plain[0] : null;
+}"""
+"""The one day cell of a calendar for the date: by its accessible name (month, day and
+year), else, once the calendar shows the month, the one in-month cell with that number.
+Never a day outside the month or one the picker disables."""
 
 
 def _is_dropdown(facts: ElementFacts) -> bool:
@@ -1982,7 +2096,7 @@ class GatedSession:
                 case ActAction.CLICK:
                     await self._click(handle, facts, review)
                 case ActAction.TYPE:
-                    await handle.fill(request.value or "", timeout=limit)
+                    return await self._type(handle, request.value or "", review)
                 case ActAction.SELECT if facts.tag == "select":
                     await self._select(handle, request.value or "")
                 case ActAction.SELECT:
@@ -2061,12 +2175,16 @@ class GatedSession:
             raise PlaywrightError(msg)
         await self._safe_click(label, review)
 
-    async def _safe_click(self, handle: ElementHandle, review: bool) -> None:
+    async def _safe_click(
+        self, handle: ElementHandle, review: bool, *, traced: bool = False
+    ) -> None:
         """Click where the gate looked: the centre of the element's visible box.
 
         The element at that point (``elementFromPoint`` in the element's own frame) and
         every control inside the element are classified first, so a click on a wrapper,
-        a label or a small form can never land on a Submit control (ADR-0005)."""
+        a label or a small form can never land on a Submit control (ADR-0005).
+        ``traced``: the value this click enters was already traced as a whole (a date
+        picker's day cell for a traced date), so the click is not a choice of its own."""
         point = click_point_from_js(await handle.evaluate(CLICK_POINT_JS))
         checked = [point.hit] if point.hit is not None else []
         for facts in [*checked, *point.inner]:
@@ -2079,7 +2197,12 @@ class GatedSession:
                 )
         hit = point.hit
         known = self._known
-        if known is not None and hit is not None and not self._choice_traced(known, hit):
+        if (
+            not traced
+            and known is not None
+            and hit is not None
+            and not self._choice_traced(known, hit)
+        ):
             # A click on a wrapper or label that lands on a radio or checkbox picks it.
             self._refuse_untraced(hit.name)
         href = (hit.href or "") if hit is not None else ""
@@ -2101,6 +2224,144 @@ class GatedSession:
             await handle.select_option(label=value, timeout=limit)
         except PlaywrightError:
             await handle.select_option(value=value, timeout=limit)
+
+    async def _type(self, handle: ElementHandle, value: str, review: bool) -> str | None:
+        """Type ``value``; a date into a date field goes through :meth:`_fill_date`."""
+        readings = date_readings(value)
+        if readings:
+            raw: object = await handle.evaluate(_DATE_FIELD_JS)
+            info = cast("dict[str, object]", raw) if isinstance(raw, dict) else {}
+            if info.get("native") or info.get("dateish"):
+                return await self._fill_date(handle, value, readings, info, review)
+        await handle.fill(value, timeout=self._settings.action_timeout_ms)
+        return None
+
+    def _date_meant(self, readings: set[date], value: str, fmt: DateFormat | None) -> date | None:
+        """The one date ``value`` means: its only reading, else the reading that is a
+        date the run was given, else its reading in the field's own format."""
+        if len(readings) == 1:
+            return next(iter(readings))
+        given: set[date] = readings & self._known.dates() if self._known is not None else set()
+        if len(given) == 1:
+            return next(iter(given))
+        return fmt.read(value) if fmt is not None else None
+
+    async def _fill_date(
+        self,
+        handle: ElementHandle,
+        value: str,
+        readings: set[date],
+        info: dict[str, object],
+        review: bool,
+    ) -> str | None:
+        """Set a date field to the date ``value`` names, the way a person would: a native
+        date input takes ``YYYY-MM-DD``; a text field the date in its placeholder's
+        format, filled and then typed key by key (masked inputs take only keys); a
+        field that still shows something else (a picker that ignores typing, a
+        read-only one) through its calendar: month and year selects, then the day.
+        Seen live: a picker took typed text but kept no date, and its month and year
+        selects were refused as untraced (the date as a whole is what was traced).
+        The field must show the date at the end, else the act reports a problem."""
+        limit = self._settings.action_timeout_ms
+        fmt = field_format(str(info.get("placeholder") or "")) or field_format(
+            str(info.get("label") or "")
+        )
+        target = self._date_meant(readings, value, fmt)
+        if target is None:
+            return f"type failed: {value!r} reads as more than one date here; type it as YYYY-MM-DD"
+        if info.get("native"):
+            await handle.fill(target.isoformat(), timeout=limit)
+            return (
+                None
+                if await self._date_shown(handle, target, None)
+                else ("type failed: the date field did not take the date")
+            )
+        if not info.get("readonly"):
+            text = fmt.format(target) if fmt is not None else value
+            for keys in (False, True):
+                try:
+                    if keys:
+                        await handle.fill("", timeout=limit)
+                        await handle.type(text, timeout=limit)
+                    else:
+                        await handle.fill(text, timeout=limit)
+                    await handle.evaluate("e => e.blur()")
+                except PlaywrightError:
+                    continue
+                await self._settle()
+                if await self._date_shown(handle, target, fmt):
+                    return None
+        problem = await self._pick_date(handle, target, review)
+        if problem is None and not await self._date_shown(handle, target, fmt):
+            problem = "the field does not show the date after the calendar click"
+        return None if problem is None else f"type failed: {problem}"
+
+    async def _date_shown(
+        self, handle: ElementHandle, target: date, fmt: DateFormat | None
+    ) -> bool:
+        try:
+            shown = await handle.input_value(timeout=self._settings.action_timeout_ms)
+        except PlaywrightError:
+            return False
+        if fmt is not None:
+            return fmt.read(shown) == target
+        return target in date_readings(shown)
+
+    async def _calendar(self, handle: ElementHandle) -> dict[str, ElementHandle | None]:
+        """The open calendar of ``handle``: ``root``, ``monthSelect`` and ``yearSelect``
+        (read afresh each time: a choice may redraw the calendar)."""
+        found = await handle.evaluate_handle(_CALENDAR_JS)
+        try:
+            props = await found.get_properties()
+            return {k: p.as_element() for k, p in props.items()}
+        finally:
+            await found.dispose()
+
+    async def _pick_date(self, handle: ElementHandle, target: date, review: bool) -> str | None:
+        """Open the field's calendar and click ``target`` in it (see :meth:`_fill_date`).
+        Every click goes through the gate's own click (never Submit). None when done."""
+        limit = self._settings.action_timeout_ms
+        await self._safe_click(handle, review)
+        await self._settle()
+        parts = await self._calendar(handle)
+        if parts.get("root") is None:
+            return "no calendar opened for the date field"
+        selects = 0
+        year_select = parts.get("yearSelect")
+        if year_select is not None:
+            years = _strings(await year_select.evaluate("s => [...s.options].map(o => o.text)"))
+            if str(target.year) not in (y.strip() for y in years):
+                return f"the calendar does not offer the year {target.year}"
+            await year_select.select_option(label=str(target.year), timeout=limit)
+            await self._settle()
+            parts = await self._calendar(handle)
+            selects += 1
+        month_select = parts.get("monthSelect")
+        if month_select is not None:
+            names = _strings(await month_select.evaluate("s => [...s.options].map(o => o.text)"))
+            wanted = MONTH_NAMES[target.month - 1][:3]
+            index = [i for i, n in enumerate(names) if n.strip().casefold().startswith(wanted)]
+            if len(index) != 1:
+                return "the calendar's month list is not readable"
+            await month_select.select_option(index=index[0], timeout=limit)
+            await self._settle()
+            parts = await self._calendar(handle)
+            selects += 1
+        root = parts.get("root")
+        if root is None:
+            return "the calendar closed before the day was chosen"
+        args = {
+            "year": target.year,
+            "day": target.day,
+            "name": MONTH_NAMES[target.month - 1],
+            "monthShown": selects == 2,
+        }
+        cell = (await root.evaluate_handle(_DAY_CELL_JS, args)).as_element()
+        if cell is None:
+            return f"no single day {target.day} to click in the calendar"
+        await self._safe_click(cell, review, traced=True)
+        await self._settle()
+        return None
 
     async def _choose(
         self, handle: ElementHandle, facts: ElementFacts, value: str, review: bool

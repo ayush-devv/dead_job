@@ -17,7 +17,9 @@ Matching is by value, after normalisation (case, spacing, punctuation):
   ("Yes, I am authorised" for ``True``), or the option starting with or containing the
   known value as whole words ("India (+91)" for "India", "4 years" for 4);
 * a single checkbox: its label is an option of a known value, or the question of an
-  answer that was ``True``/"Yes", or a plain consent box ("I agree to the terms").
+  answer that was ``True``/"Yes", or a plain consent box ("I agree to the terms");
+* a date: the same calendar date as a known one in another shape ("14/02/1990" for a
+  saved "1990-02-14"), so the run may write it the way the field asks.
 
 A one-word part of a longer known value never counts ("5" is not traced by "15 years"),
 and the parts of the member's name and the country code count only as a whole typed
@@ -29,9 +31,12 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from datetime import date
 from typing import Protocol, runtime_checkable
 
 from snoozehire.contracts.resume import AnswerValue, ContactInfo
+
+from .dates import date_readings
 
 __all__ = ["KnownValues", "TracesAnswers", "is_consent_label"]
 
@@ -156,6 +161,8 @@ class KnownValues:
             return True  # clearing a field enters nothing
         if norm in self._texts or norm in self._exact:
             return True
+        if date_readings(value) & self.dates():
+            return True
         digits = _digits(value)
         for known_norm, raw in self._texts.items():
             if len(norm) >= _MIN_TRUNCATION and known_norm.startswith(norm):
@@ -169,6 +176,15 @@ class KnownValues:
             ):
                 return True
         return False
+
+    def dates(self) -> set[date]:
+        """The calendar dates the known values name (each with one reading only)."""
+        found: set[date] = set()
+        for raw in self._texts.values():
+            readings = date_readings(raw)
+            if len(readings) == 1:
+                found |= readings
+        return found
 
     def traces_option(self, label: str) -> bool:
         """True when choosing the option ``label`` is backed by a known value."""

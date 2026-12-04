@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Date fields</title>
+<style>
+  .field { margin: 12px 0; position: relative; }
+  .popper { position: absolute; top: 34px; left: 0; z-index: 5; background: #fff; border: 1px solid #999; padding: 6px; }
+  .week { display: flex; }
+  .day { width: 30px; height: 26px; line-height: 26px; text-align: center; cursor: pointer; }
+  .day--outside-month { color: #aaa; }
+  .day--disabled { color: #ddd; cursor: default; }
+  #submit { margin-top: 300px; width: 220px; height: 48px; }
+</style>
+</head>
+<body>
+<h2>Personal details</h2>
+<form id="details" action="/submit" method="post">
+  <!-- Shaped like a react-datepicker: typed text is kept only when it parses as
+       dd/mm/yyyy, otherwise blurring empties the field; the calendar has month and
+       year selects and day cells named "Choose Weekday, Month Nth, YYYY". -->
+  <div class="field">
+    <label for="dob" id="dob-label">Date of Birth*</label>
+    <div class="date-widget"><input type="text" id="dob" placeholder="dd/mm/yyyy" aria-labelledby="dob-label"></div>
+  </div>
+  <!-- The same calendar on a read-only field: only clicks set it. -->
+  <div class="field">
+    <label for="start" id="start-label">Available from</label>
+    <div class="date-widget"><input type="text" id="start" readonly placeholder="dd/mm/yyyy" aria-labelledby="start-label"></div>
+  </div>
+  <!-- A masked input: it listens to keys only and rebuilds its text from the digits
+       typed, so text set without key presses is wiped. -->
+  <div class="field">
+    <label for="masked">Date of joining (DD/MM/YYYY)</label>
+    <input type="text" id="masked" inputmode="numeric">
+  </div>
+  <div class="field">
+    <label for="native">Graduation date</label>
+    <input type="date" id="native">
+  </div>
+  <div class="field">
+    <label for="graduation_year">Graduation year</label>
+    <select id="graduation_year"><option>Select</option><option>2010</option><option>2011</option></select>
+  </div>
+  <button type="submit" id="submit">Submit application</button>
+</form>
+<script>
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+    'September', 'October', 'November', 'December'];
+  const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const TODAY = new Date(2026, 11, 4);
+  const pad = (n) => String(n).padStart(2, '0');
+  const fmt = (d) => pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear();
+  const ord = (n) => n + ((n % 10 === 1 && n !== 11) ? 'st' : (n % 10 === 2 && n !== 12) ? 'nd'
+    : (n % 10 === 3 && n !== 13) ? 'rd' : 'th');
+  const parse = (text) => {
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(text);
+    if (!m) return null;
+    const d = new Date(+m[3], +m[2] - 1, +m[1]);
+    return d.getDate() === +m[1] && d.getMonth() === +m[2] - 1 ? d : null;
+  };
+
+  function picker(input) {
+    let selected = null;
+    let view = new Date(TODAY.getFullYear(), TODAY.getMonth(), 1);
+    let popper = null;
+    const close = () => { if (popper) { popper.remove(); popper = null; } };
+    const render = () => {
+      close();
+      popper = document.createElement('div');
+      popper.className = 'popper';
+      // Clicks in the calendar keep the focus on the field (as pickers do).
+      popper.addEventListener('mousedown', (e) => { if (e.target.tagName !== 'SELECT') e.preventDefault(); });
+      const header = document.createElement('div');
+      const month = document.createElement('select');
+      month.className = 'month-select';
+      MONTHS.forEach((name, i) => month.add(new Option(name, String(i))));
+      month.value = String(view.getMonth());
+      const year = document.createElement('select');
+      year.className = 'year-select';
+      for (let y = 1900; y <= TODAY.getFullYear(); y += 1) year.add(new Option(String(y), String(y)));
+      year.value = String(view.getFullYear());
+      month.addEventListener('change', () => { view = new Date(view.getFullYear(), +month.value, 1); render(); });
+      year.addEventListener('change', () => { view = new Date(+year.value, view.getMonth(), 1); render(); });
+      header.append(month, year);
+      popper.append(header);
+      const grid = document.createElement('div');
+      grid.setAttribute('role', 'listbox');
+      const start = new Date(view);
+      start.setDate(1 - view.getDay());
+      for (let w = 0; w < 6; w += 1) {
+        const week = document.createElement('div');
+        week.className = 'week';
+        for (let i = 0; i < 7; i += 1) {
+          const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + w * 7 + i);
+          const cell = document.createElement('div');
+          const outside = d.getMonth() !== view.getMonth();
+          const disabled = d > TODAY;
+          cell.className = 'day' + (outside ? ' day--outside-month' : '') + (disabled ? ' day--disabled' : '');
+          cell.setAttribute('role', 'option');
+          cell.setAttribute('aria-disabled', String(disabled));
+          cell.setAttribute('aria-label', (disabled ? 'Not available ' : 'Choose ') + DAYS[d.getDay()]
+            + ', ' + MONTHS[d.getMonth()] + ' ' + ord(d.getDate()) + ', ' + d.getFullYear());
+          cell.textContent = String(d.getDate());
+          if (!disabled) {
+            cell.addEventListener('click', () => {
+              selected = d;
+              input.value = fmt(d);
+              close();
+            });
+          }
+          week.append(cell);
+        }
+        grid.append(week);
+      }
+      popper.append(grid);
+      input.parentElement.append(popper);
+    };
+    input.addEventListener('click', render);
+    input.addEventListener('focus', render);
+    input.addEventListener('input', () => {
+      const d = parse(input.value);
+      if (d) { selected = d; view = new Date(d.getFullYear(), d.getMonth(), 1); }
+    });
+    input.addEventListener('blur', () => {
+      if (!input.readOnly && !parse(input.value)) input.value = '';
+      setTimeout(() => { if (popper && !popper.contains(document.activeElement)) close(); }, 0);
+    });
+  }
+  picker(document.getElementById('dob'));
+  picker(document.getElementById('start'));
+
+  const masked = document.getElementById('masked');
+  let digits = '';
+  const show = () => {
+    const d = digits;
+    masked.value = d.length <= 2 ? d : d.length <= 4 ? d.slice(0, 2) + '/' + d.slice(2)
+      : d.slice(0, 2) + '/' + d.slice(2, 4) + '/' + d.slice(4);
+  };
+  masked.addEventListener('keydown', (e) => {
+    if (/^\d$/.test(e.key) && digits.length < 8) digits += e.key;
+    else if (e.key === 'Backspace') digits = digits.slice(0, -1);
+    if (e.key.length === 1 || e.key === 'Backspace') e.preventDefault();
+    show();
+  });
+  masked.addEventListener('input', show);
+</script>
+</body>
+</html>

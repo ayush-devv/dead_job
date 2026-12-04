@@ -594,7 +594,8 @@ TOOL_SPECS: dict[ToolName, ToolSpec] = {
             name=ToolName.ACT,
             description=(
                 "One click/type/select/check/upload/scroll, or click_at x,y on the last "
-                "observe_screenshot image; Submit controls are refused."
+                "observe_screenshot image; Submit controls are refused. type on a date "
+                "field or date picker sets the date in the field's own format or calendar."
             ),
             input_model=ActInput,
             output_model=ActOutput,
