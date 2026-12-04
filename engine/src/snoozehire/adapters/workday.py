@@ -22,9 +22,10 @@ from bs4 import Tag
 
 from snoozehire.contracts.adapters import ApplyContext
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
+from snoozehire.contracts.resume import AnswerValue
 from snoozehire.contracts.tools import ActAction, ActInput, CredentialField, FillCredentialInput
 
-from .base import FillProgress, MultiStepAdapter, act, match_choice
+from .base import FillProgress, MultiStepAdapter, act, answer_text, match_choice
 from .fields import clean_label, question_key, sensitive_reason
 from .forms import (
     Choice,
@@ -41,6 +42,28 @@ from .forms import (
 __all__ = ["WorkdayAdapter"]
 
 _AUTOMATION = "data-automation-id"
+
+
+def national_digits(phone: str, code: str | None) -> str:
+    """The national digits of ``phone``: its country code (``code`` when known, else a
+    code set off by a space or dash) and every non-digit removed."""
+    raw = phone.strip()
+    if raw.startswith("+"):
+        bare = re.sub(r"\D", "", raw)
+        if code and bare.startswith(code):
+            return bare[len(code) :]
+        raw = re.sub(r"^\+\d{1,3}[\s-]+", "", raw)
+    return re.sub(r"\D", "", raw)
+
+
+_HOLDS: dict[str, str] = {
+    "social media": "linkedin facebook twitter x instagram",
+    "job board": "linkedin indeed naukri glassdoor monster",
+    "online job board": "linkedin indeed naukri glassdoor monster",
+    "job boards": "linkedin indeed naukri glassdoor monster",
+    "website": "company website careers site",
+}
+"""Picker categories and the answers they usually hold ("Social Media" > "LinkedIn")."""
 
 
 def _automation(tag_name: str, value: str) -> str:
@@ -206,10 +229,19 @@ class WorkdayAdapter(MultiStepAdapter):
     async def fields(self, ctx: ApplyContext, html: str) -> list[FormField]:
         """Native inputs of the current step (dropdown widgets are handled separately)."""
         del ctx
+        soup = soup_of(html)
+        pickers = {
+            attr(tag, "id") for tag in soup.select("input[data-uxi-widget-type=selectinput]")
+        }
         return [
             f
             for f in parse_fields(html)
-            if f.kind is not FieldKind.PASSWORD and "beecatcher" not in f.name
+            if f.kind is not FieldKind.PASSWORD
+            and "beecatcher" not in f.name
+            # search pickers are chosen from their list (fill_extras), never typed
+            and f.selector.removeprefix("css=#") not in pickers
+            # Seen live: the phone number went into the optional Extension too.
+            and not (f.name == "extension" and not f.required)
         ]
 
     async def _dropdowns(self, ctx: ApplyContext, progress: FillProgress) -> None:
@@ -282,5 +314,153 @@ class WorkdayAdapter(MultiStepAdapter):
                 progress.filled += 1
 
     async def fill_extras(self, ctx: ApplyContext, progress: FillProgress) -> None:
-        """Fill the step's dropdown widgets."""
+        """Fill the step's dropdown widgets, search pickers and the phone number's form."""
         await self._dropdowns(ctx, progress)
+        if progress.park is None:
+            await self._pickers(ctx, progress)
+        if progress.park is None:
+            await self._national_phone(ctx)
+
+    async def _pickers(self, ctx: ApplyContext, progress: FillProgress) -> None:
+        """Workday's search pickers ("How Did You Hear About Us?", "Country Phone Code"):
+        a click opens the list, the answer is picked from it, going one level into a
+        category when the answer sits under one ("Social Media" > "LinkedIn"). Seen live:
+        the answer was typed and never picked, and the step would not advance."""
+        soup = soup_of(await ctx.session.html())
+        for box in soup.select("input[data-uxi-widget-type=selectinput]"):
+            fid = attr(box, "id")
+            if not fid or is_hidden(box):
+                continue
+            container = box.parent
+            if container is not None and container.select_one(f"[{_AUTOMATION}=selectedItem]"):
+                continue  # already chosen
+            label_tag = soup.find("label", attrs={"for": fid})
+            label = clean_label(text_of(label_tag) if isinstance(label_tag, Tag) else "")
+            if not label:
+                continue
+            required = attr(box, "aria-required") == "true" or label.endswith("*")
+            question = FormField(
+                kind=FieldKind.SELECT, label=label, selector=f"css=#{fid}", required=required
+            ).question()
+            key = "phone_country_code" if fid.endswith("countryPhoneCode") else question_key(label)
+            question = question.model_copy(update={"key": key})
+            answer = await ctx.answers.answer(question, country=ctx.job.country)
+            await act(ctx, ActInput(target=f"css=#{fid}", action=ActAction.CLICK))
+            if answer is None:
+                # Some answers need the choices ("India (+91)" from the contact's country):
+                # ask again with the list the click opened.
+                await asyncio.sleep(self._POLL_S)
+                listed = [
+                    attr(o, "data-automation-label") or text_of(o)
+                    for o in soup_of(await ctx.session.html()).select(
+                        f"[{_AUTOMATION}=promptOption]"
+                    )
+                    if not is_hidden(o)
+                ]
+                if listed:
+                    question = question.model_copy(update={"options": listed})
+                    answer = await ctx.answers.answer(question, country=ctx.job.country)
+            if answer is None:
+                if required:
+                    progress.unanswered.append(question)
+                continue
+            if await self._pick(ctx, answer.value):
+                progress.filled += 1
+            elif required:
+                progress.unanswered.append(question)
+
+    async def _pick(self, ctx: ApplyContext, value: AnswerValue) -> bool:
+        """Click the list option matching ``value``; open a category holding it first."""
+        wanted = answer_text(value).casefold()
+        for _ in range(3):  # the list, then at most two category levels
+            await asyncio.sleep(self._POLL_S)
+            options = [
+                o
+                for o in soup_of(await ctx.session.html()).select(f"[{_AUTOMATION}=promptOption]")
+                if not is_hidden(o)
+            ]
+            choices = tuple(
+                Choice(
+                    label=attr(o, "data-automation-label") or text_of(o),
+                    value=attr(o, "data-automation-label") or text_of(o),
+                )
+                for o in options
+            )
+            choice = match_choice(choices, value)
+            if choice is None and wanted:
+                # "India (+91)" for "India", or "+91" for a number's code
+                choice = next(
+                    (
+                        c
+                        for c in choices
+                        if c.label.casefold().startswith(wanted)
+                        or f"({wanted})" in c.label.casefold()
+                    ),
+                    None,
+                )
+            target = None
+            if choice is not None:
+                target = choice.value
+            elif len(choices) <= 30:
+                category = next(
+                    (
+                        c
+                        for c in choices
+                        if _HOLDS.get(c.label.casefold(), "")
+                        and wanted in _HOLDS[c.label.casefold()]
+                    ),
+                    None,
+                )
+                target = None if category is None else category.value
+                if target is None:
+                    return False
+                await act(
+                    ctx,
+                    ActInput(
+                        target=f'css=[{_AUTOMATION}="promptOption"][data-automation-label="{target}"]',
+                        action=ActAction.CLICK,
+                    ),
+                )
+                continue
+            if target is None:
+                return False
+            output = await act(
+                ctx,
+                ActInput(
+                    target=f'css=[{_AUTOMATION}="promptOption"][data-automation-label="{target}"]',
+                    action=ActAction.CLICK,
+                ),
+            )
+            return output.ok
+        return False
+
+    async def _national_phone(self, ctx: ApplyContext) -> None:
+        """With a country phone code picker on the step, the number field takes the
+        national digits only (seen live: "+91 ..." was "not a valid format")."""
+        soup = soup_of(await ctx.session.html())
+        if soup.select_one("input#phoneNumber--countryPhoneCode") is None:
+            return
+        if soup.select_one("input#phoneNumber--phoneNumber") is None:
+            return
+        phone, code = await self._answer_text(ctx, "phone", "Phone Number"), None
+        country = await self._answer_text(ctx, "phone_country_code", "Country Phone Code")
+        if country:
+            found = re.search(r"\+\s*(\d{1,4})", country)
+            code = found.group(1) if found else None
+        digits = national_digits(phone or "", code)
+        if digits:
+            await act(
+                ctx,
+                ActInput(
+                    target="css=#phoneNumber--phoneNumber", action=ActAction.TYPE, value=digits
+                ),
+            )
+
+    async def _answer_text(self, ctx: ApplyContext, key: str, label: str) -> str | None:
+        question = FormField(
+            kind=FieldKind.TEXT, label=label, selector="", required=True
+        ).question()
+        answer = await ctx.answers.answer(
+            question.model_copy(update={"key": key}), country=ctx.job.country
+        )
+        return None if answer is None else answer_text(answer.value)

@@ -110,6 +110,69 @@
     }
     show('myinfo');
   }
+  // ?live=1, as live Workday's My Information: "How Did You Hear About Us?" and the
+  // country phone code are search inputs whose list opens on a click (LinkedIn sits
+  // under a category), the phone number takes digits only, and an optional Extension.
+  const live = location.search.includes('live');
+  function promptList(input, items) {
+    const list = document.createElement('div');
+    list.setAttribute('role', 'listbox');
+    list.hidden = true;
+    input.parentNode.appendChild(list);
+    const render = (entries) => {
+      list.innerHTML = '';
+      for (const [label, children] of entries) {
+        const o = document.createElement('div');
+        o.setAttribute('role', 'option');
+        o.dataset.automationId = 'promptOption';
+        o.dataset.automationLabel = label;
+        o.textContent = label;
+        o.onclick = () => {
+          if (children) { render(children); return; }
+          const chosen = document.createElement('div');
+          chosen.dataset.automationId = 'selectedItem';
+          chosen.textContent = label;
+          input.parentNode.querySelector('[data-automation-id=promptSelectionLabel]').appendChild(chosen);
+          list.hidden = true;
+        };
+        list.appendChild(o);
+      }
+    };
+    input.onclick = () => { render(items); list.hidden = false; };
+  }
+  function selectInput(id, label) {
+    const wrap = document.createElement('div');
+    wrap.dataset.automationId = 'multiselectInputContainer';
+    wrap.innerHTML = `<label for="${id}">${label} *</label><input id="${id}" data-uxi-widget-type="selectinput" aria-required="true" placeholder="Search"><div data-automation-id="promptSelectionLabel"></div>`;
+    return wrap;
+  }
+  if (live) {
+    const info = document.getElementById('myinfo');
+    for (const id of ['source--source', 'list']) document.getElementById(id).remove();
+    info.querySelector('label[for="source--source"]').remove();
+    const source = selectInput('source--source', 'How Did You Hear About Us?');
+    info.insertBefore(source, info.querySelector('label[for="name--legalName--firstName"]'));
+    promptList(source.querySelector('input'), [['Company Website'], ['Social Media', [['Facebook'], ['LinkedIn']]]]);
+    const code = selectInput('phoneNumber--countryPhoneCode', 'Country Phone Code');
+    info.insertBefore(code, info.querySelector('label[for="phoneNumber--phoneNumber"]'));
+    promptList(code.querySelector('input'), [['India (+91)'], ['United States of America (+1)']]);
+    const ext = document.createElement('div');
+    ext.innerHTML = '<label for="phoneNumber--extension">Phone Extension</label><input id="phoneNumber--extension" name="extension" aria-required="false">';
+    info.insertBefore(ext, document.getElementById('beecatcher'));
+  }
+  function myInfoErrors() {
+    if (!live) return [];
+    const errors = [];
+    if (!document.querySelector('#source--source ~ [data-automation-id=promptSelectionLabel] [data-automation-id=selectedItem]'))
+      errors.push('Error: The field How Did You Hear About Us? is required and must have a value.');
+    if (!document.querySelector('#phoneNumber--countryPhoneCode ~ [data-automation-id=promptSelectionLabel] [data-automation-id=selectedItem]'))
+      errors.push('Error: Country Phone Code is required.');
+    if (!/^[0-9]{6,15}$/.test(document.getElementById('phoneNumber--phoneNumber').value))
+      errors.push('Error: Enter a valid format for Phone Number.');
+    if (document.getElementById('phoneNumber--extension').value)
+      errors.push('Error: Enter a valid format for Phone Extension.');
+    return errors;
+  }
   const order = ['myinfo', 'questions', 'review'];
   function show(id) {
     for (const s of document.querySelectorAll('.step')) s.hidden = s.id !== id;
@@ -124,6 +187,17 @@
   }
   function next() {
     const current = order.find((id) => !document.getElementById(id).hidden);
+    if (current === 'myinfo' && myInfoErrors().length) {
+      let alert = document.getElementById('myinfo-alert');
+      if (!alert) {
+        alert = document.createElement('p');
+        alert.id = 'myinfo-alert';
+        alert.dataset.automationId = 'inputAlert';
+        document.getElementById('myinfo').appendChild(alert);
+      }
+      alert.textContent = myInfoErrors().join(' ');
+      return;
+    }
     if (current === 'review') {
       history.pushState({}, '', '/portals/workday/jobTasks/completed/application');
       show('done');

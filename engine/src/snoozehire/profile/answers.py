@@ -818,6 +818,15 @@ _CONTACT_WORDINGS: tuple[tuple[re.Pattern[str], str], ...] = (
         "phone",
     ),
     (re.compile(r"^(?:e-?mail|email address|your email)$"), "email"),
+    (
+        re.compile(r"^(?:your )?linked ?in(?: profile)?(?: url| link| profile url)?$"),
+        "linkedin_url",
+    ),
+    (re.compile(r"^(?:your )?github(?: profile)?(?: url| link)?$"), "github_url"),
+    (
+        re.compile(r"^(?:your )?(?:portfolio|personal website|website)(?: url| link)?$"),
+        "portfolio_url",
+    ),
 )
 
 

@@ -148,6 +148,16 @@ async def test_workday_waits_for_a_late_apply_button(harness: Harness) -> None:
     assert status is ApplyStatus.SUBMITTED, outcome
 
 
+async def test_workday_live_my_information(harness: Harness) -> None:
+    """Live Workday: search-input pickers (one nested under a category), digits-only
+    phone number and an optional Extension left empty (seen live: the step looped)."""
+    status, outcome, session = await _run(
+        harness, WorkdayAdapter(), "portals/workday/job.html?live=1", portal=PortalKind.WORKDAY
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert await session.page.input_value("#phoneNumber--extension") == ""
+
+
 async def test_workday_sign_in_needs_an_account(harness: Harness) -> None:
     status, outcome, _ = await _run(
         harness, WorkdayAdapter(), "portals/workday/job.html?signin=1", portal=PortalKind.WORKDAY

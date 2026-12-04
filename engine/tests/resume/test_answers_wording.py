@@ -27,6 +27,10 @@ def _yn(text: str) -> ScreeningQuestion:
         ("Mobile No.", "phone"),
         ("Full name", "full_name"),
         ("Email address", "email"),
+        ("LinkedIn URL", "linkedin_url"),
+        ("LinkedIn Profile", "linkedin_url"),
+        ("GitHub link", "github_url"),
+        ("Portfolio URL", "portfolio_url"),
     ],
 )
 def test_contact_labels_map_to_contact_fields(label: str, key: str) -> None:
