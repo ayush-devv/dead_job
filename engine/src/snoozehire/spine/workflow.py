@@ -96,12 +96,15 @@ from snoozehire.contracts.resume import (
 )
 from snoozehire.driver.claude_code import TOKEN_INVALID
 from snoozehire.driver.metered import MeteredDriver
+from snoozehire.engine_version import current_engine_version
 from snoozehire.tailoring.tracks import select_track
 
 from .apply import adapter_health, allowed_hosts
 from .approvals import approval_site, auto_allowable
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
+from .dead_posting import CLOSABLE_PARKS, dead_posting_phrase
+from .self_heal import audit_dead_posting
 from .services import JobServices
 from .steps import (
     InlineStepRunner,
@@ -955,7 +958,10 @@ class JobWorkflow:
     ) -> JsonDict:
         """Store the outcome, count it for the adapter that ran (R4, H7), then clear the
         apply marker. A retriable failure counts towards the BF9 backoff; any other
-        outcome starts the count again."""
+        outcome starts the count again. A park or failure whose detail says the posting
+        is gone closes the job instead (:mod:`.dead_posting`), before the adapter count:
+        a dead posting says nothing about the adapter."""
+        outcome = await self._close_if_dead(member_id, opportunity_id, outcome)
         data = await self._record_outcome(member_id, opportunity_id, outcome, plan, provenance)
         await self._count_adapter_result(member_id, opportunity_id, outcome)
         report = JobRunReport.model_validate(data)
@@ -968,6 +974,37 @@ class JobWorkflow:
             AttemptRecord(member_id=member_id, opportunity_id=opportunity_id)
         )
         return data
+
+    async def _close_if_dead(
+        self, member_id: MemberId, opportunity_id: OpportunityId, outcome: ApplyOutcome
+    ) -> ApplyOutcome:
+        """A parked or failed outcome whose words say the posting is gone (a 404, "this
+        job has expired", "position has been filled") becomes ``closed``, so the job
+        ends in ``screened_closed`` instead of the member's queue. Left as it is when
+        the job cannot move there (the park then stands)."""
+        if outcome.status is ApplyStatus.PARKED and outcome.park is not None:
+            if outcome.park.reason not in CLOSABLE_PARKS:
+                return outcome
+            text = outcome.park.detail
+        elif outcome.status is ApplyStatus.FAILED and outcome.failure is not FailureKind.EXPIRED:
+            text = outcome.reason
+        else:
+            return outcome
+        phrase = dead_posting_phrase(text)
+        if phrase is None:
+            return outcome
+        opp = await self._load(member_id, opportunity_id)
+        if not can_transition(opp.state, LifecycleState.SCREENED_CLOSED):
+            return outcome
+        await audit_dead_posting(self._s, member_id, opportunity_id, phrase)
+        return ApplyOutcome(
+            status=ApplyStatus.CLOSED,
+            reason=f"dead posting, closed by the engine: {phrase}"[:500],
+            evidence=outcome.evidence,
+            steps=outcome.steps,
+            finished_at=outcome.finished_at,
+            adapter=outcome.adapter,
+        )
 
     async def _count_adapter_result(
         self, member_id: MemberId, opportunity_id: OpportunityId, outcome: ApplyOutcome
@@ -1227,6 +1264,8 @@ class JobWorkflow:
     async def _park_now(
         self, member_id: MemberId, opportunity_id: OpportunityId, info: ParkInfo
     ) -> None:
+        if info.engine_version is None:  # the engine it parked under (:mod:`.self_heal`)
+            info = info.model_copy(update={"engine_version": current_engine_version()})
         await self._s.store.park(member_id, opportunity_id, info)
         if info.reason is ParkReason.TOKEN_INVALID:
             await self._s.policy.pause(member_id, None, PauseReason.TOKEN_INVALID, info.detail)

@@ -47,6 +47,7 @@ from snoozehire.contracts.tools import (
     SubmitApplicationOutput,
     SubmitStatus,
 )
+from snoozehire.engine_version import current_engine_version
 
 from .hosts import host_matches
 
@@ -302,7 +303,10 @@ class StoreApplyEvents:
         )
 
     async def parked(self, job: ApplyJob, info: ParkInfo) -> None:
-        """See :class:`ApplyEvents`."""
+        """See :class:`ApplyEvents`. The park records the engine version it happened
+        under, so an engine fault is retried once the engine changed."""
+        if info.engine_version is None:
+            info = info.model_copy(update={"engine_version": current_engine_version()})
         await self._store.park(job.member_id, job.opportunity_id, info)
 
     async def already_submitted(self, job: ApplyJob) -> bool:

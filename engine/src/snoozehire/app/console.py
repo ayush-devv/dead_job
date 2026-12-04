@@ -101,6 +101,7 @@ from snoozehire.profile.readers import SourceLine
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.revive import revive_answerable
 from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker, run_id_for
+from snoozehire.spine.self_heal import heal_parked
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
 from snoozehire.store.runlog import SqlRunLog
@@ -422,6 +423,7 @@ class EngineRunController:
     async def _apply_all(self, member_id: MemberId, run_id: str) -> bool:
         store = self._engine.store
         await revive_answerable(self._engine.services, member_id)  # answerable by now
+        await heal_parked(self._engine.services, member_id)  # dead postings, engine faults
         due = await store.list_for_member(member_id, states=_APPLY_STATES, parked=False)
         await self._ticker.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         for opp in due:
