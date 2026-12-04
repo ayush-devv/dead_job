@@ -31,6 +31,7 @@ __all__ = [
     "JOB_PLATFORM_DOMAINS",
     "KNOWN_ATS_HOSTS",
     "PATH_TENANT_HOSTS",
+    "SHORT_LINK_TARGETS",
     "HostPin",
     "LiveSitesDisabled",
     "Tenant",
@@ -39,6 +40,7 @@ __all__ = [
     "host_of",
     "is_loopback_host",
     "on_job_platform",
+    "path_pins_for_job",
     "pins_for_job",
     "same_owner",
     "tenant_of",
@@ -286,6 +288,34 @@ def same_owner(host: str, apply_host: str) -> bool:
     return domain.split(".", 1)[0] == site.split(".", 1)[0]
 
 
+SHORT_LINK_TARGETS: dict[str, tuple[tuple[str, str], ...]] = {
+    "forms.gle": (("docs.google.com", "/forms/"),),
+}
+"""Short-link hosts whose links always lead to one path of a shared platform host
+(apply host -> (host, path prefix) pairs). Seen live: a ``forms.gle`` apply link moves
+to ``docs.google.com/forms/...`` and the run was left on a blank page. Pinning the
+whole of ``docs.google.com`` would open every Google document to the run, so only the
+forms path is pinned (exact host, see :meth:`HostPin.allows_url`)."""
+
+
+def path_pins_for_job(apply_url: str) -> tuple[tuple[str, str], ...]:
+    """The (host, path prefix) pins a job's apply link needs besides its hosts: only a
+    short link of :data:`SHORT_LINK_TARGETS` has any."""
+    return SHORT_LINK_TARGETS.get(host_of(apply_url), ())
+
+
+def _path_of(url: str) -> str | None:
+    """The URL's path, or None when it has a dot segment (raw or percent-encoded) that
+    could climb out of a pinned prefix."""
+    try:
+        path = urlsplit(url.strip()).path or "/"
+    except ValueError:
+        return None
+    if any(unquote(s) in {".", ".."} for s in path.split("/")):
+        return None
+    return path
+
+
 def pins_for_job(
     *,
     apply_url: str,
@@ -322,6 +352,10 @@ class HostPin:
 
     pins: frozenset[str]
     live: bool = False
+    paths: tuple[tuple[str, str], ...] = ()
+    """(host, path prefix) pins: only URLs on exactly that host under that path (see
+    :func:`path_pins_for_job`). ``allows_host`` never counts them: a bare host says
+    nothing about the path."""
 
     def reachable(self, host: str) -> bool:
         """True when ``host`` may be contacted at all (live switch)."""
@@ -331,6 +365,24 @@ class HostPin:
         """True when ``host`` is pinned and reachable."""
         return self.reachable(host) and any(host_matches(host, pin) for pin in self.pins)
 
+    def _path_pinned(self, url: str) -> bool:
+        """True when ``url`` is under one of the (host, path prefix) pins."""
+        if not self.paths:
+            return False
+        host = host_of(url)
+        path = _path_of(url)
+        return path is not None and any(
+            host == pin_host and path.startswith(prefix) for pin_host, prefix in self.paths
+        )
+
+    def _allows_page(self, url: str) -> bool:
+        host = host_of(url)
+        return self.allows_host(host) or (self.reachable(host) and self._path_pinned(url))
+
+    def _pinned_but_unreachable(self, host: str, url: str) -> bool:
+        pinned = any(host_matches(host, p) for p in self.pins) or self._path_pinned(url)
+        return bool(host) and not self.reachable(host) and pinned
+
     def allows_url(self, url: str) -> bool:
         """True when a top-level navigation to ``url`` is allowed."""
         scheme = urlsplit(url).scheme.lower() if url else ""
@@ -338,23 +390,23 @@ class HostPin:
             return True
         if scheme not in _NAVIGABLE_SCHEMES:
             return False
-        return self.allows_host(host_of(url))
+        return self._allows_page(url)
 
     def check_navigation(self, url: str) -> None:
         """Raise :class:`DomainNotAllowed` unless navigating to ``url`` is allowed."""
         if self.allows_url(url):
             return
         host = host_of(url) or url[:64]
-        if host and not self.reachable(host) and any(host_matches(host, p) for p in self.pins):
+        if self._pinned_but_unreachable(host, url):
             raise LiveSitesDisabled(host)
         raise DomainNotAllowed(host)
 
     def check_typing(self, url: str) -> None:
         """Raise :class:`DomainNotAllowed` (typing) unless the page at ``url`` is pinned."""
         scheme = urlsplit(url).scheme.lower() if url else ""
-        if scheme in _NAVIGABLE_SCHEMES and self.allows_host(host_of(url)):
+        if scheme in _NAVIGABLE_SCHEMES and self._allows_page(url):
             return
         host = host_of(url) or url[:64]
-        if host and not self.reachable(host) and any(host_matches(host, p) for p in self.pins):
+        if self._pinned_but_unreachable(host, url):
             raise LiveSitesDisabled(host, typing=True)
         raise DomainNotAllowed(host, typing=True)

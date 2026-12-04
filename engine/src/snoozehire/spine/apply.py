@@ -34,6 +34,7 @@ from snoozehire.browser.hosts import employer_domain, host_matches, host_of
 from snoozehire.browser.learning import ProposalWriter, TracedSession
 from snoozehire.browser.posting import closed_notice
 from snoozehire.browser.services import (
+    BlankPages,
     HoldsSubmit,
     ObservedSession,
     RefusedNavigations,
@@ -701,6 +702,9 @@ def _status_outcome(result: StepResult | None) -> ApplyOutcome:
 
 
 _NO_BUDGET_TO_ESCALATE = "no T7 budget was left to escalate to the strong model (BF6)"
+_BLANK_NOT_ESCALATED = (
+    "the page stayed blank in the background browser; not escalated to the strong model"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -832,9 +836,16 @@ class AgentApplyExecutor:
         confirmed = current.confirmed if current is not None else []
         first = await self._attempt(job, driver, playbook, self._tier, hints, accepted)
         outcome, traced = first.outcome, first.traced
+        # A page the engine saw stay blank in the background browser: the strong model
+        # would open the same blank page and spend the job's T7 budget that the visible
+        # retry (AdapterApplyExecutor._apply_once) needs; and the run shows nothing
+        # about the site to learn from.
+        blank = _blank_page_seen(self._sessions, job, forget=False)
         if _stuck(outcome) and self._tier is not ModelTier.STRONG:
             if isinstance(driver, MeteredDriver) and driver.remaining_turns <= 0:
                 outcome = _noted(outcome, _NO_BUDGET_TO_ESCALATE)
+            elif blank:
+                outcome = _noted(outcome, _BLANK_NOT_ESCALATED)
             else:
                 _log.info("BF6: escalating a stuck apply run to the strong model once")
                 second = await self._attempt(
@@ -843,7 +854,8 @@ class AgentApplyExecutor:
                 outcome = _escalated(outcome, second)
                 traced = second.traced or traced
         self._learn(job, outcome, traced)
-        await self._review(job, driver, outcome, traced, site, hints, confirmed)
+        if not blank:
+            await self._review(job, driver, outcome, traced, site, hints, confirmed)
         return outcome.model_copy(update={"adapter": TIER2_ADAPTER})
 
     def _accepted_playbook(self, job: ApplyJob) -> str | None:
@@ -1129,16 +1141,19 @@ class AdapterApplyExecutor:
         """One apply; a bot wall or CAPTCHA the engine met in the background browser is
         tried once more in the standard, visible one (BF5: never a disguised browser;
         the member allowed windows), where the site may let it through or the member
-        can solve it."""
-        outcome = await self._apply_direct(job, driver=driver)
+        can solve it. So is a run that stopped on a page the engine saw stay blank in
+        the background browser (seen live on Phenom career sites: the page loaded its
+        title and drew nothing)."""
         sessions = self._sessions
-        if (
-            _engine_wall(outcome)
-            and isinstance(sessions, VisibleRetry)
-            and sessions.prefer_visible(job)
-        ):
-            _log.info("BF5: retrying a walled job once in the visible browser")
+        _blank_page_seen(sessions, job)  # none left from an earlier run (an offsite move)
+        outcome = await self._apply_direct(job, driver=driver)
+        blank = _blank_page_seen(sessions, job)
+        retry = _engine_wall(outcome) or (blank and _stopped(outcome))
+        if retry and isinstance(sessions, VisibleRetry) and sessions.prefer_visible(job):
+            what = "walled" if _engine_wall(outcome) else "blank-page"
+            _log.info("BF5: retrying a %s job once in the visible browser", what)
             outcome = await self._apply_direct(job, driver=driver)
+            _blank_page_seen(sessions, job)  # nothing carries over to a later run
         return outcome
 
     async def _apply_direct(self, job: ApplyJob, *, driver: BrainDriver) -> ApplyOutcome:
@@ -1270,6 +1285,25 @@ def _engine_wall(outcome: ApplyOutcome) -> bool:
         and park is not None
         and park.reason in _WALLS
         and not park.detail.startswith(MODEL_REPORT_LABEL)
+    )
+
+
+def _blank_page_seen(sessions: object, job: ApplyJob, *, forget: bool = True) -> bool:
+    """True when the session factory saw ``job``'s page stay blank in the background
+    browser (:class:`BlankPages`, engine-observed)."""
+    return isinstance(sessions, BlankPages) and sessions.blank_page_seen(job, forget=forget)
+
+
+def _stopped(outcome: ApplyOutcome) -> bool:
+    """A run that failed or parked because it could not go on: never one that waits on
+    the member (a question, a site to allow) or that may have submitted."""
+    if outcome.status is ApplyStatus.FAILED:
+        return True
+    park = outcome.park
+    return (
+        outcome.status is ApplyStatus.PARKED
+        and park is not None
+        and park.reason in _STOPPED_UNSURE | _WALLS
     )
 
 

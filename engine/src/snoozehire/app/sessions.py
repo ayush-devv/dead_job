@@ -156,6 +156,9 @@ class BrowserSessionFactory:
         """Sites that dropped the member's background browser (opened visible since)."""
         self._no_display: set[MemberId] = set()
         """Members whose visible browser could not start (no display): never switched."""
+        self._blank_jobs: set[tuple[MemberId, str]] = set()
+        """(member, opportunity) whose session closed on a page that stayed blank in the
+        background browser (:attr:`GatedSession.blank_page_seen`)."""
 
     def browser_settings(self, member_id: MemberId) -> BrowserSettings:
         """The browser settings of one member's runtime (raises when the member has no
@@ -294,7 +297,8 @@ class BrowserSessionFactory:
 
     def prefer_visible(self, job: ApplyJob) -> bool:
         """:class:`~snoozehire.browser.services.VisibleRetry`: open ``job``'s site in the
-        visible browser from now on (a bot wall or CAPTCHA met in the background one).
+        visible browser from now on (a bot wall or CAPTCHA met in the background one, or
+        a page that stayed blank there).
         False when the member does not run headless, turned the fallback off, runs a
         worker browser (CDP), the site already opens visibly, or the site is LinkedIn
         (S7: a wall there is never retried around, like the handoff)."""
@@ -312,6 +316,15 @@ class BrowserSessionFactory:
             return False
         self._visible_hosts.setdefault(job.member_id, set()).add(host)
         return True
+
+    def blank_page_seen(self, job: ApplyJob, *, forget: bool = True) -> bool:
+        """:class:`~snoozehire.browser.services.BlankPages`: True when a session of
+        ``job`` closed on a loaded page that stayed blank in the background browser."""
+        key = (job.member_id, job.opportunity_id)
+        seen = key in self._blank_jobs
+        if forget:
+            self._blank_jobs.discard(key)
+        return seen
 
     def meter(self, member_id: MemberId) -> LinkedInMeter:
         """One shared LinkedIn action meter per member (S1)."""
@@ -428,6 +441,8 @@ class BrowserSessionFactory:
             yield opened
         finally:
             if session is not None:
+                if getattr(session, "blank_page_seen", False) is True:
+                    self._blank_jobs.add((member, job.opportunity_id))
                 self._release(member)
                 await session.close()
 

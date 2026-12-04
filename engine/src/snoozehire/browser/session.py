@@ -154,6 +154,7 @@ from .hosts import (
     host_matches,
     host_of,
     on_job_platform,
+    path_pins_for_job,
     pins_for_job,
     same_owner,
     tenant_of,
@@ -567,6 +568,7 @@ class GatedSession:
                 extra_known=settings.extra_known_hosts,
             ),
             live=settings.live,
+            paths=path_pins_for_job(job.apply_url),
         )
         self._endpoints = tuple(
             re.compile(p, re.IGNORECASE) for p in settings.extra_submission_endpoints
@@ -615,6 +617,7 @@ class GatedSession:
         self._evidence_fp: dict[EvidenceKind, str] = {}
         self._confirmations = ConfirmationTracker(job.portal)
         self._closed = False
+        self._blank = False
         self._tasks: set[asyncio.Future[None]] = set()
         self._cdp_sessions: list[CDPSession] = []
         self.trace: list[TraceEntry] = []
@@ -717,6 +720,14 @@ class GatedSession:
     def dry_run_stop(self) -> str | None:
         """The page where this dry run stopped because a step would have been sent (H4)."""
         return self._dry_run_stop
+
+    @property
+    def blank_page_seen(self) -> bool:
+        """True when this session's last ``observe`` ran in the background (headless)
+        browser on a loaded, pinned page (it has a title) that still showed nothing
+        after the render wait. Engine-observed (S3); a later look that finds the page
+        drawn clears it."""
+        return self._blank
 
     @property
     def untraced_fields(self) -> list[str]:
@@ -1334,6 +1345,12 @@ class GatedSession:
                 raise AdapterError(
                     "browser", FailureKind.RETRIABLE, f"navigation failed: {exc.message[:200]}"
                 ) from exc
+            if len(self._blocked_navigations) == before:
+                # Seen live: forms.gle answers 200 and its page script moves on to
+                # docs.google.com after loading. The gate refused that move, and the run
+                # was left on a blank page with no word why. Wait (bounded) for the load
+                # so such a move counts as the redirect it is.
+                await self._settle()
             await self._leave_off_pin()  # a pinned URL that redirected elsewhere (S3)
             if len(self._blocked_navigations) > before:
                 raise DomainNotAllowed(host_of(self._blocked_navigations[-1]))
@@ -1367,6 +1384,16 @@ class GatedSession:
                     nodes, truncated = await self._snapshot(request, state)
                 await self._backstop(state)
                 await self._check_walls(state)
+            # Seen live on Phenom career sites in the background browser: the document
+            # loads (it has a title) but nothing ever shows. The engine's own record of
+            # that, so the job can be tried once in the visible window (BF5, S3).
+            self._blank = (
+                building
+                and not nodes
+                and self._settings.headless
+                and bool(state.title.strip())
+                and self._pin.allows_url(state.url)
+            )
             self._trace("observe", detail=f"{len(nodes)} nodes")
             return ObserveOutput(
                 url=self._scrub(state.url),
