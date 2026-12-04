@@ -433,15 +433,35 @@ code" and "Promo code" are ordinary questions. Seen live (TurboHire): a placehol
 ``type=number`` box, "Enter the 6 digit code sent to your Email Id"."""
 _NOT_OTP_LABEL = re.compile(
     r"\b(?:pin|zip|postal|post|area|country|dial(?:ling)?|referral|promo|promotion|coupon|"
-    r"discount|voucher|invite|invitation|employee|job|requisition)\s*code\b|"
-    r"\b(?:phone|mobile|telephone|cell|contact|whatsapp)\s*(?:number|no\b|#)",
+    r"discount|voucher|invite|invitation|employee|job|requisition)\s*code\b",
     re.IGNORECASE,
 )
-"""Labels that are never a code box, even with a code word: "PIN code", or a phone
-number field ("Phone number (for verification)")."""
+_PHONE_WORD = re.compile(r"\b(?:phone|mobile|telephone|cell|contact|whatsapp)\b", re.IGNORECASE)
+_PHONE_NUMBER = re.compile(
+    r"\b(?:phone|mobile|telephone|cell|contact|whatsapp)\s*(?:number|no\b|#)", re.IGNORECASE
+)
+_LABEL_CODE_WORD = re.compile(r"\bcode\b|\botp\b|pass ?code|one[- ]time", re.IGNORECASE)
+_SENT_TO_PHONE = re.compile(
+    r"(?:sent|texted|shared|delivered)\s+(?:to|on)\s+(?:your\s+)?(?:registered\s+)?"
+    r"(?:phone|mobile|cell|whatsapp)",
+    re.IGNORECASE,
+)
+
+
+def _phone_field(label: str) -> bool:
+    """A phone-number field, not a code box: "Phone number (for verification)",
+    "Mobile number for the 6 digit code". A code sent to the phone is still a code box:
+    "Phone verification code", "Enter the OTP sent to your mobile number"."""
+    if not _PHONE_WORD.search(label):
+        return False
+    if not _LABEL_CODE_WORD.search(label):
+        return True
+    return bool(_PHONE_NUMBER.search(label)) and not _SENT_TO_PHONE.search(label)
+
+
 _OTP_INPUT_TYPES = frozenset({"", "text", "tel", "number", "password"})
 _OTP_INPUTMODES = frozenset({"numeric", "decimal", "tel"})
-_OTP_NUMERIC_TYPES = frozenset({"number", "tel"})
+_OTP_NUMERIC_TYPES = frozenset({"number"})
 """Input types that only take digits: a numeric box like ``inputmode=numeric`` (an
 ``<input type=number>`` has no ``maxLength``)."""
 _OTP_MAX_LENGTH = 10
@@ -461,7 +481,12 @@ def _otp_box_refusal(facts: ElementFacts) -> str | None:
     short = 0 < facts.max_length <= _OTP_MAX_LENGTH
     numeric = facts.inputmode in _OTP_INPUTMODES or facts.type in _OTP_NUMERIC_TYPES
     label = facts.name
-    if _OTP_LABEL.search(label) and not _NOT_OTP_LABEL.search(label) and (numeric or short):
+    if (
+        _OTP_LABEL.search(label)
+        and not _NOT_OTP_LABEL.search(label)
+        and not _phone_field(label)
+        and (numeric or short)
+    ):
         return None
     return (
         "not a one-time-code box: no one-time-code autocomplete, or a code label on a short field"
