@@ -41,7 +41,12 @@ from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.posting import HttpPostingChecker
 from snoozehire.browser.proposal_book import ProposalBook
-from snoozehire.browser.settings import BrowserSettings, headless_from_env, live_from_env
+from snoozehire.browser.settings import (
+    BrowserSettings,
+    handoff_wait_from_env,
+    headless_from_env,
+    live_from_env,
+)
 from snoozehire.browser.tools import register_browser_tools
 from snoozehire.collector.sql_store import SqlPostStore
 from snoozehire.config.paths import DATABASE_FILE, member_dir, sent_log_path
@@ -143,6 +148,11 @@ type MailFactory = Callable[[MemberId], MailConnector | None]
 """Returns one member's mail connector, or None when mail is not set up."""
 
 
+def _handoff_wait(env: Mapping[str, str]) -> int:
+    wait = handoff_wait_from_env(env)
+    return BrowserSettings().handoff_wait_seconds if wait is None else wait
+
+
 class EngineSettings(BaseModel):
     """Process-level settings of one engine (laptop or team server, ADR-0011)."""
 
@@ -194,7 +204,11 @@ class EngineSettings(BaseModel):
         return cls(
             data_dir=data_dir,
             mode=mode,
-            browser=BrowserSettings(live=live_from_env(env), headless=headless_from_env(env)),
+            browser=BrowserSettings(
+                live=live_from_env(env),
+                headless=headless_from_env(env),
+                handoff_wait_seconds=_handoff_wait(env),
+            ),
             tool_host=env.get("SNOOZEHIRE_MCP_HOST", "127.0.0.1"),
             tool_port=int(env.get("SNOOZEHIRE_MCP_PORT", "0") or 0),
             tool_allowed_hosts=[h.strip() for h in hosts] or None,

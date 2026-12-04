@@ -16,10 +16,12 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
+    "HANDOFF_WAIT_ENV",
     "HEADLESS_ENV",
     "LIVE_ENV",
     "BrowserMode",
     "BrowserSettings",
+    "handoff_wait_from_env",
     "headless_from_env",
     "live_from_env",
 ]
@@ -60,6 +62,23 @@ def headless_from_env(env: Mapping[str, str]) -> bool:
         return False
     msg = f"{HEADLESS_ENV} must be 1 (background) or 0 (visible window), not {raw!r}"
     raise ValueError(msg)
+
+
+HANDOFF_WAIT_ENV = "SNOOZEHIRE_HANDOFF_WAIT_SECONDS"
+"""Seconds to wait for the member to solve a CAPTCHA or bot check in the visible window
+(:attr:`BrowserSettings.handoff_wait_seconds`, 0-540). Unset keeps the default."""
+
+
+def handoff_wait_from_env(env: Mapping[str, str]) -> int | None:
+    """Read :data:`HANDOFF_WAIT_ENV`: None when unset; a whole number 0-540 otherwise,
+    and any other value is an error."""
+    raw = env.get(HANDOFF_WAIT_ENV, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or int(raw) > 540:
+        msg = f"{HANDOFF_WAIT_ENV} must be a whole number of seconds from 0 to 540, not {raw!r}"
+        raise ValueError(msg)
+    return int(raw)
 
 
 class BrowserMode(StrEnum):
