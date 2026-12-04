@@ -37,6 +37,7 @@ from snoozehire.contracts.policy import ModuleName
 from .cooldown import paced, revive_cooled
 from .lanes import Lane
 from .revive import revive_answerable
+from .self_heal import heal_parked
 from .services import JobServices
 from .windows import window_open
 from .workflow import JobRunReport
@@ -444,6 +445,7 @@ class Ticker:
         real engine a site that showed a CAPTCHA was never slowed down and set-aside jobs
         never came back on their own."""
         await revive_answerable(self._s, member_id)  # questions answerable by now
+        await heal_parked(self._s, member_id)  # dead postings close; engine faults retry
         await self._revive_cooled(member_id, config)  # sites that rested after a check
         due = await due_opportunities(self._s, member_id, config.caps.applications_per_day)
         cooldowns = self._s.cooldowns

@@ -1,0 +1,264 @@
+"""Engine faults retry on a new engine version; parked dead postings close (plan items
+2 and 3). BF6 holds: a retry only happens when the engine changed."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from snoozehire.contracts.config import SnoozeHireConfig
+from snoozehire.contracts.jobs import JobPosting, LifecycleState, ParkInfo, ParkReason, PortalKind
+from snoozehire.contracts.resume import FactBank, Profile
+from snoozehire.engine_version import current_engine_version
+from snoozehire.spine import self_heal
+from snoozehire.spine.self_heal import ENGINE_FAULT_REASONS, MAX_ENGINE_RETRIES, heal_parked
+from tests.spine.harness import Harness
+
+_V1 = "0.1.0+aaaaaaaaaaaa"
+_V2 = "0.1.0+bbbbbbbbbbbb"
+
+
+@pytest.fixture
+def h(
+    tmp_path: Path,
+    asha_config: SnoozeHireConfig,
+    asha_fact_bank: FactBank,
+    asha_profile: Profile,
+) -> Harness:
+    return Harness(tmp_path, asha_config, asha_fact_bank, asha_profile)
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The installed engine version, changeable by the test."""
+    current = [_V2]
+    monkeypatch.setattr(self_heal, "current_engine_version", lambda: current[0])
+    return current
+
+
+async def _park(
+    h: Harness,
+    posting: JobPosting,
+    reason: ParkReason,
+    *,
+    version: str | None,
+    detail: str = "no Next or Submit control",
+    step: str = "fill",
+) -> str:
+    opp = await h.eligible(posting)
+    info = ParkInfo(reason=reason, detail=detail, step=step, engine_version=version)
+    await h.store.park("asha", opp.id, info)
+    return opp.id
+
+
+def _posting(sample: JobPosting, n: int) -> JobPosting:
+    """Another job: its own title, URL, source and requisition (no merge with the sample)."""
+    job_id = f"backend-{n + 100}"
+    route = sample.apply_route.model_copy(update={"url": f"http://127.0.0.1:8000/jobs/{job_id}"})
+    refs = [r.model_copy(update={"source_job_id": job_id}) for r in sample.source_refs]
+    return sample.model_copy(
+        update={
+            "title": f"Backend Engineer {n}",
+            "apply_route": route,
+            "source_refs": refs,
+            "requisition_id": f"TB-{n + 100:04d}",
+        }
+    )
+
+
+def test_the_engine_version_is_stable_and_names_the_package() -> None:
+    version = current_engine_version()
+    assert version == current_engine_version()
+    assert "+" in version
+    assert len(version.rsplit("+", 1)[1]) == 12
+
+
+@pytest.mark.parametrize("reason", sorted(ENGINE_FAULT_REASONS))
+async def test_an_engine_fault_from_an_older_engine_is_retried(
+    h: Harness, sample_posting: JobPosting, engine: list[str], reason: ParkReason
+) -> None:
+    job = await _park(h, sample_posting, reason, version=_V1)
+
+    assert await heal_parked(h.services(), "asha") == [job]
+    after = await h.state(job)
+    assert after.parked is None
+    assert after.next_action is not None
+    assert "engine changed" in after.next_action
+
+
+async def test_a_park_with_no_recorded_version_counts_as_older(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(h, sample_posting, ParkReason.STUCK, version=None)
+
+    assert await heal_parked(h.services(), "asha") == [job]
+    # it parks again under the current engine: it waits for the next one (BF6)
+    await h.store.park(
+        "asha", job, ParkInfo(reason=ParkReason.STUCK, detail="x", engine_version=_V2)
+    )
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(job)).parked is not None
+
+
+async def test_a_park_under_the_current_engine_stays(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(h, sample_posting, ParkReason.SELECTOR_BROKEN, version=_V2)
+
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(job)).parked is not None
+
+
+async def test_an_unstamped_repark_is_not_retried_twice_on_one_engine(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(h, sample_posting, ParkReason.LOW_CONFIDENCE, version=None)
+    assert await heal_parked(h.services(), "asha") == [job]
+    await h.store.park("asha", job, ParkInfo(reason=ParkReason.LOW_CONFIDENCE, detail="x"))
+
+    assert await heal_parked(h.services(), "asha") == []
+
+
+async def test_retries_stop_after_the_cap(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(h, sample_posting, ParkReason.STUCK, version="0.1.0+000000000000")
+    for n in range(MAX_ENGINE_RETRIES):
+        engine[0] = f"0.1.0+{n + 1:012d}"
+        assert await heal_parked(h.services(), "asha") == [job]
+        info = ParkInfo(reason=ParkReason.STUCK, detail="x", engine_version=engine[0])
+        await h.store.park("asha", job, info)
+
+    engine[0] = "0.1.0+ffffffffffff"
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(job)).parked is not None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        ParkReason.UNCONFIRMED_SUBMIT,
+        ParkReason.CAPTCHA,
+        ParkReason.BOT_WALL,
+        ParkReason.SIGN_IN_REQUIRED,
+        ParkReason.NEEDS_CODE,
+        ParkReason.SITE_NOT_ALLOWED,
+        ParkReason.BUDGET_EXCEEDED,
+        ParkReason.SCAM_SUSPECTED,
+        ParkReason.NEEDS_ANSWER,
+        ParkReason.OTHER,
+    ],
+)
+async def test_member_parks_are_never_retried(
+    h: Harness, sample_posting: JobPosting, engine: list[str], reason: ParkReason
+) -> None:
+    job = await _park(h, sample_posting, reason, version=_V1)
+
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(job)).parked is not None
+
+
+async def test_the_held_submit_and_collector_parks_stay(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    held = await _park(
+        h,
+        _posting(sample_posting, 1),
+        ParkReason.OTHER,
+        version=None,
+        detail="ready to submit; automatic submit is switched off (H6): page not found",
+    )
+    collected = await _park(
+        h,
+        _posting(sample_posting, 2),
+        ParkReason.LOW_CONFIDENCE,
+        version=None,
+        detail="job link not found in the post",
+        step="collector",
+    )
+
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(held)).parked is not None
+    assert (await h.state(collected)).parked is not None
+
+
+async def test_a_parked_dead_posting_closes(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(
+        h, sample_posting, ParkReason.OTHER, version=_V2, detail="This job has expired."
+    )
+
+    assert await heal_parked(h.services(), "asha") == [job]
+    after = await h.state(job)
+    assert after.state is LifecycleState.SCREENED_CLOSED
+    assert after.parked is None
+    assert any(e.action == "apply.dead_posting.closed" for e in h.audit.events)
+
+
+async def test_form_text_in_a_park_does_not_close(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(
+        h,
+        sample_posting,
+        ParkReason.LOW_CONFIDENCE,
+        version=_V2,
+        detail="not sure how to answer: Expired documents are not accepted",
+    )
+
+    assert await heal_parked(h.services(), "asha") == []
+    after = await h.state(job)
+    assert after.state is LifecycleState.SCREENED_ELIGIBLE
+    assert after.parked is not None
+
+
+def _on(sample: JobPosting, n: int, portal: PortalKind) -> JobPosting:
+    route = sample.apply_route.model_copy(update={"portal": portal})
+    return _posting(sample, n).model_copy(update={"apply_route": route})
+
+
+async def test_one_canary_per_portal_and_a_failed_canary_holds_the_portal(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    first = await _park(
+        h, _on(sample_posting, 1, PortalKind.GREENHOUSE), ParkReason.STUCK, version=_V1
+    )
+    second = await _park(
+        h, _on(sample_posting, 2, PortalKind.GREENHOUSE), ParkReason.STUCK, version=_V1
+    )
+    other = await _park(h, _on(sample_posting, 3, PortalKind.LEVER), ParkReason.STUCK, version=_V1)
+
+    settled = await heal_parked(h.services(), "asha")
+    assert other in settled
+    assert len(settled) == 2  # one job per portal
+    canary = first if first in settled else second
+    waiting = second if canary == first else first
+
+    # the canary fails again on the new engine: the portal's other job waits
+    info = ParkInfo(reason=ParkReason.SELECTOR_BROKEN, detail="x", engine_version=_V2)
+    await h.store.park("asha", canary, info)
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(waiting)).parked is not None
+
+    # a newer engine tries the portal again
+    engine[0] = "0.1.0+cccccccccccc"
+    assert len(await heal_parked(h.services(), "asha")) == 1
+
+
+async def test_a_canary_that_went_through_lets_the_next_job_run(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    jobs = [
+        await _park(h, _on(sample_posting, n, PortalKind.GREENHOUSE), ParkReason.STUCK, version=_V1)
+        for n in (1, 2)
+    ]
+    [canary] = await heal_parked(h.services(), "asha")
+    # the canary has not run yet: the portal's other job waits for its result
+    assert await heal_parked(h.services(), "asha") == []
+    # the canary went through on the new engine: the next job is retried
+    for state in (LifecycleState.PREPARED, LifecycleState.SUBMITTED):
+        await h.store.transition("asha", canary, state, reason="test", actor="engine")
+    [following] = await heal_parked(h.services(), "asha")
+    assert {canary, following} == set(jobs)

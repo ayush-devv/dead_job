@@ -1,0 +1,272 @@
+"""Parked jobs the engine can settle on its own, before each apply run.
+
+Two kinds of park need no member:
+
+* **Engine faults** (``selector_broken``, ``stuck``, ``low_confidence``,
+  ``adapter_failed``, ``unknown_portal``, ``upload_blocked``) mean the engine could not
+  drive the page. Each park records the engine version it happened under
+  (``ParkInfo.engine_version``, see :mod:`snoozehire.engine_version`). When the
+  installed engine differs from that version, the job is unparked once so the next run
+  tries it with the new code. BF6 ("never repeat an action that changed nothing")
+  holds: the engine itself changed, so the retry is not the same action again. A job
+  is retried at most once per engine version and :data:`MAX_ENGINE_RETRIES` times in
+  all (kept in ``<data_root>/<member>/engine_retries.json``), so it can never loop. A
+  park with no recorded version (parked before versions were recorded) counts as an
+  older engine and is retried once.
+
+  Retries go one portal at a time, as a canary: one job per portal is retried and the
+  portal's other jobs wait until it has run. If it parks again with an engine fault
+  under the same engine, they wait for the next engine; if it went through, the next
+  one is retried. So an engine that did not fix a portal costs one more failure
+  there, not a burst of them that would pause apply (R4, H7).
+* **Dead postings**: a park whose detail says the job is gone ("this job has expired",
+  "position has been filled", a 404...) closes the job (``screened_closed``) with an
+  audit note instead of waiting in the member's queue (:mod:`.dead_posting`).
+
+Never retried here: ``unconfirmed_submit`` (BF2: the member checks first), CAPTCHA and
+bot walls (the cool-down in :mod:`.cooldown` handles them), sign-ins, codes, a site
+outside the allowed hosts, budgets, suspected scams, questions (:mod:`.revive`), and
+parks the collector made (``step="collector"``: a screening judgment, not a run).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import cast
+from urllib.parse import urlsplit
+
+from snoozehire.contracts._base import MemberId, OpportunityId
+from snoozehire.contracts.jobs import (
+    LifecycleState,
+    Opportunity,
+    ParkReason,
+    PortalKind,
+    can_transition,
+)
+from snoozehire.contracts.policy import AuditEvent
+from snoozehire.engine_version import current_engine_version
+from snoozehire.profile.store import atomic_write, member_dir
+
+from .dead_posting import CLOSABLE_PARKS, closing_note, dead_posting_phrase
+from .services import JobServices
+
+__all__ = [
+    "ENGINE_FAULT_REASONS",
+    "MAX_ENGINE_RETRIES",
+    "EngineRetries",
+    "audit_dead_posting",
+    "heal_parked",
+]
+
+_log = logging.getLogger(__name__)
+
+_ACTOR = "engine"
+
+ENGINE_FAULT_REASONS = frozenset(
+    {
+        ParkReason.SELECTOR_BROKEN,
+        ParkReason.STUCK,
+        ParkReason.LOW_CONFIDENCE,
+        ParkReason.ADAPTER_FAILED,
+        ParkReason.UNKNOWN_PORTAL,
+        ParkReason.UPLOAD_BLOCKED,
+    }
+)
+"""Parks that mean the engine could not drive the page: retried on a new engine."""
+
+MAX_ENGINE_RETRIES = 3
+"""Engine-version retries per job, ever."""
+
+_COLLECTOR_STEP = "collector"
+_HELD_FOR_APPROVAL = "ready to submit"
+"""The H6 hold (``other``): the member approves the submit; never settled here."""
+
+_HEAL_STATES = (LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED)
+
+
+class EngineRetries:
+    """Each job's engine-version retries, in ``<root>/<member>/engine_retries.json``:
+    ``{opportunity: {"count": n, "last_version": v}}``."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def _path(self, member_id: str) -> Path:
+        return member_dir(self.root, member_id) / "engine_retries.json"
+
+    def _load(self, member_id: str) -> dict[str, dict[str, object]]:
+        path = self._path(member_id)
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        items = cast("dict[str, object]", raw)
+        return {k: cast("dict[str, object]", v) for k, v in items.items() if isinstance(v, dict)}
+
+    def retried_under(self, member_id: str, version: str) -> set[str]:
+        """The jobs last retried under ``version``."""
+        return {k for k, v in self._load(member_id).items() if v.get("last_version") == version}
+
+    def allows(self, member_id: str, opportunity_id: str, version: str) -> bool:
+        """True when the job was not yet retried under ``version`` and has retries left."""
+        entry = self._load(member_id).get(opportunity_id, {})
+        count = entry.get("count")
+        used = count if isinstance(count, int) else 0
+        return used < MAX_ENGINE_RETRIES and entry.get("last_version") != version
+
+    def record(self, member_id: str, opportunity_id: str, version: str) -> int:
+        """Count one retry under ``version``; returns the job's retries so far."""
+        data = self._load(member_id)
+        entry = data.get(opportunity_id, {})
+        count = entry.get("count")
+        used = (count if isinstance(count, int) else 0) + 1
+        data[opportunity_id] = {"count": used, "last_version": version}
+        atomic_write(self._path(member_id), json.dumps(data, indent=2, sort_keys=True))
+        return used
+
+
+async def audit_dead_posting(
+    services: JobServices,
+    member_id: MemberId,
+    opportunity_id: OpportunityId,
+    phrase: str,
+    note: str,
+) -> None:
+    """Record that the engine closed a dead posting; a failed audit never stops it."""
+    if services.audit is None:
+        return
+    try:
+        await services.audit.record(
+            AuditEvent(
+                member_id=member_id,
+                actor=_ACTOR,
+                action="apply.dead_posting.closed",
+                target=opportunity_id,
+                outcome=LifecycleState.SCREENED_CLOSED.value,
+                reason=note[:500],
+                details={"phrase": phrase[:200], "unverified": "unverified" in note},
+            )
+        )
+    except Exception:
+        _log.warning("could not audit the dead posting %s", opportunity_id, exc_info=True)
+
+
+async def heal_parked(services: JobServices, member_id: MemberId) -> list[OpportunityId]:
+    """Close the member's parked dead postings and unpark engine-fault parks made under
+    another engine version (see the module docstring); returns the jobs settled. Never
+    raises: a failure leaves the job parked."""
+    try:
+        parked = await services.store.list_for_member(
+            member_id, states=list(_HEAL_STATES), parked=True, limit=500
+        )
+    except Exception:
+        _log.warning("could not list parked jobs to settle", exc_info=True)
+        return []
+    version = await asyncio.to_thread(current_engine_version)  # hashes once per process
+    retries = EngineRetries(services.data_root)
+    try:
+        retried = await asyncio.to_thread(retries.retried_under, member_id, version)
+    except Exception:
+        _log.warning("could not read the engine retries", exc_info=True)
+        return []
+    try:
+        waiting = await services.store.list_for_member(
+            member_id, states=list(_HEAL_STATES), parked=False, limit=1000
+        )
+    except Exception:
+        _log.warning("could not list the jobs waiting to run", exc_info=True)
+        return []
+    # portals whose retried job has not run yet (its canary is pending), or ran on this
+    # engine and failed again: their other jobs wait
+    held = {_portal_of(opp) for opp in waiting if opp.id in retried}
+    held |= {
+        _portal_of(opp)
+        for opp in parked
+        if opp.id in retried
+        and opp.parked is not None
+        and opp.parked.reason in ENGINE_FAULT_REASONS
+        and opp.parked.engine_version == version
+    }
+    settled: list[OpportunityId] = []
+    for opp in parked:
+        try:
+            if await _close_dead(services, member_id, opp):
+                settled.append(opp.id)
+                continue
+            portal = _portal_of(opp)
+            if portal in held:
+                continue
+            if await _retry(services, member_id, opp, version, retries):
+                held.add(portal)  # one canary per portal and pass
+                settled.append(opp.id)
+        except Exception:
+            _log.warning("could not settle the parked job %s", opp.id, exc_info=True)
+    return settled
+
+
+def _portal_of(opp: Opportunity) -> str:
+    """The portal a job applies on; an unknown portal is told apart by its host."""
+    route = opp.posting.apply_route
+    if route.portal is not PortalKind.UNKNOWN:
+        return route.portal.value
+    return (urlsplit(route.url or "").hostname or "").lower()
+
+
+def _settleable(opp: Opportunity) -> bool:
+    info = opp.parked
+    return info is not None and opp.state in _HEAL_STATES and info.step != _COLLECTOR_STEP
+
+
+async def _close_dead(services: JobServices, member_id: MemberId, opp: Opportunity) -> bool:
+    """Close a parked job whose park says the posting is gone."""
+    info = opp.parked
+    if info is None or not _settleable(opp) or info.reason not in CLOSABLE_PARKS:
+        return False
+    if info.detail.startswith(_HELD_FOR_APPROVAL):
+        return False
+    phrase = dead_posting_phrase(info.detail)
+    if phrase is None or not can_transition(opp.state, LifecycleState.SCREENED_CLOSED):
+        return False
+    note = closing_note(info.detail, phrase)
+    await services.store.transition(
+        member_id, opp.id, LifecycleState.SCREENED_CLOSED, reason=note, actor=_ACTOR
+    )
+    await services.store.unpark(member_id, opp.id, resolution=f"closed: {note}"[:500])
+    await audit_dead_posting(services, member_id, opp.id, phrase, note)
+    _log.info("closed %s: dead posting (%s)", opp.id, phrase)
+    return True
+
+
+async def _retry(
+    services: JobServices,
+    member_id: MemberId,
+    opp: Opportunity,
+    version: str,
+    retries: EngineRetries,
+) -> bool:
+    """Unpark an engine-fault park made under another engine, within the cap."""
+    info = opp.parked
+    if info is None or not _settleable(opp):
+        return False
+    if info.reason not in ENGINE_FAULT_REASONS or info.engine_version == version:
+        return False
+    if not await asyncio.to_thread(retries.allows, member_id, opp.id, version):
+        return False
+    used = await asyncio.to_thread(retries.record, member_id, opp.id, version)
+    await services.store.unpark(
+        member_id,
+        opp.id,
+        resolution=(
+            f"the engine changed since it parked ({info.reason.value}); "
+            f"retry {used} of {MAX_ENGINE_RETRIES}"
+        ),
+    )
+    _log.info("retrying %s on the new engine (%s)", opp.id, info.reason.value)
+    return True

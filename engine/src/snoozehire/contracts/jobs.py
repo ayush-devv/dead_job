@@ -579,6 +579,15 @@ class ParkInfo(ContractModel):
             "browser itself, never taken from a model's words, S3)."
         ),
     )
+    engine_version: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "The engine version the job parked under (``snoozehire.engine_version``); "
+            "an engine-fault park is retried once the engine changed. None: parked "
+            "before versions were recorded (treated as an older engine)."
+        ),
+    )
     parked_at: AwareDatetime = Field(default_factory=utc_now)
 
 
