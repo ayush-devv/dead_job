@@ -48,7 +48,7 @@ from snoozehire.contracts._base import MemberId, OpportunityId, utc_now
 from snoozehire.contracts.adapters import ApplyAdapter
 from snoozehire.contracts.config import ConfigProvider, MailConfig, RunMode
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
-from snoozehire.contracts.driver import BrainDriver, ProcessRunner
+from snoozehire.contracts.driver import BrainDriver, ProcessRunner, StepResult, StepSpec, StepStatus
 from snoozehire.contracts.errors import ConfigError
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.contracts.policy import KillSwitchState
@@ -75,6 +75,7 @@ from snoozehire.phone.source import TextCodes, TextReader
 from snoozehire.policy import AutoPause, SqlPolicyService
 from snoozehire.profile import FileFactBankProvider, FileProfileStore, FileQaBankStore
 from snoozehire.profile import register_tools as register_profile_tools
+from snoozehire.profile.slots import SlotResolver
 from snoozehire.render import ResumeParseChecker, ResumeRenderer
 from snoozehire.scoring import DeterministicAtsScorer
 from snoozehire.server.skills import playbook_for as skill_playbook_for
@@ -121,6 +122,20 @@ class Cancellable(Protocol):
     async def cancel(self, member_id: str | None = None) -> int:
         """Kill the member's running steps (every member's when None)."""
         ...
+
+
+class _LateDriver:
+    """The engine's driver for a step started by a tool handler registered before the
+    driver exists (the answer-slot step, ADR-0012). Fails closed until it is set."""
+
+    def __init__(self) -> None:
+        self.driver: BrainDriver | None = None
+
+    async def run(self, spec: StepSpec) -> StepResult:
+        """Run ``spec`` with the engine's driver."""
+        if self.driver is None:
+            return StepResult.failed(StepStatus.ERROR, "no driver yet")
+        return await self.driver.run(spec)
 
 
 type MailFactory = Callable[[MemberId], MailConnector | None]
@@ -526,6 +541,10 @@ def build_engine(
     # QA1/S2: every answer lookup_answer gives a run is recorded on it, so the gated
     # session can refuse a value the model typed that no answer gave. A dropdown asked
     # about by its ref gets its options from the run's own last observe (TM9).
+    # ADR-0012: a missed question is mapped to one of the member's existing answers, or
+    # (a preference only) answered by a cheap tool-less model step and saved for review.
+    # The driver is made below, so the step reaches it through a late reference.
+    late = _LateDriver()
     register_profile_tools(
         registry,
         answers.lookup,
@@ -533,6 +552,8 @@ def build_engine(
         found_on=runs.found_on,
         field_choices=runs.field_choices,
         job_country=runs.job_country,
+        job_company=runs.job_company,
+        resolver=SlotResolver(late.run, answers.save_learned),
     )
     tool_server = EngineToolServer(
         registry,
@@ -554,6 +575,7 @@ def build_engine(
             driver = WorkerDriver(claude, secrets, workers, tool_access=access)
         else:
             driver = ClaudeCodeDriver(claude, secrets, tool_access=access, runner=process_runner)
+    late.driver = driver
 
     agent = AgentApplyExecutor(
         access,

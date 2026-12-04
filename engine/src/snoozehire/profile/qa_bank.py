@@ -7,6 +7,14 @@
   that differ in filler words: a fuzzy match never bridges a different country, number
   or negation ("authorised to work in the US" never answers "... in the UK"), so an
   unsure lookup returns None and the job is parked, never guessed (BF11).
+* Both sides are compared by :func:`match_key`, which reads "us", "our company" and the
+  employer's own name as one placeholder, so "Where did you hear about <Company>?"
+  finds "How did you hear about us?". The saved key itself (:func:`question_key`) never
+  changes, so saved answers keep their keys.
+* Entries learnt by a lookup (ADR-0012) carry their ``origin``: a wording alias points
+  at another answer slot (``alias_of``), an AI-chosen preference answer is flagged
+  ``review`` until the member confirms it. :meth:`QaBank.insert` adds one without ever
+  replacing a saved answer (BF10).
 """
 
 from __future__ import annotations
@@ -37,6 +45,9 @@ __all__ = [
     "QaConflict",
     "QaImportReport",
     "QaStats",
+    "critical_conflict",
+    "generic_wording",
+    "match_key",
     "question_key",
 ]
 
@@ -72,6 +83,44 @@ _CRITICAL = frozenset(
         "hourly",
     }
 )
+_COUNTRIES = frozenset(
+    {
+        "us",
+        "usa",
+        "uk",
+        "eu",
+        "india",
+        "canada",
+        "germany",
+        "france",
+        "netherlands",
+        "ireland",
+        "australia",
+        "singapore",
+    }
+)
+_CRITICAL_FAMILIES: tuple[frozenset[str], ...] = (
+    _COUNTRIES,
+    frozenset({"current", "expected", "previous"}),
+    frozenset({"minimum", "maximum"}),
+    frozenset({"monthly", "annual", "hourly"}),
+)
+_NEGATION = frozenset({"not", "no", "never", "without"})
+_ORG = "org"
+"""The placeholder :func:`match_key` puts for the employer ("us", "<Company>")."""
+_PRONOUN_US = re.compile(
+    r"\b(about|join(?:ing)?|with|for|at|from|chose|choose|contact(?:ed)?|consider)\s+us\b",
+    re.IGNORECASE,
+)
+_OUR_ORG = re.compile(
+    r"\b(?:our|this|the)\s+(?:company|organi[sz]ation|firm|employer|team)\b", re.IGNORECASE
+)
+_HEARD = re.compile(r"\b(?:how|where|from where)\s+(did|do|have)\s+you\s+(hear|learn|find|come)\b")
+_LEGAL_SUFFIX = re.compile(
+    r"[\s,]+(?:inc|llc|ltd|limited|pvt|private|plc|gmbh|corp|corporation|co|"
+    r"technologies|technology|labs|software|solutions|group)\.?$",
+    re.IGNORECASE,
+)
 _ANSWER = TypeAdapter[AnswerValue](cast("type[AnswerValue]", AnswerValue))
 
 
@@ -88,6 +137,58 @@ def question_key(text: str) -> str:
     folded = re.sub(r"\s+", " ", folded).strip()
     folded = _FILLER.sub("", folded).strip()
     return folded[:200] or "question"
+
+
+def generic_wording(text: str, company: str | None) -> str:
+    """``text`` with the employer's name (as the job records it, with or without a legal
+    suffix such as "Inc") read as "the company": "Where did you hear about Acme?" ->
+    "Where did you hear about the company?". A name that is a country or negation word,
+    or shorter than 3 letters, is left alone, so it can never bridge a critical word."""
+    if not company:
+        return text
+    names: list[str] = []
+    name = " ".join(company.split())
+    while name and name not in names:
+        names.append(name)
+        name = _LEGAL_SUFFIX.sub("", name).strip()
+    out = text
+    for name in sorted(names, key=len, reverse=True):
+        folded = fold(name)
+        if len(folded) < 3 or folded in _CRITICAL:
+            continue
+        out = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "the company", out, flags=re.IGNORECASE)
+    return out
+
+
+def match_key(text: str) -> str:
+    """A key for comparing wordings only (never saved): :func:`question_key` after the
+    employer pronouns ("about us", "join us", "our company", "the company") become one
+    placeholder and "how / where did you hear" become one phrase. "us" as a country ("work
+    in the US") is untouched."""
+    raw = _PRONOUN_US.sub(rf"\1 {_ORG}", text)
+    raw = _OUR_ORG.sub(_ORG, raw)
+    key = question_key(raw)
+    return _HEARD.sub(r"\1 you \2", key)
+
+
+def _words(text: str) -> set[str]:
+    return set(match_key(text).split())
+
+
+def critical_conflict(a: str, b: str) -> bool:
+    """True when two wordings differ in a critical word: a different country, pay kind
+    ("current" vs "expected") or interval, or a negation one has and the other not. Used
+    to refuse a model's mapping between them (ADR-0012)."""
+    left, right = _words(a), _words(b)
+    if (left & _NEGATION) != (right & _NEGATION):
+        return True
+    for family in _CRITICAL_FAMILIES:
+        named_left, named_right = left & family, right & family
+        if named_left and named_right and named_left != named_right:
+            return True
+        if family is _COUNTRIES and named_left != named_right:
+            return True
+    return False
 
 
 def _tokens(key: str) -> set[str]:
@@ -150,10 +251,20 @@ class QaBank:
         exact = self.get(key, country)
         if exact is not None:
             return exact
+        wanted = match_key(question)
+        candidates = [e for e in self._entries.values() if e.country in {None, country}]
+        same = [e for e in candidates if match_key(e.question) == wanted]
+        if same:
+            # The same wording but for the employer pronoun / name: an exact hit, unless
+            # two such entries disagree (then ask).
+            best = [e for e in same if e.country == country] or same
+            if len({json.dumps(e.answer) for e in best}) == 1:
+                return best[0]
+            return None
         scored = [
-            (fuzz.token_set_ratio(key, entry.key), entry)
-            for entry in self._entries.values()
-            if entry.country in {None, country} and _compatible(key, entry.key)
+            (fuzz.token_set_ratio(wanted, mkey), entry)
+            for entry in candidates
+            if _compatible(wanted, mkey := match_key(entry.question))
         ]
         scored = [(score, entry) for score, entry in scored if score >= threshold]
         if not scored:
@@ -191,6 +302,15 @@ class QaBank:
         )
         self._entries[(normalised, country)] = entry
         return entry
+
+    def insert(self, entry: QaEntry) -> bool:
+        """Add a learnt entry (an alias or an AI-chosen answer, ADR-0012) unless one is
+        saved for its key and country already: True when added. Never overwrites (BF10)."""
+        slot = (entry.key, entry.country)
+        if slot in self._entries:
+            return False
+        self._entries[slot] = entry
+        return True
 
     def remove(self, key: str, country: str | None = None) -> bool:
         """Delete one entry; True when it existed."""

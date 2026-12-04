@@ -9,6 +9,13 @@ an optional ``on_answer`` callback records every answer given, so the browser ca
 values a run types that no answer gave (QA1, S2). An optional ``field_choices``
 callback hands over a dropdown's options from the run's own page snapshot when the
 question names the dropdown by its ref but leaves its options out.
+
+A question that names the employer ("Where did you hear about <Company>?") is also tried
+with the name read as "the company" (``job_company``). When nothing answers, an optional
+:class:`~snoozehire.profile.slots.SlotResolver` maps the wording to one of the member's
+existing answers, or, for a preference question only, lets the model choose an answer
+that is saved for the member's review (ADR-0012). Either way the answer is recorded like
+any other, so the browser accepts it (QA1); a fact nobody saved still parks.
 """
 
 from __future__ import annotations
@@ -33,8 +40,10 @@ from snoozehire.contracts.tools import (
     ToolRegistry,
 )
 
+from .answers import ProfileAnswerProvider
 from .derived import plain_question, source_answer
-from .qa_bank import question_key
+from .qa_bank import generic_wording, question_key
+from .slots import SlotResolver
 
 __all__ = [
     "AnswerRecorder",
@@ -91,8 +100,12 @@ class LookupAnswerHandler:
         found_on: JobSourceLookup | None = None,
         field_choices: FieldChoices | None = None,
         job_country: JobSourceLookup | None = None,
+        job_company: JobSourceLookup | None = None,
+        resolver: SlotResolver | None = None,
     ) -> None:
         self._providers = providers
+        self._job_company = job_company
+        self._resolver = resolver
         self._on_miss = on_miss
         self._on_answer = on_answer
         self._found_on = found_on
@@ -111,9 +124,20 @@ class LookupAnswerHandler:
         # live: a work-rights answer saved for India was missed on an India job.
         known = self._job_country(ctx) if self._job_country is not None else None
         country = known or args.country
+        wordings = [question]
+        company = self._job_company(ctx) if self._job_company is not None else None
+        generic = generic_wording(question.text, company)
+        if generic != question.text:
+            # "Where did you hear about <Company>?" also as "... about the company?".
+            wordings.append(question.model_copy(update={"text": generic, "key": ""}))
         answer: Answer | None = None
+        richest = question
         if provider is not None:
-            for attempt in self._attempts(ctx, question):
+            for attempt in (a for w in wordings for a in self._attempts(ctx, w)):
+                if attempt.field_type is question.field_type and len(attempt.options) > len(
+                    richest.options
+                ):
+                    richest = attempt.model_copy(update={"text": question.text})
                 answer = await provider.answer(attempt, country=country)
                 if answer is not None:
                     break
@@ -126,6 +150,20 @@ class LookupAnswerHandler:
                     source=AnswerSource.JOB,
                     question_key=question.key or question_key(question.text),
                 )
+        if (
+            answer is None
+            and self._resolver is not None
+            and isinstance(provider, ProfileAnswerProvider)
+        ):
+            # A new wording of a saved answer, or a preference the model may choose
+            # (ADR-0012); a fact nobody saved still returns nothing.
+            answer = await self._resolver.resolve(
+                provider,
+                richest,
+                member_id=member_id,
+                opportunity_id=ctx.claims.opportunity_id,
+                country=country,
+            )
         if answer is None:
             if self._on_miss is not None:
                 await self._on_miss(member_id, args.question, args.country)
@@ -179,6 +217,8 @@ def register_tools(
     found_on: JobSourceLookup | None = None,
     field_choices: FieldChoices | None = None,
     job_country: JobSourceLookup | None = None,
+    job_company: JobSourceLookup | None = None,
+    resolver: SlotResolver | None = None,
 ) -> None:
     """Register the resume module's tool handlers (``lookup_answer``) with the spine."""
     registry.register(
@@ -190,5 +230,7 @@ def register_tools(
             found_on=found_on,
             field_choices=field_choices,
             job_country=job_country,
+            job_company=job_company,
+            resolver=resolver,
         ),
     )
