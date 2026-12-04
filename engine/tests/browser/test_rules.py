@@ -28,6 +28,7 @@ from snoozehire.browser.hosts import (
     Tenant,
     host_matches,
     is_loopback_host,
+    path_pins_for_job,
     pins_for_job,
     tenant_of,
 )
@@ -77,7 +78,39 @@ def test_host_matching_and_pins() -> None:
 
 
 def _pins(url: str, portal: PortalKind = PortalKind.UNKNOWN) -> HostPin:
-    return HostPin(pins_for_job(apply_url=url, allowed_hosts=[], portal=portal), live=True)
+    return HostPin(
+        pins_for_job(apply_url=url, allowed_hosts=[], portal=portal),
+        live=True,
+        paths=path_pins_for_job(url),
+    )
+
+
+def test_a_google_forms_short_link_opens_only_the_forms_path() -> None:
+    """Seen live: a forms.gle apply link moves to docs.google.com, which the job's pin
+    refused, and the run was left on a blank page. Only Google's forms path is pinned,
+    never the rest of docs.google.com (or its other hosts)."""
+    pin = _pins("https://forms.gle/AbCdEf123")
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSe-example/viewform?usp=send_form"
+    assert pin.allows_url(form)
+    pin.check_typing(form)
+    assert pin.allows_url("https://docs.google.com/forms/u/0/d/e/1FAIpQLSe-x/formResponse")
+    for refused in (
+        "https://docs.google.com/document/d/1x/edit",
+        "https://docs.google.com/formsevil/d/1x/",
+        "https://docs.google.com/forms/../document/d/1x/edit",
+        "https://docs.google.com/forms/%2e%2e/document/d/1x/edit",
+        "https://accounts.google.com/forms/",
+        "https://evil.docs.google.com/forms/d/1x/viewform",
+    ):
+        assert not pin.allows_url(refused), refused
+    with pytest.raises(DomainNotAllowed):
+        pin.check_typing("https://docs.google.com/document/d/1x/edit")
+    assert not pin.allows_host("docs.google.com")  # a bare host says nothing of a path
+    # Any other job's pin is unchanged.
+    assert not _pins("https://careers.acme.test/jobs/1").allows_url(form)
+    offline = HostPin(frozenset({"forms.gle"}), paths=path_pins_for_job("https://forms.gle/x"))
+    with pytest.raises(LiveSitesDisabled):
+        offline.check_navigation(form)
 
 
 def test_an_employers_own_domain_covers_its_sign_in_subdomain() -> None:

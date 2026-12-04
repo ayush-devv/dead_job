@@ -3,6 +3,7 @@ detect -> fill -> submit -> verify (ADR-0005, BF2, BF5, BF9, X2, S3, S7, TM9).""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 from snoozehire.adapters.base import needs_answer_question
 from snoozehire.adapters.linkedin_easy_apply import LinkedInEasyApplyAdapter
 from snoozehire.contracts.adapters import (
+    ApplyContext,
     ApplyJob,
     ApplyOutcome,
     ApplySession,
@@ -910,6 +912,142 @@ async def test_a_wall_in_the_visible_browser_too_parks(job: ApplyJob) -> None:
     assert outcome.park is not None
     assert outcome.park.reason is ParkReason.BOT_WALL
     assert len(fallback.jobs) == 2  # once, never twice
+
+
+class _BlankSessions(_VisibleSessions):
+    """Also remembers jobs whose page the engine saw stay blank (``BlankPages``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blank: set[str] = set()
+
+    def blank_page_seen(self, job: ApplyJob, *, forget: bool = True) -> bool:
+        seen = job.opportunity_id in self.blank
+        if forget:
+            self.blank.discard(job.opportunity_id)
+        return seen
+
+    def ends_blank(self, outcome: ApplyOutcome) -> Callable[[ApplyJob], ApplyOutcome]:
+        """A scripted run during which the engine saw the page stay blank."""
+
+        def run(j: ApplyJob) -> ApplyOutcome:
+            self.blank.add(j.opportunity_id)
+            return outcome
+
+        return run
+
+
+_MODEL_BLANK = parked_outcome(ParkReason.STUCK, f"{MODEL_REPORT_LABEL}the page stayed blank")
+
+
+async def test_a_page_the_engine_saw_stay_blank_is_tried_once_in_the_visible_browser(
+    job: ApplyJob,
+) -> None:
+    """Seen live on Phenom career sites in the background browser: the page loaded its
+    title and drew nothing, and the model parked the job as stuck. The engine saw the
+    blank page itself, so the job runs once more in the standard, visible browser."""
+    sessions = _BlankSessions()
+    fallback = ScriptedExecutor([sessions.ends_blank(_MODEL_BLANK), submitted()])
+    executor = AdapterApplyExecutor(
+        [], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy(), fallback=fallback
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert len(fallback.jobs) == 2
+    assert sessions.visible == [job.apply_url]
+    assert sessions.blank == set()
+
+
+async def test_a_page_blank_in_the_visible_browser_too_parks_once(job: ApplyJob) -> None:
+    sessions = _BlankSessions()
+    fallback = ScriptedExecutor(
+        [sessions.ends_blank(_MODEL_BLANK), sessions.ends_blank(_MODEL_BLANK), submitted()]
+    )
+    executor = AdapterApplyExecutor(
+        [], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy(), fallback=fallback
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.STUCK
+    assert len(fallback.jobs) == 2  # once, never twice
+    assert sessions.blank == set()  # nothing carries over to the job's next run
+
+
+@pytest.mark.parametrize(
+    ("engine_saw_blank", "first"),
+    [
+        (False, _MODEL_BLANK),  # only the model's word (S3)
+        (True, parked_outcome(ParkReason.NEEDS_ANSWER, "notice period?")),  # waits on member
+        (True, ApplyOutcome(status=ApplyStatus.CLOSED, reason="closed")),
+    ],
+)
+async def test_no_visible_retry_without_an_engine_blank_page_and_a_stopped_run(
+    job: ApplyJob, engine_saw_blank: bool, first: ApplyOutcome
+) -> None:
+    sessions = _BlankSessions()
+    run = sessions.ends_blank(first) if engine_saw_blank else first
+    fallback = ScriptedExecutor([run, submitted()])
+    executor = AdapterApplyExecutor(
+        [], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy(), fallback=fallback
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.status is first.status
+    assert len(fallback.jobs) == 1
+    assert sessions.visible == []
+
+
+async def test_tier1_a_blank_page_is_tried_once_in_the_visible_browser(job: ApplyJob) -> None:
+    """The record reaches _apply_once from a tier-1 run too (the factory keeps it)."""
+    sessions = _BlankSessions()
+
+    class _BlankOnce(FakeAdapter):
+        async def fill(self, ctx: ApplyContext) -> FillReport:
+            if not self.calls:
+                self.calls.append("fill")
+                sessions.blank.add(ctx.job.opportunity_id)
+                raise AdapterError("browser", FailureKind.RETRIABLE, "no form rendered")
+            return await super().fill(ctx)
+
+    adapter = _BlankOnce()
+    executor = AdapterApplyExecutor(
+        [adapter], sessions, lambda m: StaticAnswerProvider({}), InMemoryPolicy()
+    )
+    outcome = await executor.apply(job, driver=NO_DRIVER)
+    assert outcome.status is ApplyStatus.SUBMITTED
+    assert adapter.calls.count("fill") == 2
+    assert sessions.visible == [job.apply_url]
+
+
+def test_get_job_shows_a_short_links_form_path(job: ApplyJob) -> None:
+    form = job.model_copy(
+        update={
+            "apply_url": "https://forms.gle/AbCdEf123",
+            "allowed_hosts": allowed_hosts("https://forms.gle/AbCdEf123", PortalKind.UNKNOWN),
+        }
+    )
+    assert get_job_output(form).allowed_hosts == ["forms.gle", "docs.google.com/forms/"]
+    assert "docs.google.com" not in form.allowed_hosts  # the pin itself stays the path
+
+
+async def test_tier2_a_blank_page_is_not_escalated_to_the_strong_model(job: ApplyJob) -> None:
+    """BF6 would open the same blank page in the background browser again and spend the
+    job's T7 budget the visible retry needs: a stuck run on an engine-seen blank page is
+    not escalated."""
+
+    class _Sessions(FakeSessions):
+        def blank_page_seen(self, job: ApplyJob, *, forget: bool = True) -> bool:
+            return True
+
+    sessions = _Sessions(lambda j: RaisingSession(j, act=STUCK))
+    t2 = Tier2(sessions)
+    driver = TieredDriver(
+        {ModelTier.STANDARD: t2.driver(CLICK), ModelTier.STRONG: t2.driver(CLICK)}
+    )
+    outcome = await t2.executor.apply(job, driver=driver)
+    assert driver.tiers == [ModelTier.STANDARD]
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.STUCK
+    assert "stayed blank in the background browser" in outcome.park.detail
 
 
 @pytest.mark.parametrize(

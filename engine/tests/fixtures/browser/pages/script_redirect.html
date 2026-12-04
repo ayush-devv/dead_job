@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Opening the form</title></head>
+<!-- A short link's landing page (synthetic, the shape of forms.gle): it answers 200 and
+     its script moves on to another host once loaded. In tests 127.0.0.1 and localhost
+     are two different hosts. -->
+<body>
+<script>
+  window.addEventListener('load', () => {
+    setTimeout(() => {
+      location.replace(location.href.replace('127.0.0.1', 'localhost').replace('script_redirect', 'form'));
+    }, 50);
+  });
+</script>
+</body>
+</html>

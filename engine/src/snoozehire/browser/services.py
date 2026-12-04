@@ -83,6 +83,7 @@ __all__ = [
     "AccountLookup",
     "ApplyEvents",
     "AtsGate",
+    "BlankPages",
     "ConfirmsAccounts",
     "FindsAccounts",
     "HoldsSubmit",
@@ -188,6 +189,18 @@ class VisibleRetry(Protocol):
     def prefer_visible(self, job: ApplyJob) -> bool:
         """Open ``job``'s site visibly from now on; False when that is not possible
         (not headless, turned off) or it already was."""
+        ...
+
+
+@runtime_checkable
+class BlankPages(Protocol):
+    """A session factory that remembers a job whose page the engine saw stay blank in
+    the background (headless) browser: a loaded page that drew nothing (S3: the
+    browser's own record, never the model's word)."""
+
+    def blank_page_seen(self, job: ApplyJob, *, forget: bool = True) -> bool:
+        """True when a session of ``job`` closed on such a page since the last call
+        that forgot it; ``forget`` clears the record."""
         ...
 
 

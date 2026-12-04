@@ -29,6 +29,7 @@ class FakeSession:
         self.job = job
         self.deps = deps
         self.closed = False
+        self.blank_page_seen = False
 
     async def goto(self, url: str) -> None:
         if self.runtime.headless and REFUSING in url:
@@ -236,3 +237,24 @@ async def test_a_closed_browser_is_started_again(
         assert session.runtime is not first
     assert first.stopped
     assert len(FakeRuntime.started) == 2
+
+
+async def test_a_session_that_ended_on_a_blank_page_is_remembered_for_the_retry(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    """The gated session's own record of a page that stayed blank in the background
+    browser reaches the spine (``blank_page_seen``) for tier-1 and tier-2 runs alike,
+    once: reading it forgets it."""
+    blank = _job(tmp_path, "careers.umbrella.example", "opp-1")
+    async with factory.open(blank) as session:
+        assert isinstance(session, FakeSession)
+        assert session.runtime.headless
+        session.blank_page_seen = True
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-2")):
+        pass
+    assert not factory.blank_page_seen(_job(tmp_path, "jobs.initech.example", "opp-2"))
+    assert factory.blank_page_seen(blank, forget=False)
+    assert factory.blank_page_seen(blank)
+    assert not factory.blank_page_seen(blank)
+    assert factory.prefer_visible(blank)  # the site opens visibly from now on
+    assert factory.needs_visible(blank.member_id, "careers.umbrella.example")
