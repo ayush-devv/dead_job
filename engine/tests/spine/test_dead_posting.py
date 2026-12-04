@@ -57,7 +57,7 @@ def test_clear_dead_posting_phrases_are_found(text: str) -> None:
         "The link in your email has expired",
         "no Next or Submit control",
         "Error 4040 while saving",
-        "Phone number +91 404 555 0101",
+        "Reference id REQ-404-ALPHA",
         "the apply run ended without submitting",
         "the apply run used its turn budget (T7)",
         "not sure how to answer: Please make sure the role field is filled",
