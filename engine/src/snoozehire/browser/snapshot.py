@@ -97,6 +97,21 @@ const accName = (el) => {
         if (/[a-z]/i.test(t)) return t.length <= 300 ? t : own;
       }
     }
+    // A hidden file input with no label behind its own "Upload resume" button (a
+    // drop zone, seen live on Cutshort): the button beside it says what it takes.
+    if (type === 'file' && !/[a-z]/i.test(own)) {
+      let p = el.parentElement;
+      for (let i = 0; p && i < 2 && p !== document.body; i++, p = p.parentElement) {
+        if ([...p.querySelectorAll('input[type=file]')].some((f) => f !== el)) break;
+        for (const b of p.querySelectorAll('button,[role=button],a,label')) {
+          const t = accName(b);
+          if (/[a-z]/i.test(t) && t.length <= 80) return t;
+        }
+        const t = textOf(p);
+        if (/[a-z]/i.test(t) && t.length <= 120) return t;
+      }
+      return own || 'file upload';
+    }
     return own;
   }
   if (['fieldset'].includes(tag)) { const lg = el.querySelector('legend'); if (lg) return textOf(lg); }
@@ -109,6 +124,9 @@ const roleOf = (el) => {
   if (r) return r;
   const tag = tagOf(el); const type = typeOf(el) || 'text';
   if (tag === 'a' && el.hasAttribute('href')) return 'link';
+  // An anchor with no href wired up as a control (focusable or with its own onclick):
+  // Avature's "From Computer" upload trigger, seen live, was missing from the snapshot.
+  if (tag === 'a' && (el.hasAttribute('tabindex') || el.hasAttribute('onclick'))) return 'button';
   if (tag === 'button') return 'button';
   if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
   if (tag === 'textarea') return 'textbox';
@@ -129,7 +147,7 @@ const roleOf = (el) => {
   if (el.isContentEditable) return 'textbox';
   return '';
 };
-const INTERACTIVE = 'button,a[href],input,select,textarea,label,[role=button],[role=link],' +
+const INTERACTIVE = 'button,a[href],a[tabindex],a[onclick],input,select,textarea,label,[role=button],[role=link],' +
   '[role=checkbox],[role=radio],[role=option],[role=combobox],[role=menuitem],[role=tab],' +
   '[role=switch],[role=textbox],[contenteditable=""],[contenteditable="true"]';
 const isSubmitControl = (c) => {
@@ -223,7 +241,7 @@ COLLECT_JS = (
     'checkbox', 'radio', 'file', 'slider', 'spinbutton', 'switch', 'heading', 'form', 'dialog',
     'alertdialog', 'group', 'radiogroup', 'alert', 'option', 'menuitem', 'tab']);
   const CONTAINERS = new Set(['form', 'dialog', 'alertdialog', 'group', 'radiogroup']);
-  const all = deepAll('a[href],button,input,select,textarea,[role],' +
+  const all = deepAll('a[href],a[tabindex],a[onclick],button,input,select,textarea,[role],' +
     '[contenteditable=""],[contenteditable="true"],h1,h2,h3,h4,h5,h6,form,dialog,fieldset', document);
   const elements = []; const info = []; const kept = new Set(); let truncated = false;
   for (const el of all) {

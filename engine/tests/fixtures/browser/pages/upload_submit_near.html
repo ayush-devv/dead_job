@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Acme Careers Testbed</title></head>
+<body>
+<!-- A hidden file input whose only nearby control is the form's Submit (synthetic):
+     the gate never presses it, so the input takes the file itself. -->
+<form id="apply" method="post" action="/resume-submit" enctype="multipart/form-data">
+  <div class="upload">
+    <input id="resume" type="file" name="resume" style="display: none;">
+    <button id="send" type="submit">Submit resume</button>
+  </div>
+</form>
+</body>
+</html>

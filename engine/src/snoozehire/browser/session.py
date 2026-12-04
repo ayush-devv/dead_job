@@ -49,6 +49,7 @@ from playwright.async_api import (
     CDPSession,
     Download,
     ElementHandle,
+    FileChooser,
     Frame,
     Locator,
     Page,
@@ -58,6 +59,7 @@ from playwright.async_api import (
     Route,
 )
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import SecretStr
 
 from snoozehire.contracts.adapters import ApplyJob, ApplyStatus
@@ -240,6 +242,46 @@ _FORM_PROBE_JS = r"""
 """What blocks a form step, read without side effects (no ``checkValidity`` event):
 the step's visible fields (to tell "same step" from "next step") and the fields the
 page marks missing or invalid plus its error notes."""
+
+
+_UPLOAD_TRIGGERS_JS = r"""
+(input) => {
+  const shown = (e) => {
+    const s = getComputedStyle(e);
+    if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') === 0) {
+      return false;
+    }
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const WORDS = /upload|browse|choose (a )?file|select (a )?file|attach|from (my )?(device|computer)|\bresume\b|\bcv\b/i;
+  const out = [];
+  const add = (e) => { if (e && e !== input && !out.includes(e) && shown(e)) out.push(e); };
+  for (const l of (input.labels || [])) add(l);
+  let p = input.parentElement;
+  for (let depth = 0; p && depth < 8 && out.length < 3; depth += 1, p = p.parentElement) {
+    if (p === document.body || p === document.documentElement) break;
+    // A container holding another file input: its buttons may be that input's.
+    if ([...p.querySelectorAll('input[type=file]')].some((f) => f !== input)) break;
+    for (const e of p.querySelectorAll('button,[role=button],a,label')) {
+      const href = e.tagName === 'A' ? (e.getAttribute('href') || '').trim() : '';
+      if (href && !href.startsWith('#') && !/^javascript:/i.test(href)) continue;  // a real link
+      const t = (e.innerText || e.getAttribute('aria-label') || e.getAttribute('title') || '')
+        .replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 60 && WORDS.test(t)) add(e);
+    }
+  }
+  return out.slice(0, 3);
+}
+"""
+"""The visible controls that stand for a hidden file input (its label, or a nearby
+"Upload" / "From Device" button), nearest first. Seen live on Avature: the hidden input's
+own trigger also sets the page's upload mode and shows the step's Continue; files set on
+the input alone left the step hidden (one site) or posted "upload later" (another)."""
+_TRIGGER_CHOOSER_MS = 3_000
+"""How long a trigger click may take to open the file picker."""
+_RENDER_POLL_S = 0.5
+"""How often observe looks again at a page that shows nothing yet."""
 
 
 _DROPDOWN_ROLES = frozenset({"combobox", "listbox"})
@@ -548,6 +590,8 @@ class GatedSession:
         submission endpoint may carry the answers; clicks stay gated."""
         self._blocked_navigations: list[str] = []
         self._refused_links: list[str] = []
+        self._pickers_opened = 0
+        """File pickers a page opened; one is answered only by an upload."""
         self._account_in_use: PortalAccount | None = None
         self._blocked_submissions: list[str] = []
         self._submit_responses: list[tuple[str, int]] = []
@@ -595,6 +639,7 @@ class GatedSession:
         self._page.on("request", self._on_request)
         self._page.on("response", self._on_response)
         self._page.on("download", self._on_download)
+        self._page.on("filechooser", self._on_file_chooser)
         self._page.on("framenavigated", self._on_frame_navigated)
 
     async def _bypass_service_workers(self, page: Page) -> None:
@@ -716,7 +761,14 @@ class GatedSession:
         if parent is None or not self._pin.allows_url(parent.url):
             return
         url = frame.url[:300]
-        if on_job_platform(host_of(url)) and url not in self._refused_links:
+        host = host_of(url)
+        # Also a domain with the employer's name: seen live, a MyNextHire careers page on
+        # ``*.mynexthire.io`` shows its job in a ``*.mynexthire.com`` frame, and the run
+        # saw only a logo.
+        apply_host = host_of(self._job.apply_url)
+        if not (on_job_platform(host) or same_owner(host, apply_host)):
+            return
+        if url not in self._refused_links:
             self._refused_links.append(url)
 
     def _account_host(self, host: str) -> str:
@@ -849,6 +901,14 @@ class GatedSession:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def _on_file_chooser(self, chooser: FileChooser) -> None:
+        """Count a file picker a page opened. With this listener the browser shows no
+        picker of its own (seen live: a click on Cutshort's "Upload resume" opened the
+        system's file dialog in the member's visible window, and nothing was chosen);
+        the click tells the model to upload instead (see :meth:`_act`)."""
+        del chooser
+        self._pickers_opened += 1
+
     def _on_popup(self, popup: Page) -> None:
         self._pages.add(popup)
         self._popups.append(popup)
@@ -951,6 +1011,7 @@ class GatedSession:
                 popup.on("request", self._on_request)
                 popup.on("response", self._on_response)
                 popup.on("download", self._on_download)
+                popup.on("filechooser", self._on_file_chooser)
                 popup.on("framenavigated", self._on_frame_navigated)
                 switched = True
             else:
@@ -1292,26 +1353,20 @@ class GatedSession:
             state = await self._state()
             await self._backstop(state)
             await self._check_walls(state)
-            for ref in self._refs.values():
-                with contextlib.suppress(PlaywrightError):
-                    await ref.handle.dispose()
-            self._refs.clear()
-            self._choices.clear()
-            nodes: list[SnapshotNode] = []
-            truncated = False
-            for frame in self._page.frames:
-                if frame != self._page.main_frame and not self._pin.allows_url(frame.url):
-                    continue
-                remaining = request.max_nodes - len(nodes)
-                if remaining <= 0:
-                    truncated = True
-                    break
-                review = is_review_step(state.headings_for(frame.url))
-                frame_nodes, frame_truncated = await self._collect(
-                    frame, remaining, review, len(nodes)
-                )
-                nodes.extend(frame_nodes)
-                truncated = truncated or frame_truncated
+            nodes, truncated = await self._snapshot(request, state)
+            building = urlsplit(state.url).scheme.lower() in _SHOT_SCHEMES
+            if not nodes and building and self._settings.render_wait_ms:
+                # Seen live on Phenom career sites: the page keeps its body hidden until
+                # its scripts have built it, and a model that looked three times in five
+                # seconds parked the job as blank. Wait (bounded) for it to show.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self._settings.render_wait_ms / 1000
+                while not nodes and loop.time() < deadline:
+                    await asyncio.sleep(_RENDER_POLL_S)
+                    state = await self._state()
+                    nodes, truncated = await self._snapshot(request, state)
+                await self._backstop(state)
+                await self._check_walls(state)
             self._trace("observe", detail=f"{len(nodes)} nodes")
             return ObserveOutput(
                 url=self._scrub(state.url),
@@ -1319,6 +1374,30 @@ class GatedSession:
                 nodes=nodes,
                 truncated=truncated,
             )
+
+    async def _snapshot(
+        self, request: ObserveInput, state: PageState
+    ) -> tuple[list[SnapshotNode], bool]:
+        """Collect the main frame and every pinned child frame, with fresh refs."""
+        for ref in self._refs.values():
+            with contextlib.suppress(PlaywrightError):
+                await ref.handle.dispose()
+        self._refs.clear()
+        self._choices.clear()
+        nodes: list[SnapshotNode] = []
+        truncated = False
+        for frame in self._page.frames:
+            if frame != self._page.main_frame and not self._pin.allows_url(frame.url):
+                continue
+            remaining = request.max_nodes - len(nodes)
+            if remaining <= 0:
+                truncated = True
+                break
+            review = is_review_step(state.headings_for(frame.url))
+            frame_nodes, frame_truncated = await self._collect(frame, remaining, review, len(nodes))
+            nodes.extend(frame_nodes)
+            truncated = truncated or frame_truncated
+        return nodes, truncated
 
     async def _collect(
         self, frame: Frame, limit: int, review: bool, offset: int
@@ -1574,6 +1653,7 @@ class GatedSession:
         )
         fields_before = (await self._form_probe())[0] if step_click else None
         self._write_window = self._window_for(request, facts)
+        pickers_before = self._pickers_opened
         try:
             error = await self._perform(request, handle, facts, upload_path, review)
             if self._settings.post_act_grace_ms:
@@ -1625,6 +1705,12 @@ class GatedSession:
             await self._check_walls(after)
         self._note_form(after.url)
         navigated = switched or after.url != before.url
+        note = ""
+        if request.action is not ActAction.UPLOAD and self._pickers_opened > pickers_before:
+            note = (
+                "this control opened a file picker and nothing was chosen: to attach a "
+                f"file, call act upload with target {target!r} (or the file input)"
+            )
         blockers: list[str] = []
         if fields_before is not None and error is None and not unplanned and not navigated:
             fields_after, found = await self._form_probe()
@@ -1634,7 +1720,7 @@ class GatedSession:
             ok=error is None,
             detail=self._scrub(
                 error
-                or ("BF2 backstop: the form was submitted by this action" if unplanned else "")
+                or ("BF2 backstop: the form was submitted by this action" if unplanned else note)
             ),
             url=self._scrub(after.url),
             navigated=navigated,
@@ -1848,7 +1934,9 @@ class GatedSession:
                 case ActAction.UPLOAD:
                     if upload_path is None:
                         return "upload failed: no file"
-                    if facts.file_input:
+                    if facts.file_input and not facts.visible:
+                        await self._upload_hidden(handle, upload_path, review)
+                    elif facts.file_input:
                         await handle.set_input_files(upload_path, timeout=limit)
                     else:
                         async with self._page.expect_file_chooser(timeout=limit) as chooser_info:
@@ -1863,6 +1951,34 @@ class GatedSession:
         except PlaywrightError as exc:
             return f"{request.action.value} failed: {exc.message.splitlines()[0][:200]}"
         return None
+
+    async def _upload_hidden(self, handle: ElementHandle, path: Path, review: bool) -> None:
+        """Upload to a hidden file input the way a person does: through its visible
+        trigger (see :data:`_UPLOAD_TRIGGERS_JS`), whose click opens the file picker
+        for that input. Each click goes through the gate's own click (never Submit). A
+        trigger that opens no picker has still done its part (shown the field, set the
+        mode), so the file is then set on the input itself, as when there is none."""
+        found = await handle.evaluate_handle(_UPLOAD_TRIGGERS_JS)
+        try:
+            props = await found.get_properties()
+            triggers = [e for p in props.values() if (e := p.as_element()) is not None]
+        finally:
+            await found.dispose()
+        for trigger in triggers:
+            chooser: FileChooser | None = None
+            try:
+                async with self._page.expect_file_chooser(timeout=_TRIGGER_CHOOSER_MS) as info:
+                    await self._safe_click(trigger, review)
+                chooser = await info.value
+            except PlaywrightTimeoutError:
+                break  # clicked, but no picker: the input itself takes the file
+            except (PlaywrightError, _Refused):
+                continue  # not clickable, or the gate refused it (a Submit): the next one
+            if await chooser.element.evaluate("(e, t) => e === t", handle):
+                await chooser.set_files(path, timeout=self._settings.action_timeout_ms)
+                return
+            break  # a picker for another field: leave it unanswered
+        await handle.set_input_files(path, timeout=self._settings.action_timeout_ms)
 
     async def _click(self, handle: ElementHandle, facts: ElementFacts, review: bool) -> None:
         if not facts.visible:

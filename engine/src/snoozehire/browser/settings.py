@@ -152,6 +152,15 @@ class BrowserSettings(BaseModel):
         description="Wait after each act so a navigation it started is seen by the backstop.",
     )
     confirmation_wait_ms: int = Field(default=8_000, ge=0, le=120_000)
+    render_wait_ms: int = Field(
+        default=8_000,
+        ge=0,
+        le=60_000,
+        description=(
+            "How long observe waits for a page that shows nothing yet (a script-built page "
+            "still hidden while it loads) before answering with an empty snapshot."
+        ),
+    )
     action_timeout_ms: int = Field(default=10_000, ge=100, le=120_000)
     navigation_timeout_ms: int = Field(default=30_000, ge=100, le=300_000)
     linkedin_hosts: list[str] = Field(

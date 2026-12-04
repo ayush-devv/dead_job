@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Upload Resume - Acme Careers Testbed</title></head>
+<body>
+<!-- The shape of an Avature "upload your resume" step (synthetic): the file input sits in
+     a hidden fieldset with the step's Continue; the visible "From Device" trigger lives
+     outside the form, sets the upload mode, shows the fieldset and opens the picker. -->
+<main>
+  <h2>Upload Resume</h2>
+  <article>
+    <div class="content">
+      <a id="trigger" role="button" tabindex="0" class="methodButton">From Device</a>
+    </div>
+    <div class="content">
+      <form id="methods" method="post" action="/upload-step" enctype="multipart/form-data">
+        <input type="hidden" name="mode" id="mode" value="">
+        <fieldset id="fileFields" style="display: none;">
+          <label for="resumeFile">From Device *</label>
+          <input id="resumeFile" type="file" name="resumeFile" style="display: none;">
+          <span id="fileName"></span>
+          <a id="another" role="button" tabindex="0">Choose another file</a>
+          <button id="continue" type="submit">Continue</button>
+        </fieldset>
+      </form>
+    </div>
+  </article>
+</main>
+<script>
+  const input = document.getElementById('resumeFile');
+  document.getElementById('trigger').addEventListener('click', () => {
+    document.getElementById('mode').value = 'file';
+    document.getElementById('fileFields').style.display = '';
+    input.click();
+  });
+  input.addEventListener('change', () => {
+    document.getElementById('fileName').textContent = input.files.length ? input.files[0].name : '';
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Applying for a job - Acme Careers Testbed</title></head>
+<!-- A script-built apply page (synthetic, the shape of a Phenom site): the body stays
+     hidden while its scripts load, then shows the form. -->
+<body style="visibility: hidden;">
+<main id="app"></main>
+<script>
+  setTimeout(() => {
+    document.getElementById('app').innerHTML =
+      '<form><label for="email">Email</label><input id="email" type="email">' +
+      '<button id="next" type="button">Next</button></form>';
+    document.body.style.visibility = 'visible';
+  }, 1500);
+</script>
+</body>
+</html>

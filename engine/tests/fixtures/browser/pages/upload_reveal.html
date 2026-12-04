@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Acme Careers Testbed</title></head>
+<body>
+<!-- Another Avature shape (synthetic): the trigger is an anchor with no href and no role,
+     only a tabindex; its click shows the hidden file field and switches the upload mode
+     from "later" to "file", but opens no picker. Without it the step posts "later". -->
+<main>
+  <h2>Choose an option to apply</h2>
+  <form id="methods" method="post" action="/upload-step" enctype="multipart/form-data">
+    <input type="hidden" name="radio" id="radio" value="later">
+    <ul><li><a id="computer" class="uploadTrigger" tabindex="0">From Computer</a></li></ul>
+    <div id="fileField" style="display: none;">
+      <label for="resumeFile">Selected file: *</label>
+      <input type="file" id="resumeFile" name="resumeFile">
+    </div>
+    <button id="continue" type="submit">Continue</button>
+  </form>
+</main>
+<script>
+  document.getElementById('computer').addEventListener('click', () => {
+    document.getElementById('radio').value = 'file';
+    document.getElementById('fileField').style.display = '';
+  });
+</script>
+</body>
+</html>

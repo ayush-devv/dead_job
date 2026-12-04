@@ -120,6 +120,8 @@ JOB_PLATFORM_DOMAINS: tuple[str, ...] = (
     "dayforcehcm.com",
     "csod.com",
     "ultipro.com",
+    "mynexthire.com",
+    "mynexthire.io",
 )
 """Hiring platforms that host many employers' application sites, one tenant host each
 (``career2.sapsf.com``, ``acme.taleo.net``). An employer's apply flow moving to one of

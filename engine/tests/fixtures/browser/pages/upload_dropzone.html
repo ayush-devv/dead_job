@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Acme Careers Testbed</title></head>
+<body>
+<!-- A drop-zone upload dialog (synthetic, the shape seen on Cutshort): a hidden file
+     input with no label, name or placeholder, and its own "Upload resume" button that
+     opens the picker. Plus a bare hidden input with nothing to click beside it. -->
+<div role="dialog" aria-label="Upload your resume to apply">
+  <h2>Upload your resume to apply</h2>
+  <div role="presentation" class="dropzone">
+    <input id="drop" type="file" tabindex="-1" style="display: none;">
+    <button id="pick" type="button">Upload resume</button>
+  </div>
+  <p id="status"></p>
+</div>
+<section>
+  <div><input id="bare" type="file" style="display: none;"></div>
+</section>
+<script>
+  const drop = document.getElementById('drop');
+  document.getElementById('pick').addEventListener('click', () => drop.click());
+  drop.addEventListener('change', () => {
+    document.getElementById('status').textContent = 'Reading your resume...';
+  });
+</script>
+</body>
+</html>
