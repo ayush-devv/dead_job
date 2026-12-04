@@ -148,7 +148,27 @@ class WorkdayAdapter(MultiStepAdapter):
                     action="sign in to this Workday portal, or store the account",
                     step="sign_in",
                 )
-        target = find_button(html, re.compile(r"^(sign in|create account)$", re.I))
+        # The form's own submit (live Workday hides it under a "click_filter" overlay that
+        # takes the click). Seen live: matching the text "Sign In" pressed the page
+        # header's Sign In instead of Create Account, and the form was never sent.
+        creating = soup.select_one(f"input[{_AUTOMATION}=verifyPassword]") is not None
+        submit_id = "createAccountSubmitButton" if creating else "signInSubmitButton"
+        if soup.select_one(f"[{_AUTOMATION}={submit_id}]") is not None:
+            overlay = (
+                f'css=div:has(> button[{_AUTOMATION}="{submit_id}"]) '
+                f'> [{_AUTOMATION}="click_filter"]'
+            )
+            output = await act(ctx, ActInput(target=overlay, action=ActAction.CLICK))
+            if not output.ok:
+                await act(
+                    ctx, ActInput(target=_automation("button", submit_id), action=ActAction.CLICK)
+                )
+            return None
+        target = find_button(
+            html,
+            re.compile(r"^(create account)$" if creating else r"^(sign in)$", re.I),
+            scope=f"[{_AUTOMATION}=signInContent], form",
+        ) or find_button(html, re.compile(r"^(sign in|create account)$", re.I))
         if target is None:
             return ParkInfo(
                 reason=ParkReason.SELECTOR_BROKEN, detail="no sign-in button", step="sign_in"

@@ -175,6 +175,26 @@ async def test_workday_signs_in_with_the_vault(harness: Harness) -> None:
     assert all(PASSWORD not in repr(e) for e in session.trace)
 
 
+async def test_workday_creates_the_account_through_the_overlay(harness: Harness) -> None:
+    """Live Workday: the form's Create Account sits under a click overlay, and a header
+    "Sign In" also matches by text (seen live: that one was pressed, nothing was sent)."""
+    ref = SecretRef(member_id=MEMBER, name="portal/127.0.0.1/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER, host="127.0.0.1", email="asha.test@example.com", password_ref=ref
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    deps = harness.deps(accounts=StaticAccounts([account]))
+    status, outcome, _ = await _run(
+        harness,
+        WorkdayAdapter(),
+        "portals/workday/job.html?signin=1&create=1&overlay=1",
+        portal=PortalKind.WORKDAY,
+        deps=deps,
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+
+
 async def test_linkedin_easy_apply_end_to_end(harness: Harness) -> None:
     settings = browser_settings(linkedin_hosts=["127.0.0.1"])
     status, outcome, session = await _run(

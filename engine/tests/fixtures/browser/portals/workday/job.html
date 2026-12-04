@@ -75,6 +75,30 @@
     step.insertBefore(label, button);
     step.insertBefore(verify, button);
     button.textContent = 'Create Account';
+    button.dataset.automationId = 'createAccountSubmitButton';
+  }
+  // ?overlay=1, as live Workday: a header "Sign In" that only reopens the form, and the
+  // form's own submit hidden under a "click_filter" overlay that takes the click.
+  if (location.search.includes('overlay')) {
+    const header = document.createElement('button');
+    header.dataset.automationId = 'utilityButtonSignIn';
+    header.textContent = 'Sign In';
+    header.onclick = () => { document.getElementById('wd-password').value = ''; };
+    document.body.prepend(header);
+    const submit = document.querySelector('#signin button');
+    submit.setAttribute('aria-hidden', 'true');
+    submit.tabIndex = -2;
+    submit.style.pointerEvents = 'none';
+    const wrap = document.createElement('div');
+    wrap.style.position = 'relative';
+    submit.replaceWith(wrap);
+    wrap.appendChild(submit);
+    const filter = document.createElement('div');
+    filter.dataset.automationId = 'click_filter';
+    filter.setAttribute('role', 'button');
+    filter.style.cssText = 'position:absolute;inset:0';
+    filter.onclick = signInClick;
+    wrap.appendChild(filter);
   }
   function signInClick() {
     const email = document.getElementById('wd-email').value;
