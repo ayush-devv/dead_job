@@ -211,6 +211,7 @@ class WorkdayAdapter(MultiStepAdapter):
             password = soup.select_one(f"input[{_AUTOMATION}=password]")
             if password is None or is_hidden(password):
                 return None
+        soup = soup_of(await ctx.session.html())
         errors = [
             " ".join(tag.get_text(" ").split())
             for tag in soup.select(f"[role=alert], [{_AUTOMATION}=errorMessage]")

@@ -184,6 +184,27 @@ def queue_priority(opp: Opportunity, now: datetime) -> int:
     return max(1, min(minutes + 1, _MAX_PRIORITY))
 
 
+async def held_portals(services: JobServices) -> frozenset[str]:
+    """Portals whose adapter is degraded (R4): a run sends at most one job to each."""
+    health = services.adapter_health
+    return await health.degraded_portals() if health is not None else frozenset[str]()
+
+
+def one_per_held_portal(opps: Sequence[Opportunity], held: frozenset[str]) -> list[Opportunity]:
+    """``opps`` in order, keeping only the first job of each held portal: that one
+    tests whether the portal works again, the others wait (R4)."""
+    tested: set[str] = set()
+    kept: list[Opportunity] = []
+    for opp in opps:
+        portal = opp.posting.apply_route.portal.value
+        if portal in held:
+            if portal in tested:
+                continue
+            tested.add(portal)
+        kept.append(opp)
+    return kept
+
+
 async def due_opportunities(
     services: JobServices, member_id: MemberId, limit: int
 ) -> list[Opportunity]:
@@ -214,21 +235,8 @@ async def due_opportunities(
             break
         offset += _DUE_PAGE
     candidates.sort(key=posted_at, reverse=True)
-    health = services.adapter_health
-    held = await health.degraded_portals() if health is not None else frozenset[str]()
-    tested: set[str] = set()
-    due: list[Opportunity] = []
-    for opp in candidates:
-        portal = opp.posting.apply_route.portal.value
-        if portal in tested:
-            continue  # held: one job a run tests the portal, the others wait
-        if (await ledger.get(member_id, opp.id)).due(now):
-            if portal in held:
-                tested.add(portal)
-            due.append(opp)
-            if len(due) == limit:
-                break
-    return due
+    ready = [opp for opp in candidates if (await ledger.get(member_id, opp.id)).due(now)]
+    return one_per_held_portal(ready, await held_portals(services))[:limit]
 
 
 def run_id_for(member_id: MemberId, module: ScheduledModule, scheduled_at: datetime) -> str:

@@ -101,7 +101,15 @@ from snoozehire.profile.importer import ImportResult
 from snoozehire.profile.readers import SourceLine
 from snoozehire.server.keepawake import KeepAwakeController
 from snoozehire.spine.revive import revive_answerable
-from snoozehire.spine.runtime import MODULE_FOR, JobTicket, ScheduledModule, Ticker, run_id_for
+from snoozehire.spine.runtime import (
+    MODULE_FOR,
+    JobTicket,
+    ScheduledModule,
+    Ticker,
+    held_portals,
+    one_per_held_portal,
+    run_id_for,
+)
 from snoozehire.spine.self_heal import heal_parked
 from snoozehire.spine.workflow import JobRunStatus
 from snoozehire.store.db import Database
@@ -427,6 +435,8 @@ class EngineRunController:
         await revive_answerable(self._engine.services, member_id)  # answerable by now
         await heal_parked(self._engine.services, member_id)  # dead postings, engine faults
         due = await store.list_for_member(member_id, states=_APPLY_STATES, parked=False)
+        # Run now skips the cap and pacing, but never a held portal (R4).
+        due = one_per_held_portal(due, await held_portals(self._engine.services))
         await self._ticker.log_open(member_id, run_id, ScheduledModule.APPLY, jobs=len(due))
         for opp in due:
             if not await self._run_one(member_id, opp.id, run_id):

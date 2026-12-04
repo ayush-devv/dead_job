@@ -34,7 +34,7 @@ from snoozehire.spine.apply import (
     adapter_health,
     allowed_hosts,
 )
-from snoozehire.spine.runtime import due_opportunities
+from snoozehire.spine.runtime import due_opportunities, one_per_held_portal
 from snoozehire.spine.services import AdapterHealth
 from snoozehire.spine.workflow import JobRunStatus, JobWorkflow
 from snoozehire.store.db import Database
@@ -261,6 +261,16 @@ async def test_a_held_portal_gets_one_job_a_run(h: Harness, sample_posting: JobP
 
     health.degraded.clear()  # the test job went through: the hold lifts
     assert len(await due_opportunities(services, ASHA, 10)) == 5
+
+
+def test_run_now_keeps_one_job_of_a_held_portal(sample_posting: JobPosting) -> None:
+    """The console's Run now skips the cap and pacing, but not the hold (R4)."""
+    opps = [
+        Opportunity.model_construct(id=f"opp-{n}", posting=_posting(sample_posting, n))
+        for n in range(3)
+    ]
+    assert one_per_held_portal(opps, frozenset({"testbed"})) == opps[:1]
+    assert one_per_held_portal(opps, frozenset({"workday"})) == opps
 
 
 async def test_a_run_the_kill_switch_cut_short_is_stopped_not_a_failure(
