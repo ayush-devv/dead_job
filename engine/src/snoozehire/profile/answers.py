@@ -444,7 +444,7 @@ class ProfileAnswerProvider:
         # not stop the rule that picks "Full work rights" (seen live, a regression).
         if own_answer is not None and fit_answer(own_answer[1], question) is not None:
             return own_answer
-        contact = self._contact_value(key)
+        contact = self._contact_value(key) or self._contact_value(contact_key(text) or "")
         # A Yes / No question about a contact detail ("current location should be
         # <city>", keyed "city" by the adapter) asks about the value, not for it: the
         # field rules below answer it. Seen live: the city fit neither option, so parked.
@@ -512,6 +512,12 @@ class ProfileAnswerProvider:
         role = current_role_answer(question, key, self.fact_bank)
         if role is not None:
             return AnswerSource.FACT_BANK, role
+        before = worked_there_answer(question, self.fact_bank)
+        if before is not None:
+            return AnswerSource.FACT_BANK, before
+        adult = minimum_age_answer(question, self.fact_bank)
+        if adult is not None:
+            return AnswerSource.FACT_BANK, adult
         if self._commutes_to_a_target_city(question.text):
             return AnswerSource.STANDING_ANSWER, True
         now = self._starts_now(question.text)
@@ -797,6 +803,89 @@ _CURRENT_TITLE = re.compile(
     re.IGNORECASE,
 )
 _PRESENT = frozenset({"", "present", "current", "now"})
+
+_CONTACT_WORDINGS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"^(?:legal |your )?(?:given names?(?:\(s\))?|first names?|forenames?)$"),
+        "first_name",
+    ),
+    (re.compile(r"^(?:legal |your )?(?:family name|surname|last name)$"), "last_name"),
+    (re.compile(r"^(?:legal |your )?full name$|^name$|^your name$"), "full_name"),
+    (
+        re.compile(
+            r"^(?:primary |mobile |cell |contact |your )?(?:phone|mobile)(?: number| no\.?)?$"
+        ),
+        "phone",
+    ),
+    (re.compile(r"^(?:e-?mail|email address|your email)$"), "email"),
+)
+
+
+def contact_key(text: str) -> str | None:
+    """The contact field a bare label asks for, by the site's own wording ("Given
+    Name(s)", "Family Name", "Phone Number"). Seen live: the model looked these up by
+    the page's label, not the adapters' canonical keys, and three jobs parked as if the
+    profile had no name or phone. Only a whole label matches: "Emergency contact phone"
+    or "Manager's name" is not the member's."""
+    label = " ".join(text.split()).strip(" :*?").casefold()
+    for pattern, key in _CONTACT_WORDINGS:
+        if pattern.match(label):
+            return key
+    return None
+
+
+_WORKED_THERE = re.compile(
+    r"\b(?:have|did|were)\s+you\b.*?\b(?:employed|worked|hired|been an? employee)\b.*?"
+    r"\b(?:by|at|in|for|with)\s+(?P<org>[^?]+?)(?:\s+or (?:any of )?(?:its|their) .*)?\??$"
+    r"|\b(?:are|were) you an? (?:former|ex|previous)[- ](?P<org2>.+?) employee\b",
+    re.IGNORECASE,
+)
+_ORG_NOISE = re.compile(
+    r"\b(?:inc|ltd|llc|limited|corp|corporation|group|plc|pvt|private|the)\b\.?", re.I
+)
+
+
+def _org(name: str) -> str:
+    return " ".join(_ORG_NOISE.sub(" ", name.casefold()).replace(",", " ").split())
+
+
+def worked_there_answer(question: ScreeningQuestion, fact_bank: FactBank | None) -> bool | None:
+    """ "Have you previously been employed by <Company>?" / "Are you a former <Company>
+    employee?": Yes exactly when a role in the fact bank was at that company, else No.
+    None without roles in the fact bank (then it is asked). Seen live: three jobs parked
+    on it though the resume lists every employer."""
+    if fact_bank is None or not _yes_no(question.options or ["Yes", "No"]):
+        return None
+    match = _WORKED_THERE.search(" ".join(question.text.split()))
+    if match is None:
+        return None
+    org = _org(match.group("org") or match.group("org2") or "")
+    roles = [item for item in fact_bank.items if item.kind is FactKind.ROLE]
+    if not org or not roles:
+        return None
+    for item in roles:
+        company = _org(item.text.rpartition(",")[2])
+        if company and (company in org or org in company):
+            return True
+    return False
+
+
+_MIN_AGE = re.compile(
+    r"\b(?:at least|over|older than|above)\s+(?P<n>1[6-9]|2[01])\b(?:\s*\+)?(?:\s*years?)?"
+    r"|\b(?P<m>1[6-9]|2[01])\s*(?:years?(?: of age)?|yrs?)?\s*(?:or|and) (?:older|above|over)\b",
+    re.IGNORECASE,
+)
+
+
+def minimum_age_answer(question: ScreeningQuestion, fact_bank: FactBank | None) -> bool | None:
+    """ "Are you at least 16 / 18 years of age?": Yes for a member whose fact bank shows a
+    completed degree or a job (an adult), at most 21 years asked. None otherwise."""
+    if fact_bank is None or not _MIN_AGE.search(question.text):
+        return None
+    if not re.search(r"\bage\b|\bold(?:er)?\b|\byears?\b", question.text, re.IGNORECASE):
+        return None
+    adult = any(item.kind in {FactKind.ROLE, FactKind.EDUCATION} for item in fact_bank.items)
+    return True if adult else None
 
 
 def current_role(fact_bank: FactBank | None) -> tuple[str, str] | None:
