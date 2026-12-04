@@ -515,6 +515,12 @@ class ScheduleConfig(ContractModel):
     mail_monitor: str = "*/45 * * * *"
     linkedin_inbox: str = "0 9,13,18,22 * * *"
     follow_ups: str = "0 10 * * *"
+    human_todo: str = Field(
+        default="0 8 * * *",
+        description="The daily 5-minute to-do: one notification listing what only the "
+        "member can do (CAPTCHAs, sign-ins, unconfirmed submits, sites to approve); none "
+        "when the list is empty. Sent outside the run window too.",
+    )
 
     @field_validator("*")
     @classmethod

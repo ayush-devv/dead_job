@@ -69,6 +69,7 @@ class ScheduledModule(StrEnum):
     MAIL_MONITOR = "mail_monitor"
     LINKEDIN_INBOX = "linkedin_inbox"
     FOLLOW_UPS = "follow_ups"
+    HUMAN_TODO = "human_todo"
 
 
 MODULE_FOR: dict[ScheduledModule, ModuleName] = {
@@ -79,6 +80,7 @@ MODULE_FOR: dict[ScheduledModule, ModuleName] = {
     ScheduledModule.MAIL_MONITOR: ModuleName.MONITOR,
     ScheduledModule.LINKEDIN_INBOX: ModuleName.INBOX,
     ScheduledModule.FOLLOW_UPS: ModuleName.OUTREACH,
+    ScheduledModule.HUMAN_TODO: ModuleName.MONITOR,
 }
 """Which pausable module (H7) each schedule belongs to."""
 
@@ -153,6 +155,9 @@ _DUE_PAGE = 200
 
 _FINDS_JOBS = frozenset({ScheduledModule.DISCOVERY, ScheduledModule.FRESH_JOBS})
 """Searches after which applying starts at once when they found eligible jobs."""
+
+_ANY_HOUR = frozenset({ScheduledModule.HUMAN_TODO})
+"""Ticks that run outside the run window: the morning to-do only notifies the member."""
 
 
 def _new_eligible(report: object) -> int:
@@ -346,7 +351,9 @@ class Ticker:
                 status="stopped",
                 detail=f"paused: {paused.value}",
             )
-        if not window_open(self._s.config.get(member_id), self._s.clock()):
+        if module not in _ANY_HOUR and not window_open(
+            self._s.config.get(member_id), self._s.clock()
+        ):
             return ModuleTickReport(
                 member_id=member_id,
                 module=module,

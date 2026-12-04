@@ -403,3 +403,43 @@ def test_a_question_skipped_on_naukri_is_answered_once_for_next_time(
     found = bank.find("Describe your favourite side project in one line")
     assert found is not None
     assert "side project" not in client.get("/attention").text
+
+
+def test_the_daily_todo_is_shown_first(env: Env, laptop: TestClient) -> None:
+    """The morning to-do (spine/todo.py) heads Needs attention: CAPTCHA with its link,
+    sign-in with the exact command."""
+    seed(
+        env.store,
+        "asha",
+        "SDE I",
+        "Globex",
+        state=LifecycleState.PREPARED,
+        url="https://careers.globex.example/jobs/1",
+        parked=ParkInfo(reason=ParkReason.CAPTCHA, detail="a CAPTCHA"),
+    )
+    seed(
+        env.store,
+        "asha",
+        "SDE II",
+        "Initech",
+        state=LifecycleState.PREPARED,
+        url="https://initech.example/jobs/2",
+        parked=ParkInfo(reason=ParkReason.SIGN_IN_REQUIRED, detail="sign in"),
+    )
+    page = laptop.get("/attention").text
+    assert "Your 5-minute to-do" in page
+    assert page.index("Your 5-minute to-do") < page.index("Globex · SDE I")
+    assert 'href="https://careers.globex.example/jobs/1"' in page
+    assert "snoozehire vault account add initech.example --email &lt;your sign-in email&gt;" in page
+
+
+def test_no_todo_when_nothing_is_human_only(env: Env, laptop: TestClient) -> None:
+    seed(
+        env.store,
+        "asha",
+        "SDE I",
+        "Globex",
+        state=LifecycleState.PREPARED,
+        parked=ParkInfo(reason=ParkReason.STUCK, detail="loop"),
+    )
+    assert "Your 5-minute to-do" not in laptop.get("/attention").text

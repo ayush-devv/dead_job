@@ -290,8 +290,9 @@ _SCHEDULE_FOR: dict[ModuleName, ScheduledModule] = {
     module: scheduled
     for scheduled, module in MODULE_FOR.items()
     # The fresh-jobs run also belongs to discovery (one pause stops both), but "run
-    # discovery now" is the full search.
-    if scheduled is not ScheduledModule.FRESH_JOBS
+    # discovery now" is the full search. The morning to-do pauses with the monitor, but
+    # "run the monitor now" reads mail.
+    if scheduled not in {ScheduledModule.FRESH_JOBS, ScheduledModule.HUMAN_TODO}
 }
 
 
