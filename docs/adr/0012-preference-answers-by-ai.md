@@ -37,6 +37,24 @@ to `qa_bank.json` by hand. Other parks were preference questions with no saved a
 5. **Fail closed.** A driver error, timeout, invalid output, a slot that was not offered or
    an answer that does not fit the field gives no answer, and the job parks.
 
+6. **Saved answers in the form's words** (amendment, 5 December 2026). A saved text answer
+   that matches no option as saved (seen live: "LinkedIn" against "Job Board" and "Social
+   Network"; "Software Engineering" against "Backend Development" and "Full Stack
+   Development") is first fitted in code to the one option that holds all its words, or
+   whose words are all in it ("Engineering" for "Software Engineering"); one shared word
+   never counts. Otherwise one cheap, tool-less step (`answer_option.v1`) sees the
+   question, the options and **the saved answer itself** and returns one offered option
+   or nothing. The choice is saved under its own key (`<question key> => <answer key>`)
+   with `origin: ai_chosen` and `review: true`; the member's own answer is untouched, and
+   the next form with that option needs no model call. Sensitive questions (EEO and
+   personal data, work rights, pay; `is_sensitive`) are never fitted this way and their
+   saved answers never reach this step.
+7. **Industry and function of a past role** (amendment, 5 December 2026). "Which industry
+   or function was this job" is answered as a preference from that role's title and
+   employer in the fact bank, only when the question names the employer (or says
+   "current", or the member has one role); with several roles and none named it parks,
+   so one job's answer never fills another's. The answer is saved per employer wording.
+
 ## Consequences
 - **Good:** fewer `needs_answer` parks. The bank learns aliases itself. Every answer typed
   is still traced to the member's data or to a recorded `lookup_answer` result.

@@ -73,10 +73,13 @@ __all__ = [
     "EEO_IF_REQUIRED_SUFFIX",
     "FIELD_SLOTS",
     "ProfileAnswerProvider",
+    "closest_option",
     "consent_option",
     "current_role",
     "current_role_answer",
     "fit_answer",
+    "is_sensitive",
+    "option_map_key",
 ]
 
 DEFAULT_SKILL_YEARS = "default_skill_years"
@@ -145,6 +148,17 @@ _DECLINE = (
     "not specified",
     "decline to answer",
 )
+
+
+_OPTION_FITTED = frozenset(
+    {
+        AnswerSource.STANDING_ANSWER,
+        AnswerSource.QA_BANK,
+        AnswerSource.MAPPED,
+        AnswerSource.AI_CHOSEN,
+    }
+)
+"""Sources whose saved text answer may be fitted to the option that means it."""
 
 
 def _norm(text: str) -> str:
@@ -288,6 +302,77 @@ def fit_answer(value: AnswerValue, question: ScreeningQuestion) -> AnswerValue |
     return text
 
 
+_SENSITIVE = re.compile(
+    r"\b(?:gender|sex|sexual|race|racial|ethnic\w*|disab\w*|veteran|military|religio\w*|"
+    r"caste|pronoun\w*|marital|pregnan\w*|age|date of birth|dob|criminal|convict\w*|felony|"
+    r"citizen\w*|nationalit\w*|visas?|sponsor\w*|authori[sz]\w*|right to work|work permit|"
+    r"salary|ctc|pay|compensation)\b",
+    re.IGNORECASE,
+)
+"""Questions whose option is never fitted by closeness, only taken as saved (EEO and
+personal data, work rights, pay): a near option there is a different answer."""
+
+_STOP = frozenset({"a", "an", "and", "or", "the", "of", "in", "for", "to", "on", "at", "via"})
+_NEGATING = frozenset({"not", "no", "non", "never", "without", "other", "others"})
+_OPTION_MAP = " => "
+"""Joins a question key and a saved answer in the key of an option mapping (see
+:func:`option_map_key`); never part of a question key, which keeps letters, digits,
+``+``, ``#`` and single spaces only."""
+
+
+def is_sensitive(question: ScreeningQuestion) -> bool:
+    """True for a question whose saved answer must match an option as saved (never by
+    closeness, never by the model's choice): EEO and personal data, work rights, pay."""
+    text = question.text
+    return (
+        bool(_SENSITIVE.search(text))
+        or classify(text) is not None
+        or (match_field(text, country_in(text)) is FieldKey.EEO)
+    )
+
+
+def option_map_key(question: str, value: AnswerValue) -> str:
+    """The Q&A-bank key under which the option chosen for ``value`` (the member's saved
+    answer to ``question``) is kept, so the next form with that question reuses it."""
+    return f"{question_key(question)}{_OPTION_MAP}{question_key(str(value))}"
+
+
+def _content(text: str) -> frozenset[str]:
+    return frozenset(t for t in _norm(text).split() if t not in _STOP)
+
+
+def closest_option(value: AnswerValue, options: Sequence[str]) -> str | None:
+    """The one option that holds the saved ``value`` by its words, when none matches it
+    as saved: an option with every word of the answer ("Social Media - LinkedIn" for
+    "LinkedIn"), else an option all of whose words are in the answer ("Engineering" for
+    "Software Engineering"). None when no option or several do, for Yes / No, a number
+    or a decline, and when the option negates or adds "other": one shared word ("Software
+    Engineering" and "Engineering Management") is never enough."""
+    if not isinstance(value, str):
+        return None
+    text = _norm(value)
+    if (
+        not text
+        or text in {_norm(w) for w in (*_YES, *_NO)}
+        or any(ch.isdigit() for ch in text)
+        or text in {_norm(d) for d in _DECLINE}
+    ):
+        return None
+    wanted = _content(value)
+    if not wanted:
+        return None
+    named = [(o, _content(o)) for o in options]
+    named = [(o, words) for o, words in named if words and not (words & _NEGATING) - wanted]
+    holds = [o for o, words in named if wanted <= words]
+    within = [o for o, words in named if words <= wanted]
+    for hits in (holds, within):
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None
+    return None
+
+
 class ProfileAnswerProvider:
     """One member's :class:`~snoozehire.contracts.resume.AnswerProvider` (ON8, BF11).
 
@@ -335,7 +420,71 @@ class ProfileAnswerProvider:
         # When the best source does not fit the field, ask: never fall through to a
         # weaker source or pick an option at random (BF11).
         fitted = fit_answer(value, question)
-        return None if fitted is None else Answer(value=fitted, source=source, question_key=key)
+        if fitted is not None:
+            return Answer(value=fitted, source=source, question_key=key)
+        if not self._fits_by_option(question, source, value):
+            return None
+        mapped = self.saved_option(question, value, country)
+        if mapped is not None:
+            return mapped
+        near = closest_option(value, question.options)
+        return None if near is None else Answer(value=near, source=source, question_key=key)
+
+    @staticmethod
+    def _fits_by_option(question: ScreeningQuestion, source: AnswerSource, value: object) -> bool:
+        """A saved text answer to a dropdown or radio question that is not sensitive: it
+        may be fitted to the option that means it (seen live: "LinkedIn" saved for "How
+        did you hear about us?" against "Job Board" and "Social Network")."""
+        return (
+            source in _OPTION_FITTED
+            and isinstance(value, str)
+            and question.field_type in {FieldType.SELECT, FieldType.RADIO}
+            and bool(question.options)
+            and not is_sensitive(question)
+        )
+
+    def unfitted(self, question: ScreeningQuestion, *, country: str | None = None) -> str | None:
+        """The member's saved text answer to ``question`` when no offered option matches
+        it (as saved, by a kept mapping or by its words) and the question may be fitted
+        (see :meth:`_fits_by_option`); else None. The model may then choose the option
+        that means it (:mod:`.slots`)."""
+        question = plain_question(question)
+        key = question.key or question_key(question.text)
+        country = (country or self.profile.contact.country or "").upper() or None
+        candidate = self._candidate(question, key, country)
+        if candidate is None:
+            return None
+        source, value = candidate
+        if fit_answer(value, question) is not None or not self._fits_by_option(
+            question, source, value
+        ):
+            return None
+        if self.saved_option(question, value, country) is not None:
+            return None
+        if closest_option(value, question.options) is not None:
+            return None
+        return value if isinstance(value, str) else None
+
+    def saved_option(
+        self, question: ScreeningQuestion, value: AnswerValue, country: str | None
+    ) -> Answer | None:
+        """The option kept for ``value`` on this question (:func:`option_map_key`), when
+        the form offers it."""
+        entry = self.qa_bank.get(option_map_key(question.text, value), country)
+        if entry is None:
+            return None
+        fitted = fit_answer(entry.answer, question)
+        if fitted is None:
+            return None
+        self.qa_bank.record_use(entry)
+        source = (
+            AnswerSource.AI_CHOSEN
+            if entry.origin is QaOrigin.AI_CHOSEN and entry.review
+            else AnswerSource.QA_BANK
+        )
+        return Answer(
+            value=fitted, source=source, question_key=question.key or question_key(question.text)
+        )
 
     def learn(
         self,
@@ -358,7 +507,9 @@ class ProfileAnswerProvider:
         country = (country or self.profile.contact.country or "").upper() or None
         slots: dict[str, str] = {}
         saved = [
-            e for e in self.qa_bank.entries() if e.alias_of is None and e.country in {None, country}
+            e
+            for e in self.qa_bank.entries()
+            if e.alias_of is None and e.country in {None, country} and _OPTION_MAP not in e.key
         ]
         for entry in sorted(saved, key=lambda e: -e.times_used)[:_MAX_QA_SLOTS]:
             slots[f"qa:{entry.key}"] = entry.question
