@@ -62,6 +62,9 @@ class WorkdayAdapter(MultiStepAdapter):
         r"^(save (and|&) continue|next|continue)$", re.I
     )
 
+    load_wait_s: ClassVar[float] = 25.0
+    """Seen live: after "Apply Manually" the sign-in step showed only a loading spinner
+    for more than five seconds, and the job parked as "no Next or Submit control"."""
     start_wait_s: ClassVar[float] = 15.0
     """How long the job page may take to draw its Apply button (Workday renders late)."""
     _POLL_S: ClassVar[float] = 0.5
@@ -96,6 +99,23 @@ class WorkdayAdapter(MultiStepAdapter):
                 return False
             if waited >= self.start_wait_s:
                 return False
+            await asyncio.sleep(self._POLL_S)
+            waited += self._POLL_S
+
+    async def _loaded_step(self, ctx: ApplyContext) -> str:
+        """As the base, but a shown sign-in or create-account form also counts as loaded
+        (it has no Next or Submit control)."""
+        waited = 0.0
+        while True:
+            html = await self.page_html(ctx)
+            soup = soup_of(html)
+            password = soup.select_one(f"input[{_AUTOMATION}=password]")
+            if password is not None and not is_hidden(password):
+                return html
+            if await self.submit_target(ctx) is not None or await self.next_target(ctx, html):
+                return html
+            if waited >= self.load_wait_s:
+                return html
             await asyncio.sleep(self._POLL_S)
             waited += self._POLL_S
 
