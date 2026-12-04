@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -262,3 +263,36 @@ async def test_a_canary_that_went_through_lets_the_next_job_run(
         await h.store.transition("asha", canary, state, reason="test", actor="engine")
     [following] = await heal_parked(h.services(), "asha")
     assert {canary, following} == set(jobs)
+
+
+_BUDGET_PARK = (
+    "retried 4 times; last error: linkedin_budget_exhausted: LinkedIn daily action budget "
+    "exhausted: linkedin_actions_per_day: used 400 of 400"
+)
+
+
+async def test_a_daily_budget_park_waits_for_the_next_day(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    """Seen live: LinkedIn jobs parked for good when the daily action budget ran out."""
+    opp = await h.eligible(sample_posting)
+    parked_at = h.clock.now
+    info = ParkInfo(reason=ParkReason.OTHER, detail=_BUDGET_PARK, step="apply", parked_at=parked_at)
+    await h.store.park("asha", opp.id, info)
+
+    assert await heal_parked(h.services(), "asha") == []  # same day: the budget is still spent
+    h.clock.now = parked_at + timedelta(days=1)
+    assert await heal_parked(h.services(), "asha") == [opp.id]
+    assert (await h.state(opp.id)).parked is None
+
+
+async def test_other_bf9_parks_are_not_retried_as_budgets(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    opp = await h.eligible(sample_posting)
+    detail = "retried 4 times; last error: adapter_error: navigation failed"
+    await h.store.park(
+        "asha", opp.id, ParkInfo(reason=ParkReason.OTHER, detail=detail, parked_at=h.clock.now)
+    )
+    h.clock.now = h.clock.now + timedelta(days=1)
+    assert await heal_parked(h.services(), "asha") == []

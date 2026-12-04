@@ -200,6 +200,9 @@ async def heal_parked(services: JobServices, member_id: MemberId) -> list[Opport
             if await _close_dead(services, member_id, opp):
                 settled.append(opp.id)
                 continue
+            if await _retry_daily_budget(services, member_id, opp):
+                settled.append(opp.id)
+                continue
             portal = _portal_of(opp)
             if portal in held:
                 continue
@@ -209,6 +212,29 @@ async def heal_parked(services: JobServices, member_id: MemberId) -> list[Opport
         except Exception:
             _log.warning("could not settle the parked job %s", opp.id, exc_info=True)
     return settled
+
+
+_DAILY_BUDGET_ERRORS = ("linkedin_budget_exhausted", "naukri_budget_exhausted")
+"""BF9 park details whose last error was a daily site budget: a quota, not a fault."""
+
+
+async def _retry_daily_budget(services: JobServices, member_id: MemberId, opp: Opportunity) -> bool:
+    """Unpark a job parked because a daily site budget (LinkedIn's actions) ran out,
+    once a new day has begun. Seen live: ten LinkedIn jobs were retried within the day,
+    met the same used-up budget each time and stayed parked for good, though the budget
+    renews every day. Never raises a budget (S1): the job waits for the new day's one."""
+    info = opp.parked
+    if info is None or not _settleable(opp) or info.reason is not ParkReason.OTHER:
+        return False
+    if not any(code in info.detail for code in _DAILY_BUDGET_ERRORS):
+        return False
+    if info.parked_at.date() >= services.clock().date():
+        return False
+    await services.store.unpark(
+        member_id, opp.id, resolution="a new day: the daily site budget renewed"
+    )
+    _log.info("retrying %s: its daily site budget renewed", opp.id)
+    return True
 
 
 def _portal_of(opp: Opportunity) -> str:
