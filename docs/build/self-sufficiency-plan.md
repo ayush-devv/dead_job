@@ -48,7 +48,8 @@ run, without breaking QA1 ("zero fabricated facts") or BF11 ("never guess").
 
 - **Default answers for preference questions** (e.g. "willing to relocate", "open to
   shifts", "expected CTC") from a declared policy instead of parking. This changes BF11 and
-  needs the member's go-ahead.
+  needs the member's go-ahead. **Decided 2026-12-04: AI chooses preference answers,
+  facts are never guessed ([ADR-0012](../adr/0012-preference-answers-by-ai.md)).**
 
 ## Stays human
 

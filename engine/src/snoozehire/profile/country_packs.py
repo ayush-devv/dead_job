@@ -73,7 +73,9 @@ _COMMON: tuple[tuple[FieldKey, re.Pattern[str]], ...] = (
     (
         FieldKey.NOTICE_PERIOD,
         re.compile(
-            r"\b(notice period|serving notice|how soon can you (join|start)|earliest (start|joining) date|join within)\b",
+            r"\b(notice period|serving notice|how soon can you (join|start)|earliest (start|joining) date|join within)\b"
+            # Seen live: "In how many days can you join us?" parked a job.
+            r"|\b(in )?how many days (can|will|would) you (be able to )?(join|start)\b",
             re.I,
         ),
     ),

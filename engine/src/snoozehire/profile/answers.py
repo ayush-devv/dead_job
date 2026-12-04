@@ -18,6 +18,13 @@ the offered options, a number must be numeric, a text must fit ``max_length``. I
 anything is uncertain the provider returns **None** and the caller parks the job as
 ``needs_answer``; it never guesses (BF11). :meth:`learn` saves a new answer so the
 question is asked only once (ON8).
+
+A Q&A-bank entry learnt by ``lookup_answer`` (ADR-0012) may be a wording **alias** of
+another answer slot (``alias_of``: ``qa:<key>``, ``standing:<key>`` or ``field:<name>``,
+see :data:`FIELD_SLOTS`); it is resolved at lookup time, so it follows the member's
+current answer, and answers with source ``MAPPED``. :meth:`ProfileAnswerProvider.slot_catalogue`
+and :meth:`ProfileAnswerProvider.answer_from_slot` serve the model step that maps a new
+wording to a slot (:mod:`.slots`).
 """
 
 from __future__ import annotations
@@ -40,6 +47,7 @@ from snoozehire.contracts.resume import (
     FieldType,
     Profile,
     QaEntry,
+    QaOrigin,
     ScreeningQuestion,
 )
 from snoozehire.scoring.terms import Vocabulary, canonical_skill, find_terms
@@ -63,6 +71,7 @@ __all__ = [
     "COMMUTE_TO_TARGET_CITIES",
     "DEFAULT_SKILL_YEARS",
     "EEO_IF_REQUIRED_SUFFIX",
+    "FIELD_SLOTS",
     "ProfileAnswerProvider",
     "consent_option",
     "current_role",
@@ -82,6 +91,25 @@ offers one, "prefer not to say" is still chosen."""
 COMMUTE_TO_TARGET_CITIES = "commute_to_target_cities"
 """Standing answer the member may set ("Yes"): answer Yes to commuting or working from
 the office when the question names only cities the member searches in."""
+
+FIELD_SLOTS: dict[str, str] = {
+    "notice_period": "What is your notice period?",
+    "start_now": "Can you start immediately?",
+    "total_experience": "How many years of total professional experience do you have?",
+    "current_pay": "What is your current CTC?",
+    "expected_pay": "What is your expected CTC?",
+    "relocation": "Are you willing to relocate?",
+    "current_city": "What is your current city?",
+    "current_company": "Current company",
+    "current_title": "Current job title",
+}
+"""Answer slots derived from the profile and fact bank (``field:<name>``), by a wording
+the rules below answer. A slot is asked with the new question's field type and options,
+so the answer is shaped for the form ("Immediately", "3-5 years")."""
+
+_MAX_DEPTH = 2
+"""Alias hops followed at most (an alias of an alias); more is refused, never looped."""
+_MAX_QA_SLOTS = 150
 
 _WORK_RIGHTS = re.compile(r"\bwork(?:ing)? rights?\b", re.IGNORECASE)
 
@@ -174,14 +202,17 @@ def _option_for(value: AnswerValue, options: Sequence[str]) -> str | None:
     return None
 
 
-_SPAN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|\u2013|to)\s*(\d+(?:\.\d+)?)")
+_UNIT = r"(?:\s*(?:years?|yrs?)\b)?"
+_SPAN = re.compile(rf"(\d+(?:\.\d+)?){_UNIT}\s*(?:-|\u2013|to)\s*(\d+(?:\.\d+)?)")
 _AT_LEAST = re.compile(r"(\d+(?:\.\d+)?)\s*\+|(?:more than|above|over|at least)\s*(\d+(?:\.\d+)?)")
 _BELOW = re.compile(r"(?:less than|under|below|<)\s*(\d+(?:\.\d+)?)")
+_SINGLE = re.compile(r"\s*(\d+)\s*(?:years?|yrs?)?\s*", re.IGNORECASE)
 
 
 def _bounds(option: str) -> tuple[float, float] | None:
-    """The half-open range ``[low, high)`` an option like "1-2 Years", "5+" or "Less
-    than 1 year" names, or None. Only options with exactly one number shape count."""
+    """The half-open range ``[low, high)`` an option like "1-2 Years", "3 Years - 5
+    Years", "5+", "Less than 1 year" or a single whole year ("4 Years": ``[4, 5)``) names,
+    or None. Only options with exactly one number shape count."""
     text = option.casefold()
     found: list[tuple[float, float]] = []
     for match in _SPAN.finditer(text):
@@ -190,6 +221,11 @@ def _bounds(option: str) -> tuple[float, float] | None:
         found.append((float(match.group(1) or match.group(2)), math.inf))
     for match in _BELOW.finditer(text):
         found.append((0.0, float(match.group(1))))
+    if not found and (single := _SINGLE.fullmatch(text)) is not None:
+        # Seen live: a "total years of experience" dropdown of "1 Year" ... "5+ Years"
+        # parked a job although the fact bank gives the years.
+        low = float(single.group(1))
+        found.append((low, low + 1))
     return found[0] if len(found) == 1 else None
 
 
@@ -313,10 +349,86 @@ class ProfileAnswerProvider:
         key = question.key or question_key(question.text)
         return self.qa_bank.add(question.text, value, country=country, overwrite=overwrite, key=key)
 
+    # ------------------------------------------------------------------ answer slots
+
+    def slot_catalogue(self, country: str | None = None) -> dict[str, str]:
+        """The answer slots a new wording may be mapped to (ADR-0012), slot -> question:
+        the member's saved Q&A wordings (not aliases), standing-answer keys, and the
+        :data:`FIELD_SLOTS` this profile can answer. Only questions, never answers."""
+        country = (country or self.profile.contact.country or "").upper() or None
+        slots: dict[str, str] = {}
+        saved = [
+            e for e in self.qa_bank.entries() if e.alias_of is None and e.country in {None, country}
+        ]
+        for entry in sorted(saved, key=lambda e: -e.times_used)[:_MAX_QA_SLOTS]:
+            slots[f"qa:{entry.key}"] = entry.question
+        for name in self.profile.standing_answers:
+            slots[f"standing:{name}"] = name.replace("_", " ")
+        for name, text in FIELD_SLOTS.items():
+            probe = ScreeningQuestion(text=text)
+            if self._candidate(probe, question_key(text), country, _MAX_DEPTH) is not None:
+                slots[f"field:{name}"] = text
+        return slots
+
+    def answer_from_slot(
+        self, slot: str, question: ScreeningQuestion, *, country: str | None = None
+    ) -> Answer | None:
+        """The member's answer in ``slot``, fitted to ``question``'s field (source
+        ``MAPPED``), or None when the slot is empty or its answer does not fit (BF11)."""
+        question = plain_question(question)
+        key = question.key or question_key(question.text)
+        country = (country or self.profile.contact.country or "").upper() or None
+        value = self.slot_value(slot, question, country)
+        fitted = None if value is None else fit_answer(value, question)
+        if fitted is None:
+            return None
+        return Answer(value=fitted, source=AnswerSource.MAPPED, question_key=key)
+
+    def slot_value(
+        self, slot: str, question: ScreeningQuestion, country: str | None, depth: int = 0
+    ) -> AnswerValue | None:
+        """The raw answer held by ``slot`` for ``question`` (see :meth:`slot_catalogue`)."""
+        if depth > _MAX_DEPTH:
+            return None
+        kind, _, name = slot.partition(":")
+        if kind == "standing":
+            return self.profile.standing_answers.get(name)
+        if kind == "qa":
+            target = self.qa_bank.get(name, country)
+            if target is None:
+                return None
+            if target.alias_of is not None:
+                return self.slot_value(target.alias_of, question, country, depth + 1)
+            return self.qa_bank.record_use(target).answer
+        if kind == "field" and name in FIELD_SLOTS:
+            text = FIELD_SLOTS[name]
+            asked = question.model_copy(update={"text": text, "key": ""})
+            found = self._candidate(asked, question_key(text), country, depth + 1)
+            return None if found is None else found[1]
+        return None
+
+    def _bank_answer(
+        self, entry: QaEntry, question: ScreeningQuestion, country: str | None, depth: int
+    ) -> tuple[AnswerSource, AnswerValue] | None:
+        """A Q&A-bank entry's answer: an alias resolved through its slot (``MAPPED``), an
+        AI-chosen one not yet confirmed as ``AI_CHOSEN``, else ``QA_BANK``."""
+        if entry.alias_of is not None:
+            value = self.slot_value(entry.alias_of, question, country, depth + 1)
+            if value is None:
+                return None
+            self.qa_bank.record_use(entry)
+            return AnswerSource.MAPPED, value
+        source = (
+            AnswerSource.AI_CHOSEN
+            if entry.origin is QaOrigin.AI_CHOSEN and entry.review
+            else AnswerSource.QA_BANK
+        )
+        return source, self.qa_bank.record_use(entry).answer
+
     # ------------------------------------------------------------------ sources
 
     def _candidate(
-        self, question: ScreeningQuestion, key: str, country: str | None
+        self, question: ScreeningQuestion, key: str, country: str | None, depth: int = 0
     ) -> tuple[AnswerSource, AnswerValue] | None:
         text = question.text
         standing = self.profile.standing_answers.get(key)
@@ -327,10 +439,11 @@ class ProfileAnswerProvider:
         # current-pay field, whose figure fits neither option, so the member's saved
         # "No" was never reached and the job stayed parked.
         own = self.qa_bank.get(question_key(text), country)
+        own_answer = None if own is None else self._bank_answer(own, question, country, depth)
         # Only when it fits this question's options: "Full" saved for "Work rights" must
         # not stop the rule that picks "Full work rights" (seen live, a regression).
-        if own is not None and fit_answer(own.answer, question) is not None:
-            return AnswerSource.QA_BANK, self.qa_bank.record_use(own).answer
+        if own_answer is not None and fit_answer(own_answer[1], question) is not None:
+            return own_answer
         contact = self._contact_value(key)
         # A Yes / No question about a contact detail ("current location should be
         # <city>", keyed "city" by the adapter) asks about the value, not for it: the
@@ -384,8 +497,9 @@ class ProfileAnswerProvider:
             if value is not None:
                 return value
         entry = self.qa_bank.find(text, country=country)
-        if entry is not None:
-            return AnswerSource.QA_BANK, self.qa_bank.record_use(entry).answer
+        found = None if entry is None else self._bank_answer(entry, question, country, depth)
+        if found is not None:
+            return found
         # Last: housekeeping answers that follow from the contact details (country,
         # phone country code, a mobile number's type) and the education and roles in the
         # fact bank; never over the member's own.

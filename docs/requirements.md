@@ -117,7 +117,7 @@ These are requirements. Each one adds to the FR it lists. We borrow **ideas only
 | BF8 | Fabrication check after tailoring: locked facts plus a banned-word check, with retries | ApplyPilot | C3 | must |
 | BF9 | Failure taxonomy: expired / retriable / permanent, with backoff. A scoring error is recorded as an error, never as fit = 0 | ApplyPilot | R3, H3 | should |
 | BF10 | **Q&A bank** with list, stats, export and import. A new question is asked once, then saved. Overwriting needs an explicit flag | ApplyPilot, GodsScion | ON8 | must |
-| BF11 | When the agent can't answer confidently, or the profile lacks the information, park the job. Never guess or answer randomly | GodsScion, naumov | ON8, S2 | must |
+| BF11 | When the agent can't answer confidently, or the profile lacks the information, park the job. Never guess or answer randomly. Amended by ADR-0012: preference questions (relocation, shifts, expected pay, ...) are answered by the AI and flagged for the member's review; facts are still never guessed | GodsScion, naumov | ON8, S2 | must |
 | BF12 | **Answer unit converters:** lakhs ↔ annual, monthly ↔ annual, notice days ↔ weeks/months, currencies | GodsScion | ON4 | must |
 | BF13 | **Work-authorization answering in order:** sponsorship → authorized → citizenship, per country, with phrase lists, used both for answering and as a hard filter | GodsScion, career-ops, job-ops | ON4, A4 | must |
 | BF14 | Skip rules: bad words in the JD or company "About" (with exceptions such as staffing firms), clearance required, title-exclude words, company blocklist | GodsScion, AIHawk, wodsuz | A4 | should |

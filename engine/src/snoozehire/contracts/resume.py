@@ -59,6 +59,7 @@ __all__ = [
     "Provenance",
     "ProvenanceStore",
     "QaEntry",
+    "QaOrigin",
     "QuestionKey",
     "Renderer",
     "ResumeArtifact",
@@ -152,6 +153,22 @@ class AnswerSource(StrEnum):
     DEFAULT = "default"
     JOB = "job"
     """A fact of the job itself, e.g. where the engine found it ("How did you hear...")."""
+    MAPPED = "mapped"
+    """A new wording mapped by the model to one of the member's existing answers (ADR-0012):
+    the value still comes from the member's own data."""
+    AI_CHOSEN = "ai_chosen"
+    """A preference question (never a fact) the model answered itself; saved to the Q&A
+    bank flagged for the member's review (ADR-0012)."""
+
+
+class QaOrigin(StrEnum):
+    """Who gave a Q&A-bank entry its answer (ADR-0012)."""
+
+    MEMBER = "member"
+    MAPPED = "mapped"
+    """A wording alias of another answer slot (``alias_of``), learnt from a lookup."""
+    AI_CHOSEN = "ai_chosen"
+    """A preference answer the model chose; ``review`` until the member confirms it."""
 
 
 class FabricationViolationKind(StrEnum):
@@ -583,6 +600,16 @@ class QaEntry(ContractModel):
     times_used: int = Field(default=0, ge=0)
     created_at: AwareDatetime = Field(default_factory=utc_now)
     updated_at: AwareDatetime = Field(default_factory=utc_now)
+    origin: QaOrigin = QaOrigin.MEMBER
+    alias_of: str | None = Field(
+        default=None,
+        description="For a learnt wording alias: the answer slot it maps to "
+        "('qa:<key>', 'standing:<key>' or 'field:<name>'), resolved at lookup time so the "
+        "alias follows the member's current answer (ADR-0012).",
+    )
+    review: bool = Field(
+        default=False, description="True until the member confirms an AI-chosen answer."
+    )
 
 
 # --------------------------------------------------------------------------- protocols

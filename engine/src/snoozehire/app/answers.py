@@ -18,6 +18,7 @@ from snoozehire.contracts.resume import (
     AnswerProvider,
     FactBankProvider,
     ProfileSource,
+    QaEntry,
     ScreeningQuestion,
 )
 from snoozehire.profile import (
@@ -140,3 +141,15 @@ class AnswerProviders:
     async def lookup(self, member_id: MemberId) -> AnswerProvider | None:
         """The ``lookup_answer`` provider factory (``snoozehire.profile.register_tools``)."""
         return await self.for_member(member_id).provider()
+
+    async def save_learned(self, member_id: MemberId, entry: QaEntry) -> None:
+        """Add an entry ``lookup_answer`` learnt (a wording alias or an AI-chosen
+        preference, ADR-0012) to the member's stored Q&A bank; one already saved for the
+        key is kept, never replaced (BF10)."""
+
+        def save() -> None:
+            bank = self._qa_banks.load(member_id)
+            if bank.insert(entry):
+                self._qa_banks.save(bank)
+
+        await asyncio.to_thread(save)
