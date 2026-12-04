@@ -18,6 +18,7 @@ import asyncio
 import dataclasses
 import re
 from typing import ClassVar
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
@@ -26,7 +27,15 @@ from snoozehire.contracts.adapters import ApplyContext
 from snoozehire.contracts.errors import AdapterError, FailureKind
 from snoozehire.contracts.jobs import ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.resume import AnswerValue
-from snoozehire.contracts.tools import ActAction, ActInput, CredentialField, FillCredentialInput
+from snoozehire.contracts.tools import (
+    ActAction,
+    ActInput,
+    CredentialField,
+    FillCredentialInput,
+    FillOtpInput,
+    FillOtpStatus,
+    OtpKind,
+)
 
 from .base import (
     FillProgress,
@@ -86,9 +95,33 @@ _EMAIL_CHOOSER = "SignInWithEmailButton"
 LinkedIn sign-in, which the engine never uses)."""
 
 
+_CREATE_LINK = f"button[{_AUTOMATION}=createAccountLink]"
+"""The sign-in form's "Don't have an account yet? Create Account" (outside the form)."""
+
+_EXISTING_ACCOUNT = "an existing account"
+"""What ``fill_credential`` says it typed for an account the site has confirmed; for a
+new one, or none kept yet, it says so instead (and the account must be created)."""
+
+_VERIFY_ALERT = re.compile(
+    r"verify your (?:e-?mail|account)|e-?mail has been sent|verification (?:e-?mail|link)", re.I
+)
+"""Workday's "An email has been sent to you. Please verify your account." (seen live)."""
+
+
 def _shown(soup: BeautifulSoup, css: str) -> Tag | None:
     """The first visible element matching ``css``."""
     return next((t for t in soup.select(css) if not is_hidden(t)), None)
+
+
+def _alerts(soup: BeautifulSoup) -> list[str]:
+    """The texts of the visible alerts and error messages."""
+    return [
+        " ".join(tag.get_text(" ").split())
+        for tag in soup.select(
+            f"[role=alert], [{_AUTOMATION}=errorMessage], [{_AUTOMATION}=alertMessage]"
+        )
+        if not is_hidden(tag) and tag.get_text(strip=True)
+    ]
 
 
 def _password_shown(soup: BeautifulSoup) -> bool:
@@ -206,6 +239,14 @@ class WorkdayAdapter(MultiStepAdapter):
 
     async def before_step(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
         """Sign in with the stored portal account, if the step asks for it (B5)."""
+        return await self._sign_in(ctx, html, switched=False, verified=False)
+
+    async def _sign_in(
+        self, ctx: ApplyContext, html: str, *, switched: bool, verified: bool
+    ) -> ParkInfo | None:
+        """Sign in, or create the account. ``switched``: the create-account form was
+        already opened from the sign-in form (it is never opened twice); ``verified``:
+        the account's emailed verification link was already opened this run."""
         soup = soup_of(html)
         if not _password_shown(soup) and _chooser_shown(soup):
             opened = await self._email_sign_in(ctx)
@@ -222,12 +263,13 @@ class WorkdayAdapter(MultiStepAdapter):
         terms = await self._account_terms(ctx, html)
         if terms is not None:
             return terms
+        creating = soup.select_one(f"input[{_AUTOMATION}=verifyPassword]") is not None
         email = soup.select_one(f"input[{_AUTOMATION}=email]")
         steps = (
             [(f"input[{_AUTOMATION}=email]", CredentialField.EMAIL)] if email is not None else []
         )
         steps.append((f"input[{_AUTOMATION}=password]", CredentialField.PASSWORD))
-        if soup.select_one(f"input[{_AUTOMATION}=verifyPassword]") is not None:
+        if creating:
             steps.append((f"input[{_AUTOMATION}=verifyPassword]", CredentialField.PASSWORD))
         for selector, credential in steps:
             result = await ctx.session.fill_credential(
@@ -240,10 +282,20 @@ class WorkdayAdapter(MultiStepAdapter):
                     action="sign in to this Workday portal, or store the account",
                     step="sign_in",
                 )
+            if (
+                credential is CredentialField.EMAIL
+                and not (creating or switched)
+                and _EXISTING_ACCOUNT not in result.detail
+                and _shown(soup, _CREATE_LINK)
+            ):
+                # Seen live (Qualys, Thomson Reuters): the step opened on Sign In for an
+                # account this tenant never had, so a new password was typed into the
+                # sign-in form. Only a confirmed account signs in; any other is made
+                # with the form's own "Create Account".
+                return await self._create_instead(ctx, verified=verified)
         # The form's own submit (live Workday hides it under a "click_filter" overlay that
         # takes the click). Seen live: matching the text "Sign In" pressed the page
         # header's Sign In instead of Create Account, and the form was never sent.
-        creating = soup.select_one(f"input[{_AUTOMATION}=verifyPassword]") is not None
         submit_id = "createAccountSubmitButton" if creating else "signInSubmitButton"
         if soup.select_one(f"[{_AUTOMATION}={submit_id}]") is not None:
             overlay = (
@@ -252,10 +304,21 @@ class WorkdayAdapter(MultiStepAdapter):
             )
             output = await act(ctx, ActInput(target=overlay, action=ActAction.CLICK))
             if not output.ok:
-                await act(
+                output = await act(
                     ctx, ActInput(target=_automation("button", submit_id), action=ActAction.CLICK)
                 )
-            return await self._signed_in(ctx, creating=creating)
+            if not output.ok:
+                # Seen live (Qualys, Thomson Reuters, Stryker): the sign-in overlay is
+                # labelled "Submit", which the submit gate never presses; the job then
+                # waited and parked as "did not go through: no message".
+                verb = "create account" if creating else "sign in"
+                return ParkInfo(
+                    reason=ParkReason.SIGN_IN_REQUIRED,
+                    detail=f"Workday {verb} was not pressed: {output.detail}"[:400],
+                    action=f"{verb} on {await self._host(ctx)} once by hand, then retry",
+                    step="sign_in",
+                )
+            return await self._signed_in(ctx, creating=creating, verified=verified)
         target = find_button(
             html,
             re.compile(r"^(create account)$" if creating else r"^(sign in)$", re.I),
@@ -311,10 +374,36 @@ class WorkdayAdapter(MultiStepAdapter):
         await fill_fields(ctx, boxes, progress, min_confidence=self.min_confidence)
         return report_from(progress, ready=False).park
 
-    async def _signed_in(self, ctx: ApplyContext, *, creating: bool) -> ParkInfo | None:
+    async def _host(self, ctx: ApplyContext) -> str:
+        return urlsplit(await ctx.session.current_url()).hostname or "this Workday portal"
+
+    async def _create_instead(self, ctx: ApplyContext, *, verified: bool) -> ParkInfo | None:
+        """Open the create-account form from the sign-in form and fill that instead."""
+        await act(ctx, ActInput(target=f"css={_CREATE_LINK}", action=ActAction.CLICK))
+        waited = 0.0
+        while waited < self.load_wait_s:
+            html = await self.page_html(ctx)
+            if _shown(soup_of(html), f"input[{_AUTOMATION}=verifyPassword]") is not None:
+                return await self._sign_in(ctx, html, switched=True, verified=verified)
+            await asyncio.sleep(self._POLL_S)
+            waited += self._POLL_S
+        return ParkInfo(
+            reason=ParkReason.SELECTOR_BROKEN,
+            detail='"Create Account" did not open the create-account form',
+            step="sign_in",
+        )
+
+    async def _signed_in(
+        self, ctx: ApplyContext, *, creating: bool, verified: bool
+    ) -> ParkInfo | None:
         """None once the sign-in form is gone; else a sign-in park with the page's own
         error. Seen live: the form was still showing a moment after Create Account, the
-        fill step typed into it again and the job parked as "no Next or Submit control"."""
+        fill step typed into it again and the job parked as "no Next or Submit control".
+
+        Seen live (Stryker): Create Account went to the sign-in page with "An email has
+        been sent to you. Please verify your account." The emailed link is opened (see
+        :meth:`_verify_email`) and the account then signs in."""
+        verb = "create account" if creating else "sign in"
         waited = 0.0
         while waited < self.load_wait_s:
             await asyncio.sleep(self._POLL_S)
@@ -323,21 +412,53 @@ class WorkdayAdapter(MultiStepAdapter):
             password = soup.select_one(f"input[{_AUTOMATION}=password]")
             if password is None or is_hidden(password):
                 return None
-        soup = soup_of(await ctx.session.html())
-        errors = [
-            " ".join(tag.get_text(" ").split())
-            for tag in soup.select(f"[role=alert], [{_AUTOMATION}=errorMessage]")
-            if not is_hidden(tag) and tag.get_text(strip=True)
-        ]
-        action = "create account" if creating else "sign in"
+            if any(_VERIFY_ALERT.search(text) for text in _alerts(soup)):
+                return await self._verify_email(ctx, verified=verified)
+        errors = _alerts(soup_of(await ctx.session.html()))
+        host = await self._host(ctx)
+        if not errors:
+            # Seen live (SailPoint, Mobility Global): the press was taken, but the page
+            # neither changed nor said why.
+            return ParkInfo(
+                reason=ParkReason.SIGN_IN_REQUIRED,
+                detail=(
+                    f"Workday {verb} was pressed on {host}, but the form stayed and the "
+                    f"page showed no message within {self.load_wait_s:.0f} s"
+                ),
+                action=f"{verb} on {host} once by hand, then retry",
+                step="sign_in",
+            )
         return ParkInfo(
             reason=ParkReason.SIGN_IN_REQUIRED,
-            detail=f"Workday {action} did not go through: {'; '.join(errors) or 'no message'}"[
-                :400
-            ],
-            action="sign in to this Workday portal once (or verify the account email), then retry",
+            detail=f"Workday {verb} did not go through on {host}: {'; '.join(errors)}"[:400],
+            action=(
+                f"sign in on {host} once by hand (reset the password there if it is not "
+                "known), then retry"
+            ),
             step="sign_in",
         )
+
+    async def _verify_email(self, ctx: ApplyContext, *, verified: bool) -> ParkInfo | None:
+        """Open the verification link Workday emailed for the new account (the engine
+        reads it from the member's mailbox, scoped to the tenant's senders, and opens it
+        only on this job's own tenant: ``fill_otp``), then sign in on the page that asked.
+        A park when the link is not found, or the page asks again after it was opened."""
+        host = await self._host(ctx)
+        park = ParkInfo(
+            reason=ParkReason.SIGN_IN_REQUIRED,
+            detail=f"Workday on {host} asks to verify the new account's email",
+            action=f"open the verification link Workday emailed for {host}, then retry",
+            step="sign_in",
+        )
+        if verified:
+            return park
+        back = await ctx.session.current_url()
+        out = await ctx.session.fill_otp(FillOtpInput(kind=OtpKind.LINK))
+        if out.status is not FillOtpStatus.LINK_OPENED:
+            detail = f"{park.detail}; the link was not opened ({out.detail or out.status.value})"
+            return park.model_copy(update={"detail": detail[:400]})
+        await ctx.session.goto(back)
+        return await self._sign_in(ctx, await self._loaded_step(ctx), switched=True, verified=True)
 
     async def fields(self, ctx: ApplyContext, html: str) -> list[FormField]:
         """Native inputs of the current step (dropdown widgets are handled separately)."""

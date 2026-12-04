@@ -159,14 +159,22 @@ codes, B4). The same rule keeps the browser's pin and approve-once at the exact 
 (``acme.okta.com``, never ``okta.com``)."""
 
 
+TENANT_HOST_DOMAINS: frozenset[str] = frozenset({"myworkdayjobs.com", "myworkdaysite.com"})
+"""ATS domains with one host per company tenant (``acme.wd5.myworkdayjobs.com``). Their
+mail comes from the portal's own senders (:data:`PORTAL_OTP_SENDERS`); the apply host
+scopes only links, and to that exact tenant host: widened to the whole domain, another
+company's verification link would match."""
+
+
 def _apply_host_scope(host: str) -> str | None:
     """The sender domain an apply host stands for: its registrable domain from the Public
     Suffix List (``careers.acme.co.in`` -> ``acme.co.in``, never ``co.in``), the exact
-    host on a shared platform, or None for a bare public suffix or an IP address."""
+    host on a shared platform or an ATS tenant, or None for a bare public suffix or an
+    IP address."""
     registrable = registrable_domain(host)
     if registrable is None:
         return None
-    if registrable in SHARED_HOST_DOMAINS:
+    if registrable in SHARED_HOST_DOMAINS or registrable in TENANT_HOST_DOMAINS:
         return host
     return registrable
 
