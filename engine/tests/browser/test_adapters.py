@@ -25,8 +25,9 @@ from snoozehire.contracts.errors import AlreadyApplied, FailureKind
 from snoozehire.contracts.jobs import JobPosting, ParkReason, PortalKind
 from snoozehire.contracts.policy import BudgetKind, IdempotencyKey
 from snoozehire.contracts.resume import OutputFormat, ResumeArtifact
+from snoozehire.contracts.tools import OtpKind
 from tests.browser.conftest import ASHA_ANSWERS, Harness, browser_settings
-from tests.browser.helpers import MEMBER, OTP_CODE, PASSWORD, StaticAccounts
+from tests.browser.helpers import MEMBER, OTP_CODE, PASSWORD, FakeMail, StaticAccounts
 from tests.contracts.fakes import InMemoryPolicy, StaticAnswerProvider
 from tests.spine.browser_fakes import FakeSession
 
@@ -266,6 +267,131 @@ async def test_workday_account_terms_box_uses_the_members_answer(harness: Harnes
     )
     assert status is ApplyStatus.SUBMITTED, outcome
     assert await session.page.is_checked("#wd-terms")
+
+
+class _NewAccounts:
+    """An account book with no account for this tenant yet: like the live one, a lookup
+    never makes one, ``account_for`` makes a new one the site has not confirmed."""
+
+    def __init__(self, harness: Harness) -> None:
+        self.secrets = harness.secrets
+        self.made: list[PortalAccount] = []
+
+    async def find(self, member_id: str, host: str) -> PortalAccount | None:
+        return next((a for a in self.made if (a.member_id, a.host) == (member_id, host)), None)
+
+    async def sign_up_email(self, member_id: str) -> str | None:
+        del member_id
+        return "asha.test@example.com"
+
+    async def account_for(self, member_id: str, host: str) -> PortalAccount | None:
+        found = await self.find(member_id, host)
+        if found is not None:
+            return found
+        ref = SecretRef(member_id=member_id, name=f"portal/{host}/password")
+        await self.secrets.put(ref, SecretStr(PASSWORD))
+        account = PortalAccount(
+            member_id=member_id,
+            host=host,
+            email="asha.test@example.com",
+            password_ref=ref,
+            created_by_engine=True,
+            confirmed=False,
+        )
+        self.made.append(account)
+        return account
+
+
+async def test_workday_new_account_is_created_not_signed_in(harness: Harness) -> None:
+    """Seen live (Qualys, Thomson Reuters): the step opened on Sign In (overlay named
+    "Submit", which the gate never presses) for an account the tenant never had; a new
+    password went into the sign-in form and the job parked as "no message". The form's
+    own "Create Account" is used instead."""
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    accounts = _NewAccounts(harness)
+    status, outcome, session = await _run(
+        harness,
+        WorkdayAdapter(),
+        "portals/workday/job.html?signin=1&chooser=1&overlay=1&submitlabel=1&accountlink=1",
+        portal=PortalKind.WORKDAY,
+        deps=harness.deps(accounts=accounts),
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert [a.host for a in accounts.made] == ["127.0.0.1"]
+    assert all(PASSWORD not in repr(e) for e in session.trace)
+    assert not any(e.action == "refused" for e in session.trace)
+
+
+async def test_workday_confirmed_account_signs_in_not_creates(harness: Harness) -> None:
+    """A confirmed account signs in even where the form offers "Create Account"."""
+    status, outcome, session = await _workday_with_account(
+        harness, "signin=1&chooser=1&overlay=1&accountlink=1"
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert not any(e.label == "Create Account" for e in session.trace)
+    assert await session.page.locator("#wd-verify").count() == 0
+
+
+async def test_workday_sign_in_named_submit_parks_at_once(harness: Harness) -> None:
+    """The gate never presses a sign-in overlay named "Submit": the job parks saying so
+    (seen live: it waited and parked as "did not go through: no message")."""
+    status, outcome, _ = await _workday_with_account(
+        harness, "signin=1&chooser=1&overlay=1&submitlabel=1"
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
+    assert "was not pressed" in outcome.park.detail
+    assert "Submit" in outcome.park.detail
+    assert "127.0.0.1" in outcome.park.action
+
+
+async def test_workday_opens_the_emailed_verification_link(harness: Harness) -> None:
+    """Seen live (Stryker): Create Account went to the sign-in page with "An email has
+    been sent to you. Please verify your account." The emailed link is opened (engine
+    only) and the account signs in."""
+    link = harness.site.url("portals/workday/activate.html?token=t0k3n")
+    harness.mail = FakeMail(code=None, link=link)
+    status, outcome, session = await _workday_with_account(
+        harness, "signin=1&create=1&overlay=1&verify=1"
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert [r.kind for r in harness.mail.requests] == [OtpKind.LINK]
+    assert all("t0k3n" not in repr(e) for e in session.trace)
+
+
+async def test_workday_verification_link_not_found_parks(harness: Harness) -> None:
+    harness.mail = FakeMail(code=None, link=None)
+    status, outcome, _ = await _workday_with_account(
+        harness, "signin=1&create=1&overlay=1&verify=1"
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
+    assert "verify" in outcome.park.detail
+    assert "verification link" in outcome.park.action
+
+
+async def test_workday_press_without_answer_says_what_happened(harness: Harness) -> None:
+    """Seen live (SailPoint, Mobility Global): Create Account was taken, but the page
+    neither changed nor said why; the park says exactly that, not "no message"."""
+    adapter = WorkdayAdapter()
+    adapter.load_wait_s = 2.0
+    ref = SecretRef(member_id=MEMBER, name="portal/127.0.0.1/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER, host="127.0.0.1", email="asha.test@example.com", password_ref=ref
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    status, outcome, _ = await _run(
+        harness,
+        adapter,
+        "portals/workday/job.html?signin=1&create=1&overlay=1&dead=1",
+        portal=PortalKind.WORKDAY,
+        deps=harness.deps(accounts=StaticAccounts([account])),
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
+    assert "showed no message" in outcome.park.detail
+    assert "create account on 127.0.0.1" in outcome.park.action
 
 
 async def test_workday_taken_down_posting_is_closed(harness: Harness) -> None:

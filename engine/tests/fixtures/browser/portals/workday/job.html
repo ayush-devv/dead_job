@@ -71,8 +71,29 @@
       document.body.prepend(error);
     }, 1000);
   }
+  // ?verify=1, as live Workday (Stryker): Create Account goes to the sign-in page
+  // (&step=signin) with "An email has been sent to you. Please verify your account.";
+  // signing in works once the emailed link (activate.html) was opened.
+  const verifyMode = location.search.includes('verify');
+  const atLogin = location.search.includes('step=signin');
+  const submitLabel = location.search.includes('submitlabel');
+  if (verifyMode && !atLogin) localStorage.removeItem('wdVerified');
+  // The form's own submit button (found by its automation id: it is renamed below).
+  function submitButton() {
+    return document.querySelector('[data-automation-id=signInSubmitButton], [data-automation-id=createAccountSubmitButton]');
+  }
+  // The child of the form's container that holds the submit (the button or its overlay).
+  function submitSlot() {
+    let slot = submitButton();
+    while (!['signin', 'signin-form'].includes(slot.parentElement.id)) slot = slot.parentElement;
+    return slot;
+  }
+  function overlayLabel(text) {
+    const filter = document.querySelector('[data-automation-id=click_filter]');
+    if (filter) filter.setAttribute('aria-label', text);
+  }
   // ?signin=1&create=1: the tenant has no account for this email yet ("Create Account").
-  if (location.search.includes('create')) {
+  function makeCreate() {
     const step = document.getElementById('signin');
     step.querySelector('h2').textContent = 'Create Account';
     const label = document.createElement('label');
@@ -82,11 +103,24 @@
     verify.id = 'wd-verify';
     verify.type = 'password';
     verify.dataset.automationId = 'verifyPassword';
-    const button = step.querySelector('button');
-    step.insertBefore(label, button);
-    step.insertBefore(verify, button);
+    const slot = submitSlot();
+    slot.parentElement.insertBefore(label, slot);
+    slot.parentElement.insertBefore(verify, slot);
+    const button = submitButton();
     button.textContent = 'Create Account';
     button.dataset.automationId = 'createAccountSubmitButton';
+    overlayLabel('Create Account');
+  }
+  if (location.search.includes('create') && !atLogin) makeCreate();
+  // ?accountlink=1, as live Workday: the sign-in form also offers "Don't have an account
+  // yet? Create Account", which turns it into the create-account form.
+  if (location.search.includes('accountlink')) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.dataset.automationId = 'createAccountLink';
+    link.textContent = 'Create Account';
+    link.onclick = () => { link.remove(); makeCreate(); };
+    document.getElementById('signin').appendChild(link);
   }
   // ?create=1&terms=1, as live Workday on some tenants: Create Account also needs its
   // own terms checkbox ticked (no "required" mark in the markup). Styled as live: the
@@ -102,14 +136,16 @@
     step.insertBefore(wrap, step.querySelector('button'));
   }
   // ?overlay=1, as live Workday: a header "Sign In" that only reopens the form, and the
-  // form's own submit hidden under a "click_filter" overlay that takes the click.
+  // form's own submit hidden under a "click_filter" overlay that takes the click, named
+  // as its button. &submitlabel=1, as live Workday on some tenants (Qualys, Thomson
+  // Reuters, Stryker): the sign-in overlay is named "Submit" instead.
   if (location.search.includes('overlay')) {
     const header = document.createElement('button');
     header.dataset.automationId = 'utilityButtonSignIn';
     header.textContent = 'Sign In';
     header.onclick = () => { document.getElementById('wd-password').value = ''; };
     document.body.prepend(header);
-    const submit = document.querySelector('#signin button');
+    const submit = submitButton();
     submit.setAttribute('aria-hidden', 'true');
     submit.tabIndex = -2;
     submit.style.pointerEvents = 'none';
@@ -123,6 +159,8 @@
     filter.style.cssText = 'position:absolute;inset:0';
     filter.onclick = signInClick;
     wrap.appendChild(filter);
+    const signingIn = submit.dataset.automationId === 'signInSubmitButton';
+    overlayLabel(signingIn && submitLabel ? 'Submit' : submit.textContent);
   }
   // ?signin=1&chooser=1, as live Workday: the sign-in step first offers Apple, Google,
   // LinkedIn or email; the email form shows only after "Sign in with email" (drawn late).
@@ -158,7 +196,43 @@
       document.getElementById('signin-error').hidden = false;
       return;
     }
+    // ?dead=1, as live Workday on some tenants (SailPoint, Mobility Global): the press
+    // is taken, but nothing changes and no message shows.
+    if (location.search.includes('dead')) return;
+    if (verifyMode && verify) {
+      toLogin('An email has been sent to you. Please verify your account.');
+      return;
+    }
+    if (verifyMode && localStorage.getItem('wdVerified') !== '1') {
+      toLogin('Please verify your account to continue');
+      return;
+    }
     show('myinfo');
+  }
+  // The sign-in page Create Account goes to (verify mode), with Workday's own alert.
+  function toLogin(message) {
+    const verify = document.getElementById('wd-verify');
+    if (verify) {
+      document.querySelector('label[for=wd-verify]').remove();
+      verify.remove();
+      document.getElementById('signin').querySelector('h2').textContent = 'Sign In';
+      const button = submitButton();
+      button.textContent = 'Sign In';
+      button.dataset.automationId = 'signInSubmitButton';
+      overlayLabel(submitLabel ? 'Submit' : 'Sign In');
+      history.replaceState(null, '', location.href + '&step=signin');
+    }
+    document.getElementById('wd-password').value = '';
+    let alert = document.getElementById('signin-alert');
+    if (!alert) {
+      alert = document.createElement('p');
+      alert.id = 'signin-alert';
+      alert.setAttribute('role', 'alert');
+      alert.dataset.automationId = 'alertMessage';
+      const step = document.getElementById('signin');
+      step.insertBefore(alert, step.children[1]);
+    }
+    alert.textContent = message;
   }
   // ?live=1, as live Workday's My Information: "How Did You Hear About Us?" and the
   // country phone code are search inputs whose list opens on a click (LinkedIn sits
@@ -256,6 +330,7 @@
     }
     show(order[order.indexOf(current) + 1]);
   }
+  if (atLogin) show('signin');
 </script>
 </body>
 </html>

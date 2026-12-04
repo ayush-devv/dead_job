@@ -131,7 +131,7 @@ from snoozehire.contracts.tools import (
     UploadArtifact,
 )
 from snoozehire.live import LivePublisher
-from snoozehire.mail.otp import otp_sender_name
+from snoozehire.mail.otp import otp_sender_domains, otp_sender_name
 from snoozehire.phone.codes import site_words
 from snoozehire.phone.source import TextCodeRequest, TextCodes
 from snoozehire.vault.names import portal_authenticator
@@ -3180,11 +3180,21 @@ class GatedSession:
 
     def _otp_senders(self) -> list[str]:
         if self._deps.otp_sender_domains:
-            return list(self._deps.otp_sender_domains)
-        domains = sorted(
-            {p for p in self._pin.pins if "." in p and not p.replace(".", "").isdigit()}
-        )
-        return domains or ["localhost"]
+            domains = list(self._deps.otp_sender_domains)
+        else:
+            domains = sorted(
+                {p for p in self._pin.pins if "." in p and not p.replace(".", "").isdigit()}
+            )
+        # Seen live (Stryker): the employer's careers site handed off to its Workday
+        # tenant, which mails the verification link from myworkday.com with a link on
+        # the tenant's host; scoped by the apply host alone, neither was found. The
+        # page's own pinned tenant adds its platform's senders and its exact host.
+        url = self._page.url
+        tenant = tenant_of(url, self._tenant_hosts)
+        if tenant is not None and self._pin.allows_url(url) and self._tenant_ok(url):
+            with contextlib.suppress(ValueError):
+                domains += otp_sender_domains(PortalKind(tenant.family), host_of(url))
+        return list(dict.fromkeys(domains)) or ["localhost"]
 
     def _otp_sender_names(self) -> list[str]:
         """The employer's compact name, when the apply page is a tenant on a job
@@ -3452,7 +3462,9 @@ class GatedSession:
                 status=FillOtpStatus.NOT_FOUND, reads_used=total, detail="no link in the mail"
             )
         self._add_link_secrets(url)
-        if not self._pin.allows_url(url):
+        # A link on another company's tenant of the same ATS (whose senders it shares,
+        # like myworkday.com) is never opened (S3).
+        if not self._pin.allows_url(url) or not self._tenant_ok(url):
             self._trace("fill_otp", outcome="refused", detail="verification link is off-domain")
             return FillOtpOutput(
                 status=FillOtpStatus.REFUSED, reads_used=total, detail="link is not pinned"

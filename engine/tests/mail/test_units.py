@@ -246,6 +246,20 @@ def test_otp_sender_domains() -> None:
     assert otp_sender_domains(PortalKind.UNKNOWN, "careers.acme.co.in") == ["acme.co.in"]
     assert otp_sender_domains(PortalKind.UNKNOWN, "jobs.acme.co.uk:443") == ["acme.co.uk"]
     assert otp_sender_domains(PortalKind.UNKNOWN, "co.in") == []
+    # A Workday tenant host scopes links to that exact tenant, never every company's
+    # tenant on myworkdayjobs.com.
+    domains = otp_sender_domains(PortalKind.WORKDAY, "acme.wd5.myworkdayjobs.com")
+    assert domains == ["myworkday.com", "workday.com", "acme.wd5.myworkdayjobs.com"]
+    other = MailMessage(
+        message_id="<m@x>",
+        from_address="other@myworkday.com",
+        subject="Verify your account",
+        text="https://other.wd5.myworkdayjobs.com/en-US/Site/activate/abc123",
+        received_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert extract_link(other, domains) is None
+    own = other.model_copy(update={"text": other.text.replace("other.", "acme.")})
+    assert extract_link(own, domains) == own.text
 
 
 def test_read_schedule_validation() -> None:
