@@ -142,6 +142,34 @@ async def test_accepts_subdomain_of_sender_domain(
     assert result.found
 
 
+async def test_a_named_employer_domain_also_supplies_the_code(
+    gmail: FakeGmail, make_connector: ConnectorFactory
+) -> None:
+    """Seen live (Oracle Recruiting Cloud): the apply host is the platform's, the code
+    comes from the employer's own domain, named exactly by the company."""
+    request = _request(sender_domains=["oraclecloud.example"], sender_names=["acmeglobal"])
+    gmail.deliver(
+        _otp_mail("515151", sender="careers@mail.acmeglobal.example"),
+        received_at=NOW + timedelta(seconds=3),
+    )
+    result = await make_connector().fetch_otp(request.model_copy(update={"max_reads": 1}))
+    assert result.found
+    assert result.code is not None
+    assert result.code.get_secret_value() == "515151"
+
+
+async def test_a_lookalike_of_the_employer_name_never_supplies_the_code(
+    gmail: FakeGmail, make_connector: ConnectorFactory
+) -> None:
+    request = _request(sender_domains=["oraclecloud.example"], sender_names=["acmeglobal"])
+    at = NOW + timedelta(seconds=3)
+    gmail.deliver(_otp_mail("111111", sender="x@acmeglobalhr.example"), received_at=at)
+    gmail.deliver(_otp_mail("222222", sender="x@notacmeglobal.example"), received_at=at)
+    gmail.deliver(_otp_mail("333333", sender="x@acmeglobal.example.evil.test"), received_at=at)
+    result = await make_connector().fetch_otp(request.model_copy(update={"max_reads": 1}))
+    assert not result.found
+
+
 async def test_ignores_mail_received_before_the_request_or_after_the_window(
     gmail: FakeGmail, make_connector: ConnectorFactory
 ) -> None:

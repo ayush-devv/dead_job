@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from snoozehire.contracts.connectors import MailMessage
-from snoozehire.contracts.jobs import PortalKind
+from snoozehire.contracts.jobs import PortalKind, normalize_company
 
 from .domains import registrable_domain
 from .parse import domain_matches, html_to_text
@@ -31,9 +31,11 @@ __all__ = [
     "looks_like_account_alert",
     "looks_like_otp_mail",
     "otp_sender_domains",
+    "otp_sender_name",
     "readable_snippet",
     "redact_codes",
     "scrub_text",
+    "sender_named",
 ]
 
 OTP_PHRASES = re.compile(
@@ -180,6 +182,35 @@ def otp_sender_domains(portal: PortalKind, apply_host: str | None = None) -> lis
             domains.append(scope)
     seen: dict[str, None] = dict.fromkeys(d for d in domains if d)
     return list(seen)
+
+
+_MIN_SENDER_NAME = 5
+"""Shorter names ("ibm", "bny") could be another firm's domain: not used to widen."""
+
+
+def otp_sender_name(company: str | None) -> str | None:
+    """The employer's compact name ("Acme Global Ltd." -> ``acmeglobal``) for matching
+    the employer's own mail domain (:func:`sender_named`), or None when too short.
+
+    Seen live: Oracle Recruiting Cloud (``*.oraclecloud.com``) mails the verification
+    code from the employer's domain, never from the apply host's."""
+    if not company:
+        return None
+    name = re.sub(r"[^a-z0-9]", "", normalize_company(company))
+    return name if len(name) >= _MIN_SENDER_NAME else None
+
+
+def sender_named(sender_domain: str, names: Iterable[str]) -> bool:
+    """True when ``sender_domain``'s registrable domain is exactly one of ``names``
+    plus a public suffix (``mail.acmeglobal.com`` for ``acmeglobal``), never a shared
+    host. The caller still requires the sender domain to be authenticated (DMARC)."""
+    registrable = registrable_domain(sender_domain)
+    if registrable is None or registrable in SHARED_HOST_DOMAINS:
+        return False
+    if registrable != registrable_domain(sender_domain, icann_only=True):
+        return False  # a tenant on a private suffix (acmeglobal.github.io): anyone's
+    label = registrable.split(".", 1)[0].replace("-", "")
+    return label in {n for n in names if len(n) >= _MIN_SENDER_NAME}
 
 
 def _texts(message: MailMessage) -> list[str]:

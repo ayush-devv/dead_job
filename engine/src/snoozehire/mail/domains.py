@@ -17,10 +17,10 @@ __all__ = ["registrable_domain"]
 
 
 @cache
-def _psl() -> PublicSuffixList:
+def _psl(icann_only: bool = False) -> PublicSuffixList:
     # An unlisted TLD (``.test``, ``.internal``) counts as a public suffix, so
     # ``acme-careers.test`` is its own registrable domain (the testbed).
-    return PublicSuffixList(accept_unknown=True)
+    return PublicSuffixList(accept_unknown=True, only_icann=icann_only)
 
 
 def _is_ip(name: str) -> bool:
@@ -31,15 +31,16 @@ def _is_ip(name: str) -> bool:
     return True
 
 
-def registrable_domain(host: str) -> str | None:
+def registrable_domain(host: str, *, icann_only: bool = False) -> str | None:
     """The registrable domain ("eTLD+1") of ``host``, lower case, or None when ``host``
     is itself a public suffix (``co.in``, ``github.io``), an IP address or not a domain
-    name."""
+    name. ``icann_only`` ignores the private section (``someone.github.io`` ->
+    ``github.io``)."""
     name = host.strip().lower().rstrip(".")
     if not name or "." not in name or ".." in name or _is_ip(name):
         return None
     try:
-        found = _psl().privatesuffix(name)
+        found = _psl(icann_only).privatesuffix(name)
     except (ValueError, UnicodeError):
         return None
     return found.lower() if found else None

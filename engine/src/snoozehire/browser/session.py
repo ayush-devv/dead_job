@@ -131,6 +131,7 @@ from snoozehire.contracts.tools import (
     UploadArtifact,
 )
 from snoozehire.live import LivePublisher
+from snoozehire.mail.otp import otp_sender_name
 from snoozehire.phone.codes import site_words
 from snoozehire.phone.source import TextCodeRequest, TextCodes
 from snoozehire.vault.names import portal_authenticator
@@ -374,8 +375,8 @@ _OTP_PROMPT = re.compile(
     r"verification (?:code|link|e-?mail)|one[- ]time (?:pass ?code|password|code)|\botp\b|"
     r"pass ?code|security code|confirmation code|"
     r"(?:code|link) (?:we|was|has been) (?:just )?(?:sent|e-?mailed)|"
-    r"(?:sent|e-?mailed) (?:you )?(?:an? |the )?(?:\d-digit )?(?:code|link)|"
-    r"enter (?:the|your) (?:\d-digit )?code|verify your (?:e-?mail|phone|account)",
+    r"(?:sent|e-?mailed) (?:you )?(?:an? |the )?(?:\d[- ]?digit )?(?:code|link)|"
+    r"enter (?:the|your) (?:\d[- ]?digit )?code|verify your (?:e-?mail|phone|account)",
     re.IGNORECASE,
 )
 """Page text that asks for an emailed code or link (B4): ``fill_otp`` needs one."""
@@ -424,18 +425,25 @@ def _channel_refusal(channel: OtpChannel, text: str) -> str | None:
 
 _OTP_LABEL = re.compile(
     r"verification|one[- ]time|\botp\b|pass ?code|security code|confirmation code|"
-    r"(?:login|log-in|sign[- ]?in|access|authentication|e-?mail|sms|6-digit|\d-digit) code",
+    r"(?:login|log-in|sign[- ]?in|access|authentication|e-?mail|sms|\d[- ]?digit) code",
     re.IGNORECASE,
 )
 """A one-time-code label. A bare "code" is not one: "PIN code", "ZIP code", "Referral
-code" and "Promo code" are ordinary questions."""
+code" and "Promo code" are ordinary questions. Seen live (TurboHire): a placeholder-only
+``type=number`` box, "Enter the 6 digit code sent to your Email Id"."""
 _NOT_OTP_LABEL = re.compile(
     r"\b(?:pin|zip|postal|post|area|country|dial(?:ling)?|referral|promo|promotion|coupon|"
-    r"discount|voucher|invite|invitation|employee|job|requisition)\s*code\b",
+    r"discount|voucher|invite|invitation|employee|job|requisition)\s*code\b|"
+    r"\b(?:phone|mobile|telephone|cell|contact|whatsapp)\s*(?:number|no\b|#)",
     re.IGNORECASE,
 )
+"""Labels that are never a code box, even with a code word: "PIN code", or a phone
+number field ("Phone number (for verification)")."""
 _OTP_INPUT_TYPES = frozenset({"", "text", "tel", "number", "password"})
 _OTP_INPUTMODES = frozenset({"numeric", "decimal", "tel"})
+_OTP_NUMERIC_TYPES = frozenset({"number", "tel"})
+"""Input types that only take digits: a numeric box like ``inputmode=numeric`` (an
+``<input type=number>`` has no ``maxLength``)."""
 _OTP_MAX_LENGTH = 10
 
 
@@ -451,12 +459,9 @@ def _otp_box_refusal(facts: ElementFacts) -> str | None:
     if "one-time-code" in facts.autocomplete:
         return None
     short = 0 < facts.max_length <= _OTP_MAX_LENGTH
+    numeric = facts.inputmode in _OTP_INPUTMODES or facts.type in _OTP_NUMERIC_TYPES
     label = facts.name
-    if (
-        _OTP_LABEL.search(label)
-        and not _NOT_OTP_LABEL.search(label)
-        and (facts.inputmode in _OTP_INPUTMODES or short)
-    ):
+    if _OTP_LABEL.search(label) and not _NOT_OTP_LABEL.search(label) and (numeric or short):
         return None
     return (
         "not a one-time-code box: no one-time-code autocomplete, or a code label on a short field"
@@ -1293,7 +1298,12 @@ class GatedSession:
         )
 
     def _mask_locators(self) -> list[Locator]:
-        selectors = {"input[type=password]", _OTP_MASK, *self._mask_selectors}
+        selectors = {
+            "input[type=password]",
+            _OTP_MASK,
+            f"[{_SHOT_MASK_ATTR}]",
+            *self._mask_selectors,
+        }
         return [self._page.locator(s) for s in sorted(selectors)]
 
     # ------------------------------------------------------------------ ApplySession
@@ -2863,6 +2873,15 @@ class GatedSession:
         )
         return domains or ["localhost"]
 
+    def _otp_sender_names(self) -> list[str]:
+        """The employer's compact name, when the apply page is a tenant on a job
+        platform: such platforms (Oracle Recruiting Cloud, seen live) mail the code from
+        the employer's own domain, which the apply host does not name."""
+        if not on_job_platform(host_of(self._job.apply_url)):
+            return []
+        name = otp_sender_name(self._job.posting.company)
+        return [name] if name else []
+
     async def fill_otp(self, request: FillOtpInput) -> FillOtpOutput:
         """Fetch a one-time code (or an emailed link) and enter it; never returned (B4,
         BF4, SEC1). ``request.channel`` says where it comes from: the member's mailbox,
@@ -2973,6 +2992,7 @@ class GatedSession:
             member_id=self.member_id,
             opportunity_id=self.opportunity_id,
             sender_domains=self._otp_senders(),
+            sender_names=self._otp_sender_names(),
             requested_at=asked - timedelta(seconds=30),
             window_seconds=self._settings.otp_window_seconds,
             max_reads=2 - used,
@@ -3092,6 +3112,10 @@ class GatedSession:
             self._secret_values.add(value)
             if facts is not None and facts.stable_selector:
                 self._mask_selectors.add(facts.stable_selector)
+            # Blanked in screenshots even without a stable selector or one-time-code
+            # autocomplete (a placeholder-only box, seen live on TurboHire).
+            with contextlib.suppress(PlaywrightError):
+                await handle.evaluate("(e, a) => e.setAttribute(a, '')", _SHOT_MASK_ATTR)
             self._write_window = _FIELDS_WINDOW
             try:
                 if facts is not None and facts.max_length == 1 and len(value) > 1:

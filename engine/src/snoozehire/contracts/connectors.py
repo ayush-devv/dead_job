@@ -168,6 +168,14 @@ class OtpRequest(ContractModel):
     member_id: MemberId
     opportunity_id: OpportunityId
     sender_domains: list[str] = Field(min_length=1)
+    sender_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Compact employer names: mail from a domain named exactly so "
+            "('acmeglobal' -> acmeglobal.com) also counts, for portals that send from "
+            "the employer's own domain (Oracle Recruiting Cloud)."
+        ),
+    )
     requested_at: AwareDatetime
     window_seconds: int = Field(default=300, ge=30, le=900)
     max_reads: int = Field(default=2, ge=1, le=2)

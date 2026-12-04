@@ -330,6 +330,45 @@ async def test_a_short_numeric_code_box_takes_the_code(harness: Harness) -> None
     assert await session.page.input_value("#q4") == OTP_CODE
 
 
+async def test_a_placeholder_only_number_box_takes_the_code(harness: Harness) -> None:
+    """Seen live (TurboHire): ``<input type=number placeholder="Enter the 6 digit code
+    sent to your Email Id">``, no id, no name, no maxlength, no one-time-code hint."""
+    session = await harness.open("pages/otp_placeholder.html")
+    out = await session.fill_otp(FillOtpInput(target="css=input[type=number]:not([id])"))
+    assert out.status is FillOtpStatus.FILLED, out
+    box = "input[type=number]:not([id])"
+    assert await session.page.input_value(box) == OTP_CODE
+    assert harness.mail.requests[0].sender_names == []  # not a job-platform tenant
+    # Blanked in screenshots and kept out of what the model and the evidence see.
+    assert await session.page.get_attribute(box, "data-snoozehire-mask") == ""
+    assert OTP_CODE not in (await session.observe(ObserveInput())).model_dump_json()
+    assert all(OTP_CODE not in repr(e) for e in session.trace)
+
+
+@pytest.mark.parametrize("target", ["css=#phone", "css=#mobile", "css=#pw"])
+async def test_a_phone_or_password_field_never_takes_a_code(harness: Harness, target: str) -> None:
+    session = await harness.open("pages/otp_placeholder.html")
+    out = await session.fill_otp(FillOtpInput(target=target))
+    assert out.status is FillOtpStatus.REFUSED, out
+    assert harness.mail.requests == []
+    assert OTP_CODE not in await session.html()
+
+
+async def test_a_platform_tenant_also_takes_the_code_from_the_employers_domain(
+    harness: Harness,
+) -> None:
+    """Seen live (Oracle Recruiting Cloud): the code comes from the employer's own
+    domain, not from the ``*.oraclecloud.com`` apply host."""
+    tenant = await harness.open(
+        "pages/otp.html", host="acme.fa.us2.oraclecloud.com", goto=False, company="Acme Global"
+    )
+    assert tenant._otp_sender_names() == ["acmeglobal"]  # pyright: ignore[reportPrivateUsage]
+    own_site = await harness.open(
+        "pages/otp.html", goto=False, company="Acme Global", opportunity_id="opp-2"
+    )
+    assert own_site._otp_sender_names() == []  # pyright: ignore[reportPrivateUsage]
+
+
 async def test_no_code_is_fetched_for_a_page_that_asks_for_none(harness: Harness) -> None:
     session = await harness.open("pages/otp_no_prompt.html")
     out = await session.fill_otp(FillOtpInput(target="css=#extra"))

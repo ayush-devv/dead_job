@@ -12,7 +12,7 @@ from snoozehire.contracts.connectors import OtpRequest
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.mail.authn import from_domain_authenticated, parse_authentication_results
 from snoozehire.mail.domains import registrable_domain
-from snoozehire.mail.otp import otp_sender_domains
+from snoozehire.mail.otp import otp_sender_domains, otp_sender_name, sender_named
 from tests.mail.conftest import NOW, ConnectorFactory
 from tests.mail.fakes import FakeGmail, authentication_stamp, fake_settings, make_email
 
@@ -170,6 +170,50 @@ async def test_spoofed_sender_never_supplies_a_code(
     result = await make_connector().fetch_otp(_request(["greenhouse-mail.io"]))
     assert not result.found
     assert result.reads_used == 1
+
+
+@pytest.mark.parametrize(
+    ("company", "expected"),
+    [
+        ("Acme Global", "acmeglobal"),
+        ("Acme Global Pvt. Ltd.", "acmeglobal"),
+        ("Globex-Labs", "globexlabs"),
+        ("Ini", None),  # too short to name a domain safely
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_employer_name_used_for_its_mail_domain(
+    company: str | None, expected: str | None
+) -> None:
+    assert otp_sender_name(company) == expected
+
+
+@pytest.mark.parametrize(
+    ("sender", "named"),
+    [
+        ("acmeglobal.co.in", True),
+        ("mail.acmeglobal.com", True),
+        ("acme-global.com", True),
+        ("acmeglobalhr.com", False),
+        ("notacmeglobal.com", False),
+        ("acmeglobal.com.evil.test", False),
+        ("acmeglobal.github.io", False),  # a PSL private suffix: anyone's subdomain
+    ],
+)
+def test_a_sender_is_named_only_by_its_exact_registrable_label(sender: str, named: bool) -> None:
+    assert sender_named(sender, ["acmeglobal"]) is named
+
+
+async def test_a_spoofed_named_sender_never_supplies_a_code(
+    gmail: FakeGmail, make_connector: ConnectorFactory
+) -> None:
+    gmail.spoofed_domains.add("acmeglobal.co.in")
+    gmail.deliver(
+        _code_mail("444444", "careers@acmeglobal.co.in"), received_at=NOW + timedelta(seconds=5)
+    )
+    request = _request(["oraclecloud.com"]).model_copy(update={"sender_names": ["acmeglobal"]})
+    assert not (await make_connector().fetch_otp(request)).found
 
 
 async def test_unstamped_mail_never_supplies_a_code(

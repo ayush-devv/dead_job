@@ -58,6 +58,7 @@ from .otp import (
     extract_code,
     extract_link,
     looks_like_account_alert,
+    sender_named,
 )
 from .parse import address_domain, domain_matches, parse_raw
 from .sent_log import InMemorySentLog, SentLog, SentRecord, SentState
@@ -197,11 +198,15 @@ class ImapSmtpConnector:
         self, request: OtpRequest, password: SecretStr, deadline: datetime
     ) -> tuple[str, str] | None:
         domains = [d.strip().lower() for d in request.sender_domains if d.strip()]
+        names = [n.strip().lower() for n in request.sender_names if n.strip()]
         since = (request.requested_at - _SEARCH_SLACK).date()
         with ImapSession(self._settings, password) as imap:
             imap.examine(self._settings.inbox_folder)
             uids = imap.search(
-                [f"SINCE {imap_date(since)}", any_of([f"FROM {quote(d)}" for d in domains])]
+                [
+                    f"SINCE {imap_date(since)}",
+                    any_of([f"FROM {quote(d)}" for d in [*domains, *names]]),
+                ]
             )
             fetched = imap.fetch_full(uids[-_OTP_CANDIDATES:])
         earliest = request.requested_at - self._skew
@@ -210,7 +215,7 @@ class ImapSmtpConnector:
             message = parse_raw(item.raw, internal_date=item.internal_date)
             received = _received(item, message)
             sender = address_domain(message.from_address)
-            if not any(domain_matches(sender, d) for d in domains):
+            if not (any(domain_matches(sender, d) for d in domains) or sender_named(sender, names)):
                 continue  # IMAP FROM is a substring match: re-check exactly
             if not (earliest <= received <= deadline):
                 continue
