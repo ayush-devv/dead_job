@@ -42,6 +42,7 @@ from snoozehire.contracts.policy import (
 )
 from snoozehire.notify.log import CONSOLE_CHANNEL
 from snoozehire.spine.approvals import approvable_domain, approval_site
+from snoozehire.spine.todo import build_todo
 
 from ..audit import audit
 from ..auth import CurrentUser, Principal, verify_csrf
@@ -119,6 +120,8 @@ async def attention_page(request: Request, principal: CurrentUser) -> Response:
             "site_offers": offers,
             "fresh_budget": {o.id for o in parked if fresh_budget_offer(o)},
             "questions": waiting_questions(parked, skipped),
+            # The daily 5-minute to-do (the morning notification), shown first.
+            "todo": build_todo(member, parked, unknown),
         },
         principal=principal,
     )

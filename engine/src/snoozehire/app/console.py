@@ -58,6 +58,7 @@ from snoozehire.browser.cookies import (
     NAUKRI_SESSION_COOKIE,
     has_live_cookie,
 )
+from snoozehire.browser.proposal_book import ProposalBook
 from snoozehire.browser.runtime import default_profile_dir
 from snoozehire.browser.settings import BrowserMode
 from snoozehire.config import FileConfigProvider
@@ -289,8 +290,9 @@ _SCHEDULE_FOR: dict[ModuleName, ScheduledModule] = {
     module: scheduled
     for scheduled, module in MODULE_FOR.items()
     # The fresh-jobs run also belongs to discovery (one pause stops both), but "run
-    # discovery now" is the full search.
-    if scheduled is not ScheduledModule.FRESH_JOBS
+    # discovery now" is the full search. The morning to-do pauses with the monitor, but
+    # "run the monitor now" reads mail.
+    if scheduled not in {ScheduledModule.FRESH_JOBS, ScheduledModule.HUMAN_TODO}
 }
 
 
@@ -904,6 +906,8 @@ def build_console(
         waiting=FileWaitingAnswers(engine.qa_banks),
         # O3/O4: drafts kept while sending is off, and the sent log (read-only page).
         outreach=SqlOutreachStore(engine.db),
+        # X6: the learned proposals, accepted or rejected by the member (never silently).
+        proposals=ProposalBook(data_dir),
         # Served on its own port by ``console serve --server`` (Funnel), never mounted
         # on the console app itself.
         whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,

@@ -3,6 +3,28 @@
 {% block content %}
 <h1>Needs attention</h1>
 {% if not items and not alerts %}<p class="muted">Nothing needs you right now.</p>{% endif %}
+{% if todo and not todo.empty %}
+<section class="card" id="todo">
+  <h2>Your 5-minute to-do</h2>
+  <p class="muted">Only you can do these. The same list arrives as one notification each morning.</p>
+  {% if todo.walls %}
+  <h3>CAPTCHA or bot check: apply by hand</h3>
+  <ul>{% for i in todo.walls %}<li>{{ i.jobs | join(", ") }}{% if i.link %}: <a href="{{ i.link }}" rel="noopener noreferrer" target="_blank">{{ i.site or "apply link" }}</a>{% endif %}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if todo.sign_ins %}
+  <h3>Sign-in needed: add your account, then continue the job below</h3>
+  <ul>{% for i in todo.sign_ins %}<li><strong>{{ i.site }}</strong> ({{ i.jobs | join(", ") }}): {% if i.command %}<code>{{ i.command }}</code>{% else %}sign in there yourself{% endif %}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if todo.unconfirmed %}
+  <h3>Check your email: did these go out?</h3>
+  <ul>{% for i in todo.unconfirmed %}<li>{{ i.jobs | join(", ") }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if todo.approvals %}
+  <h3>Sites waiting for your approval</h3>
+  <ul>{% for i in todo.approvals %}<li><strong>{{ i.site }}</strong> ({{ i.jobs | join(", ") }})</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% endif %}
 {% if questions %}
 <section class="card" id="questions">
   <h2>Questions waiting for your answer</h2>

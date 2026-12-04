@@ -10,6 +10,7 @@ from typing import cast
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
+from snoozehire.browser.proposal_book import ProposalBook
 from snoozehire.contracts.connectors import SecretStore, SheetSync
 from snoozehire.contracts.jobs import OpportunityStore
 from snoozehire.contracts.policy import AuditSink, PolicyService
@@ -90,6 +91,8 @@ class ConsoleDeps:
     """Budget counters with limits, for the live view's AI turns per job; None hides them."""
     mail_counts: MailCounts | None = None
     """Today's mail by category, for the live view's mailbox; None hides the counts."""
+    proposals: ProposalBook | None = None
+    """The member's learned proposals (X6) for the proposals page; None shows it empty."""
     lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None
     """Runs for the app's lifetime: the composition root starts the engine's tool
     server, the durable spine and the schedules here (ADR-0011)."""

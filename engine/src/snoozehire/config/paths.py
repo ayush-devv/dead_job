@@ -32,6 +32,7 @@ __all__ = [
     "member_dir",
     "member_slug",
     "member_zone",
+    "playbooks_dir",
     "sent_log_path",
 ]
 
@@ -66,6 +67,12 @@ def member_slug(member_id: str) -> str:
 def member_dir(data_dir: Path, member_id: str) -> Path:
     """The member's own directory for evidence, resumes and JDs (TM2, ADR-0009)."""
     return data_dir / "members" / member_slug(member_id)
+
+
+def playbooks_dir(data_dir: Path, member_id: str) -> Path:
+    """The member's accepted playbooks (``<name>/SKILL.md``, X6): proposals the member
+    accepted in the console, loaded by later tier-2 runs on that site."""
+    return member_dir(data_dir, member_id) / "playbooks"
 
 
 def sent_log_path(data_dir: Path, member_id: str) -> Path:

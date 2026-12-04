@@ -15,7 +15,7 @@ run, without breaking QA1 ("zero fabricated facts") or BF11 ("never guess").
 ## What exists today
 
 - Site lessons after each tier-2 run (`spine/lessons.py`), fed back as hints; almost all
-  come from parks (a clean run only records once per site).
+  come from parks (now: clean submits are reviewed too, confirmed lessons ranked first).
 - Proposals for adapters/playbooks (`browser/learning.py`): written, never reviewed (93).
 - `spine/revive.py` unparks needs_answer jobs the provider can now answer.
 - Only STUCK escalates (BF6); only CAPTCHA/bot_wall sites come back after a cool-down.

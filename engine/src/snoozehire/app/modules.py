@@ -95,6 +95,7 @@ from snoozehire.mail.monitor import JobMailMonitor, MonitorReport
 from snoozehire.screening.history import ApplicationHistory
 from snoozehire.screening.screener import Screener
 from snoozehire.spine.runtime import ModuleRunner, ScheduledModule
+from snoozehire.spine.todo import DailyTodo
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import InboxRepository
 
@@ -574,6 +575,9 @@ class EngineModules:
             ScheduledModule.MAIL_MONITOR: self.mail_tick,
             ScheduledModule.LINKEDIN_INBOX: self.inbox_tick,
             ScheduledModule.FOLLOW_UPS: self._outreach.outreach_tick,
+            ScheduledModule.HUMAN_TODO: DailyTodo(
+                self._store, self._notifier, clock=self._clock
+            ).tick,
         }
 
 

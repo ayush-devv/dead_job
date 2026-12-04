@@ -215,6 +215,13 @@ Five-field cron expressions in your time zone.
 | `mail_monitor` | `*/45 * * * *` |
 | `linkedin_inbox` | `0 9,13,18,22 * * *` |
 | `follow_ups` | `0 10 * * *` |
+| `human_todo` | `0 8 * * *` |
+
+**Daily to-do.** `human_todo` sends one notification each morning listing what only you can do:
+CAPTCHA or bot checks (with the apply link), sign-ins (with the `snoozehire vault account add`
+command), submits to check in your email and sites waiting for your approval. Nothing is sent
+when the list is empty, and it is sent outside the run window too. The same list is shown at the
+top of **Needs attention**.
 
 **Applying early.** Recruiters read the first applicants first, so:
 
