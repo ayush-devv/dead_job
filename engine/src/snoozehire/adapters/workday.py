@@ -309,8 +309,7 @@ class WorkdayAdapter(MultiStepAdapter):
             return None
         progress = FillProgress()
         await fill_fields(ctx, boxes, progress, min_confidence=self.min_confidence)
-        park = report_from(progress, ready=False).park
-        return None if park is None else park.model_copy(update={"step": "sign_in"})
+        return report_from(progress, ready=False).park
 
     async def _signed_in(self, ctx: ApplyContext, *, creating: bool) -> ParkInfo | None:
         """None once the sign-in form is gone; else a sign-in park with the page's own

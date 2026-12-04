@@ -89,11 +89,16 @@
     button.dataset.automationId = 'createAccountSubmitButton';
   }
   // ?create=1&terms=1, as live Workday on some tenants: Create Account also needs its
-  // own terms checkbox ticked (no "required" mark in the markup).
+  // own terms checkbox ticked (no "required" mark in the markup). Styled as live: the
+  // input is transparent (opacity 0, absolute, 24x24) under a drawn box that lets
+  // clicks through.
   if (location.search.includes('terms')) {
     const step = document.getElementById('signin');
     const wrap = document.createElement('div');
-    wrap.innerHTML = '<input id="wd-terms" type="checkbox" aria-checked="false" data-automation-id="createAccountCheckbox"><label for="wd-terms">I willingly accept the Terms and Conditions for submitting an application with Acme.</label>';
+    wrap.style.cssText = 'position:relative;padding-left:32px;min-height:24px';
+    wrap.innerHTML = '<input id="wd-terms" type="checkbox" aria-checked="false" data-automation-id="createAccountCheckbox" style="opacity:0;position:absolute;left:0;top:0;width:24px;height:24px;margin:0">'
+      + '<span style="position:absolute;left:3px;top:3px;width:18px;height:18px;border:1px solid #333;pointer-events:none"></span>'
+      + '<label for="wd-terms">I willingly accept the Terms and Conditions for submitting an application with Acme.</label>';
     step.insertBefore(wrap, step.querySelector('button'));
   }
   // ?overlay=1, as live Workday: a header "Sign In" that only reopens the form, and the
