@@ -12,6 +12,9 @@ One server runs inside the engine process. Model runs reach it through the
 * It binds to ``127.0.0.1`` by default, with DNS-rebinding protection (Host and
   Origin checks). On the team server it binds to the internal network only.
 
+An ``observe_screenshot`` result carries its image as an MCP image content item (the
+model sees an image block), never as base64 text; the JSON part has the rest.
+
 Engine errors come back as MCP tool errors carrying the error ``code`` and message.
 Engine error messages never contain secrets (contracts/errors.py); unexpected
 exceptions are reported as ``internal_error`` without detail.
@@ -111,6 +114,30 @@ def _text_result(payload: dict[str, JsonValue], *, is_error: bool) -> types.Call
     )
 
 
+_IMAGE_FIELD = "image_base64"
+
+
+def _tool_result(payload: dict[str, JsonValue]) -> types.CallToolResult:
+    """A successful result; an image field becomes an image content item."""
+    image = payload.get(_IMAGE_FIELD)
+    if not isinstance(image, str) or not image:
+        return _text_result(payload, is_error=False)
+    rest = {k: v for k, v in payload.items() if k != _IMAGE_FIELD}
+    media_type = rest.get("media_type")
+    return types.CallToolResult(
+        content=[
+            types.ImageContent(
+                type="image",
+                data=image,
+                mime_type=media_type if isinstance(media_type, str) else "image/jpeg",
+            ),
+            types.TextContent(type="text", text=json.dumps(rest, ensure_ascii=False)),
+        ],
+        structured_content=rest,
+        is_error=False,
+    )
+
+
 class EngineToolServer:
     """Serves the registry's tools to model runs over streamable HTTP (MCP)."""
 
@@ -186,7 +213,7 @@ class EngineToolServer:
                 {"error": "internal_error", "detail": "the engine failed to run this tool"},
                 is_error=True,
             )
-        return _text_result(output, is_error=False)
+        return _tool_result(output)
 
     # ------------------------------------------------------------------ ASGI app
 

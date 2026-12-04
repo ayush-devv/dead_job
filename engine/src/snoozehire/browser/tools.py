@@ -1,7 +1,7 @@
 """MCP tool handlers for the browser tools (ADR-0003, ADR-0005, TM9, S3).
 
 The spine owns the MCP server and the :class:`~snoozehire.contracts.tools.ToolRegistry`;
-:func:`register_browser_tools` adds ``observe``, ``act``, ``extract``,
+:func:`register_browser_tools` adds ``observe``, ``observe_screenshot``, ``act``, ``extract``,
 ``fill_credential``, ``fill_otp`` and ``submit_application``.
 
 * The session comes from a :class:`SessionProvider` keyed by the verified token claims,
@@ -30,6 +30,7 @@ from snoozehire.contracts.errors import (
 )
 from snoozehire.contracts.jobs import ParkInfo, ParkReason
 from snoozehire.contracts.tools import (
+    ActAction,
     ActInput,
     ActOutput,
     ExtractInput,
@@ -41,6 +42,8 @@ from snoozehire.contracts.tools import (
     JobTokenClaims,
     ObserveInput,
     ObserveOutput,
+    ObserveScreenshotInput,
+    ObserveScreenshotOutput,
     SubmitApplicationInput,
     SubmitApplicationOutput,
     SubmitStatus,
@@ -50,12 +53,15 @@ from snoozehire.contracts.tools import (
     ToolRegistry,
 )
 
+from .services import TakesScreenshots
+
 __all__ = [
     "ActHandler",
     "ExtractHandler",
     "FillCredentialHandler",
     "FillOtpHandler",
     "ObserveHandler",
+    "ObserveScreenshotHandler",
     "SessionProvider",
     "SubmitApplicationHandler",
     "register_browser_tools",
@@ -125,6 +131,28 @@ class ObserveHandler:
             raise
 
 
+class ObserveScreenshotHandler:
+    """``observe_screenshot``: a masked image of the pinned page for the model."""
+
+    def __init__(self, provider: SessionProvider) -> None:
+        self._provider = provider
+
+    async def __call__(
+        self, ctx: ToolContext, args: ObserveScreenshotInput, /
+    ) -> ObserveScreenshotOutput:
+        """Handle one call."""
+        session = await _session(self._provider, ctx)
+        if args.target is not None:
+            _require_ref(args.target)
+        if not isinstance(session, TakesScreenshots):
+            raise GateRefused(GateRefusalCode.UNKNOWN_TARGET, "this browser takes no screenshots")
+        try:
+            return await session.observe_screenshot(args)
+        except (Parked, AccountHealthWarning) as exc:
+            await _park_from(self._provider, ctx, exc)
+            raise
+
+
 class ActHandler:
     """``act``: one gated action; Submit controls are refused."""
 
@@ -135,7 +163,8 @@ class ActHandler:
         """Handle one call."""
         session = await _session(self._provider, ctx)
         try:
-            _require_ref(args.target)
+            if args.action is not ActAction.CLICK_AT:
+                _require_ref(args.target or "")
             return await session.act(args)
         except GateRefused as exc:
             return ActOutput(
@@ -228,6 +257,7 @@ class SubmitApplicationHandler:
 def register_browser_tools(registry: ToolRegistry, provider: SessionProvider) -> None:
     """Register every browser tool handler on ``registry``."""
     registry.register(ToolName.OBSERVE, ObserveHandler(provider))
+    registry.register(ToolName.OBSERVE_SCREENSHOT, ObserveScreenshotHandler(provider))
     registry.register(ToolName.ACT, ActHandler(provider))
     registry.register(ToolName.EXTRACT, ExtractHandler(provider))
     registry.register(ToolName.FILL_CREDENTIAL, FillCredentialHandler(provider))

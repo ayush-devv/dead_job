@@ -32,6 +32,7 @@ page (ADR-0005, R1, S3, SEC1, BF2-BF5, S1, S7).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import logging
@@ -78,6 +79,7 @@ from snoozehire.contracts.errors import (
     DomainNotAllowed,
     FailureKind,
     GateRefusalCode,
+    GateRefused,
     HeadlessRefused,
     IdempotencyConflict,
     KillSwitchEngaged,
@@ -115,6 +117,8 @@ from snoozehire.contracts.tools import (
     FillOtpStatus,
     ObserveInput,
     ObserveOutput,
+    ObserveScreenshotInput,
+    ObserveScreenshotOutput,
     OtpChannel,
     OtpKind,
     SnapshotNode,
@@ -155,6 +159,7 @@ from .hosts import (
 from .interception import is_submission_request
 from .linkedin import LinkedInMeter, is_linkedin_host
 from .naukri import NaukriBudgetExhausted, NaukriMeter, is_naukri_host
+from .screenshot import POINT_JS, shrink
 from .services import (
     HELD_PREFIX,
     AccountLookup,
@@ -185,6 +190,11 @@ _log = logging.getLogger(__name__)
 
 _SCREENSHOT_TIMEOUT_MS = 15_000
 """Per screenshot attempt (the full page, then the visible part), well under a step."""
+
+_SHOT_MASK_ATTR = "data-snoozehire-mask"
+"""Marks the frame element of another site's frame so ``observe_screenshot`` blanks it."""
+_SHOT_SCHEMES = frozenset({"http", "https"})
+_POINT_NOT_CONTROL = frozenset({"iframe", "frame", "html", "body"})
 
 _REF = re.compile(r"^e\d+$")
 _FORM_PROBE_JS = r"""
@@ -552,6 +562,7 @@ class GatedSession:
         self._status: ApplyStatus | None = None
         self._secret_values: set[str] = set()
         self._mask_selectors: set[str] = set()
+        self._shot: tuple[str, float] | None = None  # (url, image px per CSS px)
         self._otp_reads: dict[str, int] = {}
         self._form_seen_at: dict[str, datetime] = {}
         self._noop_key: tuple[str, ...] | None = None
@@ -1366,6 +1377,124 @@ class GatedSession:
         hands them over from its own snapshot (the same scrubbed text the model saw)."""
         return self._choices.get(ref)
 
+    async def observe_screenshot(self, request: ObserveScreenshotInput) -> ObserveScreenshotOutput:
+        """A small JPEG of the viewport, or of one element, for the model (S3, SEC1).
+
+        Gated like :meth:`observe`; it captures only a pinned http(s) page, blanks out
+        password and one-time-code fields, fields that took a secret and every frame
+        from another site, and captures nothing while a typed secret shows as page text.
+        Raises :class:`GateRefused` when it may not capture."""
+        async with self._lock:
+            await self._guard()
+            state = await self._state()
+            await self._backstop(state)
+            await self._check_walls(state)
+            url = self._page.url
+            scheme = urlsplit(url).scheme.lower() if url else ""
+            if scheme not in _SHOT_SCHEMES or not self._pin.allows_url(url):
+                raise GateRefused(
+                    GateRefusalCode.OFF_DOMAIN_NAVIGATION,
+                    "the page is not on the job's pinned hosts; nothing was captured",
+                )
+            if self._secret_shown(state):
+                raise GateRefused(
+                    GateRefusalCode.GATE_CLOSED,
+                    "a secret typed on this page shows as page text; nothing was captured",
+                )
+            handle: ElementHandle | None = None
+            if request.target is not None:
+                resolved = await self._resolve(request.target)
+                if resolved is None or not self._pin.allows_url(resolved[1].url):
+                    raise GateRefused(
+                        GateRefusalCode.UNKNOWN_TARGET, "no such element; observe again"
+                    )
+                handle = resolved[0]
+            masks = await self._shot_masks()
+            try:
+                if handle is None:
+                    raw = await self._page.screenshot(
+                        type="png", scale="css", mask=masks, timeout=_SCREENSHOT_TIMEOUT_MS
+                    )
+                else:
+                    raw = await handle.screenshot(
+                        type="png", scale="css", mask=masks, timeout=_SCREENSHOT_TIMEOUT_MS
+                    )
+            except PlaywrightError as exc:
+                raise AdapterError(
+                    "browser",
+                    FailureKind.RETRIABLE,
+                    f"screenshot failed: {exc.message.splitlines()[0][:200]}",
+                ) from exc
+            shot = shrink(raw)
+            if handle is None:
+                self._shot = (url, shot.scale)
+            self._trace(
+                "observe_screenshot",
+                target=request.target or "",
+                detail=f"{shot.width}x{shot.height}, {len(shot.data)} bytes",
+            )
+            return ObserveScreenshotOutput(
+                url=self._scrub(url),
+                title=self._scrub(state.title)[:300],
+                width=shot.width,
+                height=shot.height,
+                element=handle is not None,
+                image_base64=base64.b64encode(shot.data).decode("ascii"),
+            )
+
+    def _secret_shown(self, state: PageState) -> bool:
+        """True when a typed secret is in the page's visible text or title: masks cover
+        fields, not text a page copied a secret into (SEC1)."""
+        forms = self._secret_forms()
+        texts = [state.title, *(text for _, text in state.documents)]
+        return any(form in text for form in forms for text in texts)
+
+    async def _shot_masks(self) -> list[Locator]:
+        """Locators to blank in a model-facing screenshot, in every pinned frame: secret
+        fields, plus the frame element of each frame from another site (S3)."""
+        main = self._page.main_frame
+        pinned: list[Frame] = []
+        for frame in self._page.frames:
+            if frame == main or self._pin.allows_url(frame.url):
+                pinned.append(frame)
+                continue
+            with contextlib.suppress(PlaywrightError):
+                element = await frame.frame_element()
+                await element.evaluate("(e, a) => e.setAttribute(a, '')", _SHOT_MASK_ATTR)
+        selectors = sorted(
+            {"input[type=password]", _OTP_MASK, f"[{_SHOT_MASK_ATTR}]", *self._mask_selectors}
+        )
+        return [frame.locator(s) for frame in pinned for s in selectors]
+
+    async def _point_target(self, request: ActInput) -> ElementHandle:
+        """The element at ``click_at``'s point of the last full-page screenshot: the
+        deepest one there (through shadow roots), never a frame or the page itself."""
+        shot = self._shot
+        if shot is None or shot[0] != self._page.url:
+            raise _Refused(
+                GateRefusalCode.UNKNOWN_TARGET,
+                "click_at needs a full-page observe_screenshot of this page first",
+            )
+        scale = shot[1]
+        point = [(request.x or 0) / scale, (request.y or 0) / scale]
+        try:
+            found = await self._page.main_frame.evaluate_handle(POINT_JS, point)
+        except PlaywrightError:
+            found = None
+        element = found.as_element() if found is not None else None
+        if element is None:
+            raise _Refused(
+                GateRefusalCode.UNKNOWN_TARGET,
+                "no element at that point; take a new observe_screenshot",
+            )
+        tag = str(await element.evaluate("e => e.tagName.toLowerCase()"))
+        if tag in _POINT_NOT_CONTROL:
+            raise _Refused(
+                GateRefusalCode.UNKNOWN_TARGET,
+                f"that point is not a control (a {tag}); observe and act on a ref",
+            )
+        return element
+
     async def extract(self, request: ExtractInput) -> ExtractOutput:
         """Structured fields from the page, deterministically (no model)."""
         async with self._lock:
@@ -1393,18 +1522,31 @@ class GatedSession:
                 return self._refuse(refused.code, refused.detail)
 
     async def _act(self, request: ActInput) -> ActOutput:
-        resolved = await self._resolve(request.target)
+        if request.action is ActAction.CLICK_AT:
+            # The element at the point, then exactly the path of an ordinary click: the
+            # same Submit gate, link pinning, QA1 and dry-run write window (ADR-0005).
+            point_handle = await self._point_target(request)
+            request = request.model_copy(
+                update={
+                    "action": ActAction.CLICK,
+                    "target": f"@{request.x},{request.y}",
+                    "x": None,
+                    "y": None,
+                }
+            )
+            resolved: tuple[ElementHandle, Frame] | None = (point_handle, self._page.main_frame)
+        else:
+            resolved = await self._resolve(request.target or "")
         if resolved is None:
             raise _Refused(GateRefusalCode.UNKNOWN_TARGET, "no such element; observe again")
         handle, _frame = resolved
+        target = request.target or ""
         facts = await self._facts(handle)
         if request.action in _TYPING:
             self._typing_pinned(facts)
-        key = (request.action.value, request.target, request.value or "", str(request.artifact))
+        key = (request.action.value, target, request.value or "", str(request.artifact))
         if key == self._noop_key and self._noop_repeats >= self._settings.max_stuck_repeats:
-            info = Parked(
-                ParkReason.STUCK, f"{request.action.value} on {request.target} changed nothing"
-            )
+            info = Parked(ParkReason.STUCK, f"{request.action.value} on {target} changed nothing")
             if self._deps.events is not None:
                 await self._deps.events.parked(self._job, info.info)
             raise info
@@ -1454,7 +1596,7 @@ class GatedSession:
         if blocked is not None and not unplanned:
             self._trace(
                 request.action.value,
-                target=request.target,
+                target=target,
                 facts=facts,
                 value_hint=hint,
                 outcome="blocked",
@@ -1472,7 +1614,7 @@ class GatedSession:
             self._noop_key = key
         self._trace(
             request.action.value,
-            target=request.target,
+            target=target,
             facts=facts,
             value_hint=hint,
             url=after.url,
@@ -1636,7 +1778,7 @@ class GatedSession:
             # back "0 days", and "Immediate" was refused; with the options the lookup
             # answers with the option itself.
             choice = action is not ActAction.TYPE
-            self._refuse_untraced(facts.name or request.target, choice=choice)
+            self._refuse_untraced(facts.name or request.target or "", choice=choice)
 
     @staticmethod
     def _choice_traced(known: KnownValues, facts: ElementFacts) -> bool:
@@ -1716,6 +1858,8 @@ class GatedSession:
                 case ActAction.SCROLL:
                     await handle.scroll_into_view_if_needed(timeout=limit)
                     await self._page.mouse.wheel(0, 800)
+                case ActAction.CLICK_AT:  # resolved to a CLICK in :meth:`_act`
+                    return "click_at reached the browser unresolved"
         except PlaywrightError as exc:
             return f"{request.action.value} failed: {exc.message.splitlines()[0][:200]}"
         return None

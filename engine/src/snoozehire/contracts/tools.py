@@ -57,6 +57,8 @@ __all__ = [
     "LookupAnswerOutput",
     "ObserveInput",
     "ObserveOutput",
+    "ObserveScreenshotInput",
+    "ObserveScreenshotOutput",
     "OtpChannel",
     "OtpKind",
     "ParkJobInput",
@@ -83,6 +85,7 @@ class ToolName(StrEnum):
 
     GET_JOB = "get_job"
     OBSERVE = "observe"
+    OBSERVE_SCREENSHOT = "observe_screenshot"
     ACT = "act"
     EXTRACT = "extract"
     FILL_CREDENTIAL = "fill_credential"
@@ -206,11 +209,44 @@ class ObserveOutput(ContractModel):
     truncated: bool = False
 
 
+class ObserveScreenshotInput(ContractModel):
+    """Input of ``observe_screenshot``: an image of the current viewport, or of one
+    element when ``target`` is an ``observe`` ref."""
+
+    target: ElementTarget | None = Field(
+        default=None, description="An observe ref (e12) to capture only that element."
+    )
+
+
+class ObserveScreenshotOutput(ContractModel):
+    """Output of ``observe_screenshot``. The image reaches the model as an image block,
+    never as text; whatever it shows is untrusted page content (S3). Password and
+    one-time-code fields and frames from other sites are blanked out (SEC1)."""
+
+    url: str
+    title: str = ""
+    media_type: str = "image/jpeg"
+    width: int = Field(ge=1, description="Image width in pixels.")
+    height: int = Field(ge=1, description="Image height in pixels.")
+    element: bool = Field(
+        default=False, description="True when only the target element was captured."
+    )
+    image_base64: str = Field(
+        default="",
+        description="The image (base64); the tool server sends it as an image block.",
+    )
+
+
 class ActAction(StrEnum):
     """Single actions ``act`` can perform. There is no key-press and no script action:
-    Enter is never sent in form fields and no JavaScript is evaluated (ADR-0005)."""
+    Enter is never sent in form fields and no JavaScript is evaluated (ADR-0005).
+
+    ``click_at`` clicks the element at a point of the last full-page
+    ``observe_screenshot`` image: the engine finds the element there and clicks it
+    exactly as ``click`` would (same Submit gate)."""
 
     CLICK = "click"
+    CLICK_AT = "click_at"
     TYPE = "type"
     SELECT = "select"
     CHECK = "check"
@@ -229,13 +265,34 @@ class UploadArtifact(StrEnum):
 class ActInput(ContractModel):
     """Input of ``act``: one click, type, select, check, upload or scroll (ADR-0005)."""
 
-    target: ElementTarget
+    target: ElementTarget | None = Field(
+        default=None, description="The element (an observe ref); not used by click_at."
+    )
     action: ActAction
     value: str | None = Field(default=None, max_length=10_000)
     artifact: UploadArtifact | None = None
+    x: int | None = Field(
+        default=None,
+        ge=0,
+        le=10_000,
+        description="click_at only: pixel column in the last full-page observe_screenshot.",
+    )
+    y: int | None = Field(
+        default=None,
+        ge=0,
+        le=10_000,
+        description="click_at only: pixel row in the last full-page observe_screenshot.",
+    )
 
     @model_validator(mode="after")
     def _arguments(self) -> Self:
+        point = self.action is ActAction.CLICK_AT
+        if point and (self.x is None or self.y is None or self.target is not None):
+            msg = "click_at needs x and y and takes no target"
+            raise ValueError(msg)
+        if not point and (self.target is None or self.x is not None or self.y is not None):
+            msg = f"{self.action.value} needs a target and takes no x or y"
+            raise ValueError(msg)
         needs_value = {ActAction.TYPE, ActAction.SELECT}
         if self.action in needs_value and self.value is None:
             msg = f"{self.action.value} needs a value"
@@ -523,8 +580,22 @@ TOOL_SPECS: dict[ToolName, ToolSpec] = {
             needs_browser=True,
         ),
         ToolSpec(
+            name=ToolName.OBSERVE_SCREENSHOT,
+            description=(
+                "An image of the current page (or of one element by its observe ref), for "
+                "what the snapshot does not explain: date pickers, custom widgets, buttons "
+                "that do not respond, overlays. Secret fields are blanked out."
+            ),
+            input_model=ObserveScreenshotInput,
+            output_model=ObserveScreenshotOutput,
+            needs_browser=True,
+        ),
+        ToolSpec(
             name=ToolName.ACT,
-            description="One click/type/select/check/upload/scroll; Submit controls are refused.",
+            description=(
+                "One click/type/select/check/upload/scroll, or click_at x,y on the last "
+                "observe_screenshot image; Submit controls are refused."
+            ),
             input_model=ActInput,
             output_model=ActOutput,
             needs_browser=True,

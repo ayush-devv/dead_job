@@ -43,6 +43,8 @@ from snoozehire.contracts.policy import (
     SideEffectRequest,
 )
 from snoozehire.contracts.tools import (
+    ObserveScreenshotInput,
+    ObserveScreenshotOutput,
     SubmitApplicationInput,
     SubmitApplicationOutput,
     SubmitStatus,
@@ -165,6 +167,15 @@ class RefusedUrls(Protocol):
     @property
     def refused_urls(self) -> list[str]:
         """Each refused URL once, oldest first."""
+        ...
+
+
+@runtime_checkable
+class TakesScreenshots(Protocol):
+    """A session that can show the model an image of the page (``observe_screenshot``)."""
+
+    async def observe_screenshot(self, request: ObserveScreenshotInput) -> ObserveScreenshotOutput:
+        """A masked, downscaled image of the pinned page or one element."""
         ...
 
 

@@ -30,6 +30,7 @@ from snoozehire.contracts.errors import (
 )
 from snoozehire.contracts.jobs import ParkInfo, ParkReason
 from snoozehire.contracts.tools import (
+    ActAction,
     ActInput,
     ActOutput,
     EvidenceKind,
@@ -43,6 +44,8 @@ from snoozehire.contracts.tools import (
     JobTokenClaims,
     ObserveInput,
     ObserveOutput,
+    ObserveScreenshotInput,
+    ObserveScreenshotOutput,
     SubmitApplicationInput,
     SubmitApplicationOutput,
     SubmitStatus,
@@ -57,6 +60,7 @@ OPP = "opp-1"
 _BROWSER_TOOLS = frozenset(
     {
         ToolName.OBSERVE,
+        ToolName.OBSERVE_SCREENSHOT,
         ToolName.ACT,
         ToolName.EXTRACT,
         ToolName.FILL_CREDENTIAL,
@@ -108,6 +112,12 @@ class ScriptedSession:
 
     async def observe(self, request: ObserveInput) -> ObserveOutput:
         return self._play("observe", request, ObserveOutput(url="http://127.0.0.1/a", title="A"))
+
+    async def observe_screenshot(self, request: ObserveScreenshotInput) -> ObserveScreenshotOutput:
+        default = ObserveScreenshotOutput(
+            url="http://127.0.0.1/a", width=4, height=3, image_base64="/9j/AA=="
+        )
+        return self._play("observe_screenshot", request, default)
 
     async def act(self, request: ActInput) -> ActOutput:
         return self._play("act", request, ActOutput(ok=True))
@@ -190,6 +200,7 @@ async def test_a_session_of_another_member_or_job_is_refused(session: ScriptedSe
     provider = Provider(session)
     calls: list[tuple[ToolName, dict[str, JsonValue]]] = [
         (ToolName.OBSERVE, {}),
+        (ToolName.OBSERVE_SCREENSHOT, {}),
         (ToolName.EXTRACT, {"json_schema": {"type": "object"}}),
         (ToolName.ACT, {"target": "e1", "action": "click"}),
         (ToolName.FILL_OTP, {"target": "e1"}),
@@ -239,6 +250,39 @@ async def test_observe_records_a_park_and_an_account_warning_before_raising() ->
         await _call(provider, ToolName.OBSERVE, {})
     assert [p.reason for p in provider.parks] == [ParkReason.ACCOUNT_WARNING]
     assert provider.parks[0].detail == "unusual activity"
+
+
+# --------------------------------------------------------------------------- observe_screenshot
+
+
+async def test_observe_screenshot_returns_the_image_and_takes_refs_only() -> None:
+    session = ScriptedSession()
+    provider = Provider(session)
+    shot = await _call(provider, ToolName.OBSERVE_SCREENSHOT, {"target": "e3"})
+    assert isinstance(shot, dict)
+    assert shot["image_base64"] == "/9j/AA=="
+    assert shot["media_type"] == "image/jpeg"
+    with pytest.raises(GateRefused):
+        await _call(provider, ToolName.OBSERVE_SCREENSHOT, {"target": "css=#password"})
+    assert [name for name, _ in session.calls] == ["observe_screenshot"]
+
+
+async def test_observe_screenshot_records_a_park_before_raising() -> None:
+    captcha = Blocked(ParkReason.CAPTCHA, "a CAPTCHA", action="solve it")
+    provider = Provider(ScriptedSession(observe_screenshot=captcha))
+    with pytest.raises(Blocked):
+        await _call(provider, ToolName.OBSERVE_SCREENSHOT, {})
+    assert [p.reason for p in provider.parks] == [ParkReason.CAPTCHA]
+
+
+async def test_click_at_reaches_the_session_without_a_ref() -> None:
+    session = ScriptedSession()
+    out = await _call(Provider(session), ToolName.ACT, {"action": "click_at", "x": 5, "y": 7})
+    assert isinstance(out, dict)
+    assert out["ok"] is True
+    request = session.calls[0][1]
+    assert isinstance(request, ActInput)
+    assert (request.action, request.x, request.y) == (ActAction.CLICK_AT, 5, 7)
 
 
 # --------------------------------------------------------------------------- act
