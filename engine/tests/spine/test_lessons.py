@@ -7,6 +7,7 @@ a hostile page cannot plant a link or an instruction override in a lesson.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from snoozehire.spine.lessons import (
     LessonReview,
     clean_lessons,
     lesson_site,
+    merge_lessons,
     review_spec,
 )
 from tests.contracts.fakes import InMemoryPolicy
@@ -105,7 +107,12 @@ def test_the_review_step_is_tool_less_cheap_and_reads_only_untrusted_data() -> N
     assert spec.tools == []
     assert spec.model_tier is ModelTier.CHEAP
     assert spec.max_turns <= 2
-    assert set(spec.untrusted_keys) == {"stop_reason", "steps", "current_lessons"}
+    assert set(spec.untrusted_keys) == {
+        "stop_reason",
+        "steps",
+        "current_lessons",
+        "confirmed_lessons",
+    }
 
 
 async def test_lessons_are_versioned_and_can_be_rolled_back(tmp_path: Path) -> None:
@@ -302,3 +309,119 @@ async def test_a_run_that_never_acted_teaches_nothing(job: ApplyJob, tmp_path: P
     site = lesson_site(job.apply_url, job.portal)
     assert site is not None
     assert await store.latest("asha", site) is None
+
+
+# --------------------------------------------------------------------------- successes
+
+
+WORKED = "Choosing the Country code first lets Next move to the review page."
+WRONG = "The form needs the resume uploaded twice before Next works."
+
+
+def _submitting(tmp_path: Path) -> tuple[AgentApplyExecutor, ToolCallingDriver, FileLessonStore]:
+    executor, _, store = _executor(tmp_path)
+    tokens = JobTokenService()
+    runs = ActiveRuns()
+    registry = HandlerRegistry()
+    register_spine_tools(registry, runs)
+    register_browser_tools(registry, runs)
+    access = EngineToolAccess(tokens, runs, "http://127.0.0.1:1/mcp")
+    sessions = FakeSessions(lambda j: TracedFakeSession(j.member_id, j.opportunity_id))
+    executor = AgentApplyExecutor(access, sessions, lessons=store)
+    submit = ToolCall(ToolName.SUBMIT_APPLICATION, {"target": "e42"})
+    driver = ToolCallingDriver(
+        access, registry, tokens.verify, [ToolCall(ToolName.GET_JOB), submit]
+    )
+    return executor, driver, store
+
+
+async def test_a_clean_submit_is_reviewed_even_when_the_site_has_lessons(
+    job: ApplyJob, tmp_path: Path
+) -> None:
+    """Lessons learn what worked, not only what parked: the review runs after every
+    clean submit; what it keeps is confirmed, what it drops (contradicted) is gone."""
+    executor, inner, store = _submitting(tmp_path)
+    site = lesson_site(job.apply_url, job.portal)
+    assert site is not None
+    await store.save("asha", site, [PHENOM_LESSON, WRONG])
+    driver = ReviewingDriver(inner, [WORKED, PHENOM_LESSON])
+
+    outcome = await executor.apply(job, driver=driver)
+
+    assert outcome.status is ApplyStatus.SUBMITTED
+    review = driver.specs[-1]
+    assert review.name == LESSON_STEP
+    assert review.model_tier is ModelTier.CHEAP
+    assert review.tools == []
+    assert review.input["outcome"] == "submitted"
+    saved = await store.latest("asha", site)
+    assert saved is not None
+    assert saved.lessons == [WORKED, PHENOM_LESSON]  # WRONG was contradicted
+    assert saved.confirmed == [WORKED, PHENOM_LESSON]
+    assert saved.note == "after a submitted run"
+
+
+async def test_a_park_cannot_drop_a_confirmed_lesson(job: ApplyJob, tmp_path: Path) -> None:
+    executor, inner, store = _executor(tmp_path)
+    site = lesson_site(job.apply_url, job.portal)
+    assert site is not None
+    await store.save("asha", site, [WORKED, WRONG], confirmed=[WORKED])
+    driver = ReviewingDriver(inner, [PHENOM_LESSON])  # the park review drops both
+
+    outcome = await executor.apply(job, driver=driver)
+
+    assert outcome.status is ApplyStatus.PARKED
+    review = driver.specs[-1]
+    assert review.input["confirmed_lessons"] == [WORKED]
+    assert "confirmed_lessons" in review.untrusted_keys
+    saved = await store.latest("asha", site)
+    assert saved is not None
+    assert saved.lessons == [WORKED, PHENOM_LESSON]  # confirmed first, kept
+    assert saved.confirmed == [WORKED]
+
+
+async def test_a_submit_that_confirms_unchanged_lessons_still_saves(
+    job: ApplyJob, tmp_path: Path
+) -> None:
+    executor, inner, store = _submitting(tmp_path)
+    site = lesson_site(job.apply_url, job.portal)
+    assert site is not None
+    await store.save("asha", site, [PHENOM_LESSON])
+    driver = ReviewingDriver(inner, [PHENOM_LESSON])
+    await executor.apply(job, driver=driver)
+    saved = await store.latest("asha", site)
+    assert saved is not None
+    assert (saved.version, saved.confirmed) == (2, [PHENOM_LESSON])
+    # The next identical success changes nothing: no new version.
+    await executor.apply(job, driver=driver)
+    again = await store.latest("asha", site)
+    assert again is not None
+    assert again.version == 2
+
+
+def test_merge_keeps_the_best_eight_confirmed_first() -> None:
+    confirmed = [f"Confirmed lesson number {i} about the form." for i in range(3)]
+    learned = [f"New lesson number {i} about the form." for i in range(8)]
+    kept, held = merge_lessons(learned, confirmed, submitted=False)
+    assert len(kept) == MAX_LESSONS
+    assert kept[:3] == confirmed
+    assert held == confirmed
+    kept, held = merge_lessons(learned, confirmed, submitted=True)
+    assert kept == learned
+    assert held == learned
+
+
+async def test_old_lesson_files_without_confirmations_still_load(tmp_path: Path) -> None:
+    folder = tmp_path / "asha" / "lessons" / "globex.example"
+    folder.mkdir(parents=True)
+    legacy = {
+        "site": "globex.example",
+        "version": 1,
+        "lessons": [PHENOM_LESSON],
+        "updated_at": "2026-11-01T00:00:00Z",
+        "note": "",
+    }
+    (folder / "v0001.json").write_text(json.dumps(legacy), encoding="utf-8")
+    latest = await FileLessonStore(tmp_path).latest("asha", "globex.example")
+    assert latest is not None
+    assert latest.confirmed == []

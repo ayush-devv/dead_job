@@ -111,6 +111,7 @@ from .lessons import (
     LessonReview,
     clean_lessons,
     lesson_site,
+    merge_lessons,
     review_spec,
     trace_lines,
 )
@@ -801,6 +802,7 @@ class AgentApplyExecutor:
             else None
         )
         hints = current.lessons if current is not None else []
+        confirmed = current.confirmed if current is not None else []
         first = await self._attempt(job, driver, playbook, self._tier, hints)
         outcome, traced = first.outcome, first.traced
         if _stuck(outcome) and self._tier is not ModelTier.STRONG:
@@ -812,7 +814,7 @@ class AgentApplyExecutor:
                 outcome = _escalated(outcome, second)
                 traced = second.traced or traced
         self._learn(job, outcome, traced)
-        await self._review(job, driver, outcome, traced, site, hints)
+        await self._review(job, driver, outcome, traced, site, hints, confirmed)
         return outcome.model_copy(update={"adapter": TIER2_ADAPTER})
 
     async def _review(
@@ -823,16 +825,15 @@ class AgentApplyExecutor:
         traced: TracedSession | None,
         site: str | None,
         current: Sequence[str],
+        confirmed: Sequence[str] = (),
     ) -> None:
         """The self-learning loop (:mod:`.lessons`): a tool-less step turns how this run
-        went into the site's lessons for the next run. Skipped after a clean submit on a
-        site that already has lessons. Never changes the outcome: any failure here is
-        logged and dropped."""
+        went into the site's lessons for the next run, after a clean submit too (what
+        worked; the lessons it kept become confirmed, :func:`.lessons.merge_lessons`).
+        Never changes the outcome: any failure here is logged and dropped."""
         if self._lessons is None or site is None or traced is None or _closed(outcome):
             return
         steps = trace_lines(list(traced.trace))
-        if outcome.status is ApplyStatus.SUBMITTED and current:
-            return
         if not any(entry.action != "goto" for entry in traced.trace):
             # Only the opening page load: the run never acted (no turns left, a refused
             # step), so it shows nothing about the site. Seen live: such a "lesson" was
@@ -848,6 +849,7 @@ class AgentApplyExecutor:
             stop_reason=stop or "",
             trace=steps,
             current=current,
+            confirmed=confirmed,
         )
         try:
             if isinstance(driver, MeteredDriver):
@@ -858,13 +860,19 @@ class AgentApplyExecutor:
                 _log.info("site lessons for %s not updated: %s", site, result.status.value)
                 return
             learned = clean_lessons(result.parse(LessonReview).lessons)
-            if learned and learned != list(current):
+            if not learned:
+                return
+            kept, held = merge_lessons(
+                learned, confirmed, submitted=outcome.status is ApplyStatus.SUBMITTED
+            )
+            if kept != list(current) or held != list(confirmed):
                 saved = await self._lessons.save(
                     job.member_id,
                     site,
-                    learned,
+                    kept,
                     source_opportunity=job.opportunity_id,
                     note=f"after a {outcome.status.value} run",
+                    confirmed=held,
                 )
                 _log.info("site lessons for %s: version %d", site, saved.version)
         except Exception as exc:
