@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -425,3 +426,26 @@ async def test_old_lesson_files_without_confirmations_still_load(tmp_path: Path)
     latest = await FileLessonStore(tmp_path).latest("asha", "globex.example")
     assert latest is not None
     assert latest.confirmed == []
+
+
+async def test_a_playbook_the_member_accepted_loads_on_that_site(
+    job: ApplyJob, tmp_path: Path
+) -> None:
+    """X6: an accepted playbook proposal (console) joins the run's skills for its host."""
+    executor, inner, _ = _executor(tmp_path)
+    seen: list[tuple[str, str]] = []
+
+    def accepted(member: str, host: str) -> str | None:
+        seen.append((member, host))
+        return "playbook-proposed-site"
+
+    executor = AgentApplyExecutor(
+        executor._access,  # pyright: ignore[reportPrivateUsage]
+        executor._sessions,  # pyright: ignore[reportPrivateUsage]
+        playbook_for=lambda portal: "playbook-unknown",
+        site_playbook=accepted,
+    )
+    driver = ReviewingDriver(inner, [PHENOM_LESSON])
+    await executor.apply(job, driver=driver)
+    assert driver.specs[0].skills == ["playbook-unknown", "playbook-proposed-site"]
+    assert seen == [("asha", urlsplit(job.apply_url).hostname)]

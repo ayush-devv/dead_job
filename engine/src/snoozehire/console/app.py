@@ -32,7 +32,7 @@ from snoozehire.contracts.config import RunMode
 from .auth import AuthError, NotAuthenticated
 from .context import ConsoleContext, ConsoleDeps
 from .ratelimit import SlidingWindowLimiter
-from .routes import admin, attention, controls, live, outreach, setup, sheet
+from .routes import admin, attention, controls, live, outreach, proposals, setup, sheet
 from .routes import auth as auth_routes
 from .routes import settings as settings_routes
 from .settings import ConsoleSettings
@@ -111,6 +111,7 @@ def create_app(deps: ConsoleDeps, settings: ConsoleSettings) -> FastAPI:
         sheet.router,
         attention.router,
         outreach.router,
+        proposals.router,
         controls.router,
         live.router,
         setup.router,

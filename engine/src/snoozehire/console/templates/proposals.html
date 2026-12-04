@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Learned proposals{% endblock %}
+{% block content %}
+<h1>Learned proposals</h1>
+<p>After its own runs SnoozeHire proposes how to handle a site next time. Nothing is used until you accept it.
+A <strong>playbook</strong> you accept is used on that site's next runs. An <strong>adapter</strong> is code:
+accepting it only marks it for a developer, who adds it from the diff. The engine never changes its own code.</p>
+{% if not available %}
+<p class="muted">Proposals are not set up on this install.</p>
+{% elif not rows %}
+<p class="muted">No proposals yet.</p>
+{% else %}
+<p class="muted">{{ rows | length }} proposal{{ "s" if rows | length != 1 }}, {{ rows | selectattr("status", "equalto", "proposed") | list | length }} waiting for you.</p>
+{% for row in rows %}
+<article class="card item">
+  <h2>{{ row.site }} · {{ row.kind }}</h2>
+  <p class="meta"><span class="badge">{{ row.status }}</span>
+    <span class="muted">· {{ row.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</span></p>
+  <p>{{ row.summary }}</p>
+  <details>
+    <summary>{% if row.kind == "playbook" %}Playbook text{% else %}Diff{% endif %}</summary>
+    <pre class="email-body">{% if row.kind == "playbook" %}{{ row.preview }}{% else %}{{ row.diff }}{% endif %}</pre>
+  </details>
+  <form method="post" action="/proposals/{{ row.id | urlencode }}/decide" class="resolve">
+    {% include "_csrf.html" %}
+    <div class="buttons">
+      {% if row.status != "accepted" %}<button type="submit" name="action" value="accept">{% if row.kind == "playbook" %}Accept and use it{% else %}Accept for a developer{% endif %}</button>{% endif %}
+      {% if row.status != "rejected" %}<button type="submit" name="action" value="reject" class="secondary">Reject</button>{% endif %}
+    </div>
+  </form>
+</article>
+{% endfor %}
+{% endif %}
+{% endblock %}

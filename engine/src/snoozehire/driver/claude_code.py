@@ -43,6 +43,7 @@ from jsonschema import validate as validate_json_schema
 from jsonschema.exceptions import ValidationError as SchemaValidationError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 
+from snoozehire.config.paths import playbooks_dir
 from snoozehire.contracts.connectors import ConnectorHealth, SecretRef, SecretStore
 from snoozehire.contracts.driver import (
     ModelTier,
@@ -139,6 +140,10 @@ class ClaudeCodeSettings(BaseModel):
     """Per-run directories live under ``<runs_root>/<member>/``."""
     skills_root: Path | None = None
     """Folder of skills (``<name>/SKILL.md``); a step copies in only those it names."""
+    data_dir: Path | None = None
+    """The engine's data folder: a skill not in ``skills_root`` is looked up among the
+    step member's accepted playbooks (:func:`~snoozehire.config.paths.playbooks_dir`,
+    X6); None: shared skills only."""
     model_for_tier: dict[ModelTier, str] = Field(
         default_factory=lambda: {
             ModelTier.CHEAP: "haiku",
@@ -516,16 +521,22 @@ class ClaudeCodeDriver:
         env[self._settings.token_env] = token.get_secret_value()
         return env
 
-    def _install_skills(self, names: list[str], config: Path) -> str | None:
+    def _install_skills(self, names: list[str], config: Path, member_id: str) -> str | None:
         if not names:
             return None
         root = self._settings.skills_root
-        if root is None:
+        data_dir = self._settings.data_dir
+        if root is None and data_dir is None:
             return "this step needs skills but no skills_root is configured"
+        roots = [r for r in (root,) if r is not None]
+        if data_dir is not None:
+            roots.append(playbooks_dir(data_dir, member_id))  # accepted by the member (X6)
         target = config / "skills"
         for name in dict.fromkeys(names):
-            source = root / name
-            if not _SKILL_NAME.fullmatch(name) or not (source / "SKILL.md").is_file():
+            if not _SKILL_NAME.fullmatch(name):
+                return f"unknown skill {name!r}"
+            source = next((r / name for r in roots if (r / name / "SKILL.md").is_file()), None)
+            if source is None:
                 return f"unknown skill {name!r}"
             shutil.copytree(source, target / name)
         return None
@@ -574,7 +585,7 @@ class ClaudeCodeDriver:
         try:
             for folder in (config, work):
                 folder.mkdir(parents=True, exist_ok=False)
-            problem = self._install_skills(spec.skills, config)
+            problem = self._install_skills(spec.skills, config, spec.member_id)
             if problem is not None:
                 return StepResult.failed(StepStatus.ERROR, problem, usage=none)
             mcp_path: Path | None = None

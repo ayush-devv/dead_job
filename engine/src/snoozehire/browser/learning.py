@@ -30,6 +30,7 @@ __all__ = [
     "ProposalWriter",
     "TracedSession",
     "proposal_steps",
+    "proposed_playbook_name",
     "render_adapter_module",
     "render_playbook",
 ]
@@ -81,6 +82,13 @@ def proposal_steps(trace: Sequence[TraceEntry]) -> list[dict[str, str]]:
     while steps and steps[0]["kind"] == "goto" and len(steps) > 1 and steps[1]["kind"] == "goto":
         steps.pop(0)
     return steps
+
+
+def proposed_playbook_name(portal_host: str) -> str:
+    """The skill name of a proposed playbook for ``portal_host``, e.g.
+    ``playbook-proposed-careers-acme-test`` (at most 64 characters, a valid skill name)."""
+    slug = safe_segment(portal_host.replace(".", "-"), limit=46).lower()
+    return f"playbook-proposed-{slug}"
 
 
 def _class_name(adapter: str) -> str:
@@ -183,8 +191,7 @@ class ProposalWriter:
         steps = [s for s in proposal_steps(trace) if s["kind"] != "submit"]
         if not any(s["kind"] != "goto" for s in steps):
             return None
-        slug = safe_segment(portal_host.replace(".", "-"), limit=48).lower()
-        name = f"playbook-proposed-{slug}"
+        name = proposed_playbook_name(portal_host)
         source = render_playbook(name, portal_host, steps, reason)
         return self._write(
             member_id, name, portal_host, f"{_PLAYBOOK_DIR}/{name}/SKILL.md", source, steps

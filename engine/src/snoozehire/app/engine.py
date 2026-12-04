@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from snoozehire.adapters import default_adapters
 from snoozehire.browser.learning import ProposalWriter
 from snoozehire.browser.posting import HttpPostingChecker
+from snoozehire.browser.proposal_book import ProposalBook
 from snoozehire.browser.settings import BrowserSettings, headless_from_env, live_from_env
 from snoozehire.browser.tools import register_browser_tools
 from snoozehire.collector.sql_store import SqlPostStore
@@ -548,7 +549,9 @@ def build_engine(
             msg = "the Claude Code driver needs the vault (secrets) for the member's token"
             raise ValueError(msg)
         claude = ClaudeCodeSettings(
-            runs_root=settings.runs_dir or data_dir / "runs", skills_root=skills
+            runs_root=settings.runs_dir or data_dir / "runs",
+            skills_root=skills,
+            data_dir=data_dir,  # the playbooks each member accepted (X6)
         )
         if workers is not None and process_runner is None:
             driver = WorkerDriver(claude, secrets, workers, tool_access=access)
@@ -567,6 +570,8 @@ def build_engine(
         # Self-learning: each tier-2 run's review keeps lessons for the next run on the
         # same site (hints only, versioned; spine/lessons.py).
         lessons=FileLessonStore(members_root),
+        # X6: a playbook the member accepted in the console loads on that site's runs.
+        site_playbook=ProposalBook(data_dir).installed_playbook,
     )
     # One approvals store for the workflow and the executor (a job moved off LinkedIn
     # uses the new site's approvals on its first run).

@@ -736,9 +736,12 @@ class AgentApplyExecutor:
         proposals: Callable[[MemberId], ProposalWriter] | None = None,
         contact_for: Callable[[MemberId], Awaitable[ContactInfo | None]] | None = None,
         lessons: FileLessonStore | None = None,
+        site_playbook: Callable[[MemberId, str], str | None] | None = None,
     ) -> None:
         """``lessons``: the self-learning site lessons (:mod:`.lessons`); None turns the
-        loop off."""
+        loop off. ``site_playbook``: the playbook the member accepted for a host (X6,
+        :class:`~snoozehire.browser.proposal_book.ProposalBook`), loaded next to the
+        portal's own."""
         self._access = access
         self._sessions = sessions
         self._playbook_for = playbook_for
@@ -747,6 +750,7 @@ class AgentApplyExecutor:
         self._proposals = proposals
         self._contact_for = contact_for
         self._lessons = lessons
+        self._site_playbook = site_playbook
 
     @property
     def proposals(self) -> Callable[[MemberId], ProposalWriter] | None:
@@ -768,6 +772,7 @@ class AgentApplyExecutor:
         playbook: str | None,
         tier: ModelTier,
         lessons: Sequence[str] = (),
+        site_playbook: str | None = None,
     ) -> StepSpec:
         data: dict[str, JsonValue] = {"opportunity_id": job.opportunity_id, "dry_run": job.dry_run}
         if lessons:
@@ -780,7 +785,7 @@ class AgentApplyExecutor:
             instructions=self._instructions,
             input=data,
             untrusted_keys=["site_lessons"] if lessons else [],
-            skills=[playbook] if playbook else [],
+            skills=[name for name in (playbook, site_playbook) if name],
             tools=[t.value for t in APPLY_TOOLS],
             model_tier=tier,
             max_turns=40,
@@ -795,6 +800,7 @@ class AgentApplyExecutor:
         parked. The escalation runs on the same ``driver``, so it shares the job's T7
         budget: with no turns left it is refused and the job parks as stuck."""
         playbook = self._playbook_for(job.portal)
+        accepted = self._accepted_playbook(job)
         site = lesson_site(job.apply_url, job.portal) if self._lessons is not None else None
         current = (
             await self._lessons.latest(job.member_id, site)
@@ -803,19 +809,32 @@ class AgentApplyExecutor:
         )
         hints = current.lessons if current is not None else []
         confirmed = current.confirmed if current is not None else []
-        first = await self._attempt(job, driver, playbook, self._tier, hints)
+        first = await self._attempt(job, driver, playbook, self._tier, hints, accepted)
         outcome, traced = first.outcome, first.traced
         if _stuck(outcome) and self._tier is not ModelTier.STRONG:
             if isinstance(driver, MeteredDriver) and driver.remaining_turns <= 0:
                 outcome = _noted(outcome, _NO_BUDGET_TO_ESCALATE)
             else:
                 _log.info("BF6: escalating a stuck apply run to the strong model once")
-                second = await self._attempt(job, driver, playbook, ModelTier.STRONG, hints)
+                second = await self._attempt(
+                    job, driver, playbook, ModelTier.STRONG, hints, accepted
+                )
                 outcome = _escalated(outcome, second)
                 traced = second.traced or traced
         self._learn(job, outcome, traced)
         await self._review(job, driver, outcome, traced, site, hints, confirmed)
         return outcome.model_copy(update={"adapter": TIER2_ADAPTER})
+
+    def _accepted_playbook(self, job: ApplyJob) -> str | None:
+        """The playbook the member accepted for the job's host (X6); never fails a run."""
+        host = (urlsplit(job.apply_url).hostname or "").lower()
+        if self._site_playbook is None or not host:
+            return None
+        try:
+            return self._site_playbook(job.member_id, host)
+        except (OSError, ValueError) as exc:
+            _log.warning("could not look up an accepted playbook: %s", type(exc).__name__)
+            return None
 
     async def _review(
         self,
@@ -885,6 +904,7 @@ class AgentApplyExecutor:
         playbook: str | None,
         tier: ModelTier,
         lessons: Sequence[str] = (),
+        site_playbook: str | None = None,
     ) -> _Attempt:
         result: StepResult | None = None
         traced: TracedSession | None = None
@@ -905,7 +925,8 @@ class AgentApplyExecutor:
                     session=recorder,
                     answers=known,
                 ) as staged:
-                    result = await driver.run(self._spec(job, playbook, tier, lessons))
+                    spec = self._spec(job, playbook, tier, lessons, site_playbook)
+                    result = await driver.run(spec)
                 record = recorder.record
                 for run in staged.runs:
                     record.parks.extend(run.record.parks)

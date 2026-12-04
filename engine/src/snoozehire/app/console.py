@@ -58,6 +58,7 @@ from snoozehire.browser.cookies import (
     NAUKRI_SESSION_COOKIE,
     has_live_cookie,
 )
+from snoozehire.browser.proposal_book import ProposalBook
 from snoozehire.browser.runtime import default_profile_dir
 from snoozehire.browser.settings import BrowserMode
 from snoozehire.config import FileConfigProvider
@@ -904,6 +905,8 @@ def build_console(
         waiting=FileWaitingAnswers(engine.qa_banks),
         # O3/O4: drafts kept while sending is off, and the sent log (read-only page).
         outreach=SqlOutreachStore(engine.db),
+        # X6: the learned proposals, accepted or rejected by the member (never silently).
+        proposals=ProposalBook(data_dir),
         # Served on its own port by ``console serve --server`` (Funnel), never mounted
         # on the console app itself.
         whatsapp_webhook=whatsapp.webhook if whatsapp is not None else None,
