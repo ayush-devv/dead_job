@@ -40,6 +40,7 @@ from snoozehire.scoring.terms import content_tokens, fold
 from .store import atomic_write, member_dir
 
 __all__ = [
+    "LEGAL_SUFFIX",
     "FileQaBankStore",
     "QaBank",
     "QaConflict",
@@ -117,7 +118,7 @@ _OUR_ORG = re.compile(
     r"\b(?:our|this|the)\s+(?:company|organi[sz]ation|firm|employer|team)\b", re.IGNORECASE
 )
 _HEARD = re.compile(r"\b(?:how|where|from where)\s+(did|do|have)\s+you\s+(hear|learn|find|come)\b")
-_LEGAL_SUFFIX = re.compile(
+LEGAL_SUFFIX = re.compile(
     r"[\s,]+(?:inc|llc|ltd|limited|pvt|private|plc|gmbh|corp|corporation|co|"
     r"technologies|technology|labs|software|solutions|group)\.?$",
     re.IGNORECASE,
@@ -151,7 +152,7 @@ def generic_wording(text: str, company: str | None) -> str:
     name = " ".join(company.split())
     while name and name not in names:
         names.append(name)
-        name = _LEGAL_SUFFIX.sub("", name).strip()
+        name = LEGAL_SUFFIX.sub("", name).strip()
     out = text
     for name in sorted(names, key=len, reverse=True):
         folded = fold(name)

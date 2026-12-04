@@ -6,6 +6,7 @@ call is a FakeDriver: no network; every name and answer is made up."""
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 from snoozehire.contracts.driver import FakeDriver, StepResult, StepSpec, StepStatus
 from snoozehire.contracts.resume import (
@@ -22,6 +23,7 @@ from snoozehire.contracts.resume import (
 from snoozehire.contracts.tools import JobTokenClaims, LookupAnswerInput, ToolContext, ToolName
 from snoozehire.profile import LookupAnswerHandler, ProfileAnswerProvider, QaBank
 from snoozehire.profile.answers import closest_option, is_sensitive, option_map_key
+from snoozehire.profile.qa_bank import FileQaBankStore
 from snoozehire.profile.slots import OPTION_STEP, SLOT_STEP, SlotResolver, role_asked
 
 from .conftest import fact
@@ -317,3 +319,34 @@ async def test_an_industry_question_that_does_not_say_which_job_is_not_answered(
 
 async def _async(provider: ProfileAnswerProvider) -> ProfileAnswerProvider:
     return provider
+
+
+def test_an_employer_is_named_without_its_legal_suffix() -> None:
+    provider = _provider(
+        facts=_facts("Software Engineer, Paylane Payments Pvt Ltd", "Software Engineer, Telco Inc")
+    )
+    found = role_asked(provider, ScreeningQuestion(text="Industry (Paylane Payments)"))
+    assert found == ("Software Engineer", "Paylane Payments Pvt Ltd")
+    assert role_asked(provider, ScreeningQuestion(text="Company Industry - Telco")) == (
+        "Software Engineer",
+        "Telco Inc",
+    )
+
+
+async def test_a_kept_option_survives_the_stored_bank(tmp_path: Path) -> None:
+    store = FileQaBankStore(tmp_path)
+    bank = _bank()
+    store.save(bank)
+    steps = _Steps({"option": "Social Network"})
+
+    async def save(member_id: str, entry: QaEntry) -> None:
+        stored = store.load(member_id)
+        stored.insert(entry)
+        store.save(stored)
+
+    await SlotResolver(steps.run, save).resolve(_provider(_bank()), HEARD, member_id=MEMBER)
+    reloaded = _provider(store.load(MEMBER))
+    answer = await reloaded.answer(HEARD)
+    assert answer is not None
+    assert (answer.value, answer.source) == ("Social Network", AnswerSource.AI_CHOSEN)
+    assert len(steps.specs) == 1

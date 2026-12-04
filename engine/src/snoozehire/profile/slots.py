@@ -68,7 +68,7 @@ from .answers import (
 )
 from .country_packs import FieldKey, match_field
 from .derived import plain_question
-from .qa_bank import critical_conflict, question_key, same_question
+from .qa_bank import LEGAL_SUFFIX, critical_conflict, question_key, same_question
 from .work_auth import classify, country_in
 
 __all__ = [
@@ -232,6 +232,17 @@ def _org_words(text: str) -> str:
     return f" {' '.join(_ORG_WORD.sub(' ', text.casefold()).split())} "
 
 
+def _employer_names(company: str) -> list[str]:
+    """An employer's name as the fact bank has it and without its legal suffixes
+    ("Acme Payments Pvt Ltd", "Acme Payments Pvt", "Acme Payments"), word-normalised."""
+    names: list[str] = []
+    name = " ".join(company.split())
+    while name and _org_words(name) not in names:
+        names.append(_org_words(name))
+        name = LEGAL_SUFFIX.sub("", name).strip()
+    return [n for n in names if len(n.strip()) >= 3]
+
+
 def _roles(provider: ProfileAnswerProvider) -> list[tuple[str, str]]:
     """``(title, employer)`` of every role in the member's fact bank ("Title, Company")."""
     bank = provider.fact_bank
@@ -258,7 +269,7 @@ def role_asked(
         return None
     roles = _roles(provider)
     words = _org_words(text)
-    named = {r for r in roles if len(_org_words(r[1]).strip()) >= 3 and _org_words(r[1]) in words}
+    named = {r for r in roles if any(n in words for n in _employer_names(r[1]))}
     if len(named) == 1:
         return named.pop()
     if named:
