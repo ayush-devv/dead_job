@@ -39,6 +39,11 @@ from tests.spine.harness import Harness
         "The requisition has been closed",
         "This job is closed",
         MODEL_REPORT_LABEL + "the posting page says the job has expired",
+        # Seen live in model reports, left parked as "other":
+        MODEL_REPORT_LABEL + 'The apply URL returns a 404 ("The page you are looking for no '
+        'longer exists"). The posting appears to have been removed.',
+        MODEL_REPORT_LABEL + 'The apply URL returns a "Not found" page, so the job posting '
+        "may have been removed or closed.",
     ],
 )
 def test_clear_dead_posting_phrases_are_found(text: str) -> None:

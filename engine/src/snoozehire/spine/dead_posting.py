@@ -65,6 +65,12 @@ _PATTERNS = tuple(
         # "this job has been closed / removed"
         rf"\b{_JOB}s?\b{_gap(40)}\bhas\s+been\s+(?:closed|removed|taken\s+down|deleted)\b",
         rf"\b{_JOB}\s+(?:is|has)\s+(?:now\s+)?closed\b",
+        # Seen live (model reports): "The posting appears to have been removed", "the
+        # job posting may have been removed or closed".
+        rf"\b{_JOB}s?\b{_gap(40)}\b(?:appears|seems|may|might|likely)\s+(?:to\s+)?(?:have\s+)?been\s+"
+        r"(?:removed|closed|taken\s+down|deleted|filled)\b",
+        # "The page you are looking for no longer exists"
+        rf"\bpage\b{_gap(40)}\bno\s+longer\s+exists?\b",
         # "page not found", "job not found"
         r"\bpage\s+(?:was\s+)?not\s+found\b",
         r"\b(?:job|posting|position|vacancy|requisition)\s+(?:was\s+)?not\s+found\b",
@@ -77,6 +83,9 @@ _STATUS_PATTERNS = tuple(
     for p in (
         r"\b(?:http|error|status(?:\s+code)?)\s*[:#]?\s*404\b",
         r"\b404\s*[-:\u2013\u2014]?\s*(?:not\s+found|error|page)\b",
+        # "The apply URL returns a 404", "returns a \"Not found\" page"
+        r"\b(?:returns?|returned|shows?|showed|loads?|loaded)\s+(?:an?\s+)?(?:http\s+)?404\b",
+        r"\bnot\s+found\W{0,3}\s+page\b",
     )
 )
 """A 404, only as an error: trusted in a park's page report only."""
