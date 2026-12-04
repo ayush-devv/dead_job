@@ -9,8 +9,10 @@ Two kinds of park need no member:
   installed engine differs from that version, the job is unparked once so the next run
   tries it with the new code. BF6 ("never repeat an action that changed nothing")
   holds: the engine itself changed, so the retry is not the same action again. A job
-  is retried at most once per engine version and :data:`MAX_ENGINE_RETRIES` times in
-  all (kept in ``<data_root>/<member>/engine_retries.json``), so it can never loop. A
+  is retried at most once per engine version and :data:`MAX_ENGINE_RETRIES` times a
+  day (kept in ``<data_root>/<member>/engine_retries.json``), so it can never loop
+  within a day. The cap is per day, not for good: the version is a hash of the engine's
+  source, and a day of development installs once used up a job's retries for ever. A
   park with no recorded version (parked before versions were recorded) counts as an
   older engine and is retried once.
 
@@ -34,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import date
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
@@ -78,7 +81,7 @@ ENGINE_FAULT_REASONS = frozenset(
 """Parks that mean the engine could not drive the page: retried on a new engine."""
 
 MAX_ENGINE_RETRIES = 3
-"""Engine-version retries per job, ever."""
+"""Engine-version retries per job and day (any number of days)."""
 
 _COLLECTOR_STEP = "collector"
 _HELD_FOR_APPROVAL = "ready to submit"
@@ -89,7 +92,9 @@ _HEAL_STATES = (LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED)
 
 class EngineRetries:
     """Each job's engine-version retries, in ``<root>/<member>/engine_retries.json``:
-    ``{opportunity: {"count": n, "last_version": v}}``."""
+    ``{opportunity: {"count": n, "day": "YYYY-MM-DD", "last_version": v}}``, where
+    ``count`` is the retries made on ``day``. An entry with no day (written before the
+    cap was daily) counts as an earlier day."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -114,20 +119,27 @@ class EngineRetries:
         """The jobs last retried under ``version``."""
         return {k for k, v in self._load(member_id).items() if v.get("last_version") == version}
 
-    def allows(self, member_id: str, opportunity_id: str, version: str) -> bool:
-        """True when the job was not yet retried under ``version`` and has retries left."""
-        entry = self._load(member_id).get(opportunity_id, {})
+    @staticmethod
+    def _used_on(entry: dict[str, object], day: date) -> int:
+        """The retries ``entry`` counts on ``day`` (none on another day)."""
         count = entry.get("count")
-        used = count if isinstance(count, int) else 0
+        if entry.get("day") != day.isoformat() or not isinstance(count, int):
+            return 0
+        return count
+
+    def allows(self, member_id: str, opportunity_id: str, version: str, day: date) -> bool:
+        """True when the job was not yet retried under ``version`` and has retries left
+        on ``day``."""
+        entry = self._load(member_id).get(opportunity_id, {})
+        used = self._used_on(entry, day)
         return used < MAX_ENGINE_RETRIES and entry.get("last_version") != version
 
-    def record(self, member_id: str, opportunity_id: str, version: str) -> int:
-        """Count one retry under ``version``; returns the job's retries so far."""
+    def record(self, member_id: str, opportunity_id: str, version: str, day: date) -> int:
+        """Count one retry under ``version`` on ``day``; returns the job's retries that
+        day so far."""
         data = self._load(member_id)
-        entry = data.get(opportunity_id, {})
-        count = entry.get("count")
-        used = (count if isinstance(count, int) else 0) + 1
-        data[opportunity_id] = {"count": used, "last_version": version}
+        used = self._used_on(data.get(opportunity_id, {}), day) + 1
+        data[opportunity_id] = {"count": used, "day": day.isoformat(), "last_version": version}
         atomic_write(self._path(member_id), json.dumps(data, indent=2, sort_keys=True))
         return used
 
@@ -283,15 +295,16 @@ async def _retry(
         return False
     if info.reason not in ENGINE_FAULT_REASONS or info.engine_version == version:
         return False
-    if not await asyncio.to_thread(retries.allows, member_id, opp.id, version):
+    today = services.clock().date()
+    if not await asyncio.to_thread(retries.allows, member_id, opp.id, version, today):
         return False
-    used = await asyncio.to_thread(retries.record, member_id, opp.id, version)
+    used = await asyncio.to_thread(retries.record, member_id, opp.id, version, today)
     await services.store.unpark(
         member_id,
         opp.id,
         resolution=(
             f"the engine changed since it parked ({info.reason.value}); "
-            f"retry {used} of {MAX_ENGINE_RETRIES}"
+            f"retry {used} of {MAX_ENGINE_RETRIES} today"
         ),
     )
     _log.info("retrying %s on the new engine (%s)", opp.id, info.reason.value)

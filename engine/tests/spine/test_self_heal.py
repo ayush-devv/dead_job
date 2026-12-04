@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
 
@@ -121,19 +122,56 @@ async def test_an_unstamped_repark_is_not_retried_twice_on_one_engine(
     assert await heal_parked(h.services(), "asha") == []
 
 
-async def test_retries_stop_after_the_cap(
+async def test_retries_stop_after_the_days_cap_and_resume_the_next_day(
     h: Harness, sample_posting: JobPosting, engine: list[str]
 ) -> None:
     job = await _park(h, sample_posting, ParkReason.STUCK, version="0.1.0+000000000000")
     for n in range(MAX_ENGINE_RETRIES):
         engine[0] = f"0.1.0+{n + 1:012d}"
         assert await heal_parked(h.services(), "asha") == [job]
+        after = await h.state(job)
+        assert after.next_action is not None
+        assert f"retry {n + 1} of {MAX_ENGINE_RETRIES} today" in after.next_action
         info = ParkInfo(reason=ParkReason.STUCK, detail="x", engine_version=engine[0])
         await h.store.park("asha", job, info)
 
     engine[0] = "0.1.0+ffffffffffff"
     assert await heal_parked(h.services(), "asha") == []
     assert (await h.state(job)).parked is not None
+
+    # a new day: the new engine gets its retry, and the day's count starts again
+    h.clock.now = h.clock.now + timedelta(days=1)
+    assert await heal_parked(h.services(), "asha") == [job]
+    after = await h.state(job)
+    assert after.next_action is not None
+    assert f"retry 1 of {MAX_ENGINE_RETRIES} today" in after.next_action
+
+
+async def test_a_new_day_never_retries_twice_on_one_engine(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(h, sample_posting, ParkReason.STUCK, version=_V1)
+    assert await heal_parked(h.services(), "asha") == [job]
+    await h.store.park(
+        "asha", job, ParkInfo(reason=ParkReason.STUCK, detail="x", engine_version=_V2)
+    )
+    h.clock.now = h.clock.now + timedelta(days=1)
+
+    assert await heal_parked(h.services(), "asha") == []  # BF6: the engine is the same
+
+
+async def test_a_cap_used_up_before_it_was_daily_is_retried(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    job = await _park(h, sample_posting, ParkReason.STUCK, version=_V1)
+    path = h.services().data_root / "asha" / "engine_retries.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({job: {"count": MAX_ENGINE_RETRIES, "last_version": _V1}}), "utf-8")
+
+    assert await heal_parked(h.services(), "asha") == [job]
+    saved = json.loads(path.read_text("utf-8"))[job]
+    assert saved["count"] == 1
+    assert saved["day"] == h.clock.now.date().isoformat()
 
 
 @pytest.mark.parametrize(
