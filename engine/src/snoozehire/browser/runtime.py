@@ -98,6 +98,12 @@ class BrowserRuntime:
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._owns_context = True
+        self._closed = False
+
+    def closed(self) -> bool:
+        """True when the browser went away under this runtime (the member closed the
+        window, or it crashed): every new tab would fail, so start a new runtime."""
+        return self._closed
 
     @property
     def headless(self) -> bool:
@@ -182,6 +188,8 @@ class BrowserRuntime:
             self._context = await self._browser.new_context(
                 accept_downloads=False, service_workers="block"
             )
+        self._closed = False
+        self._context.on("close", lambda _ctx: setattr(self, "_closed", True))
         return self._context
 
     async def stop(self) -> None:

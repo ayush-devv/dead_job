@@ -207,6 +207,15 @@ class BrowserSessionFactory:
                 )
                 want_headless = settings.headless and not (visible and switchable)
                 runtime = self._runtimes.get(member_id)
+                if runtime is not None and runtime.closed():
+                    # Seen live: the visible window was closed and every later job of
+                    # the run failed opening a tab. Start a fresh browser instead.
+                    _log.warning("the browser was closed; starting it again")
+                    with contextlib.suppress(Exception):
+                        await runtime.stop()
+                    del self._runtimes[member_id]
+                    self._open.pop(member_id, None)
+                    runtime = None
                 mismatch = runtime is not None and switchable and runtime.headless != want_headless
                 busy = bool(self._open.get(member_id)) or (
                     runtime is not None and not runtime.idle()

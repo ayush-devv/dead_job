@@ -48,6 +48,10 @@ class FakeRuntime:
         self.visited: list[str] = []
         self.stopped = False
         self.busy = False
+        self.gone = False
+
+    def closed(self) -> bool:
+        return self.gone
 
     @property
     def headless(self) -> bool:
@@ -216,3 +220,19 @@ async def test_a_visible_job_waits_for_the_busy_browser_so_the_window_opens(
         assert not session.runtime.headless  # the window opened after the wait
     await freeing
     assert background.stopped
+
+
+async def test_a_closed_browser_is_started_again(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    """Seen live: the member closed the browser window and every later job of the run
+    failed opening a tab. The next job gets a fresh browser instead."""
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-1")):
+        pass
+    (first,) = FakeRuntime.started
+    first.gone = True
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-2")) as session:
+        assert isinstance(session, FakeSession)
+        assert session.runtime is not first
+    assert first.stopped
+    assert len(FakeRuntime.started) == 2
