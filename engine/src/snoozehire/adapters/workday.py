@@ -14,6 +14,7 @@ My Experience -> Application Questions -> Voluntary Disclosures -> Review -> Sub
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import ClassVar
 
@@ -61,22 +62,42 @@ class WorkdayAdapter(MultiStepAdapter):
         r"^(save (and|&) continue|next|continue)$", re.I
     )
 
+    start_wait_s: ClassVar[float] = 15.0
+    """How long the job page may take to draw its Apply button (Workday renders late)."""
+    _POLL_S: ClassVar[float] = 0.5
+
     async def prepare(self, ctx: ApplyContext) -> ParkInfo | None:
-        """Press "Apply" then "Apply Manually" when the job page is shown."""
-        html = await ctx.session.html()
-        soup = soup_of(html)
+        """Press "Apply" then "Apply Manually" when the job page is shown.
+
+        Seen live (nine jobs one night): the page was still drawing when it was read, so
+        no Apply button was found, nothing was pressed and every job parked as "no Next
+        or Submit control" on the job description. Each button is now waited for."""
         for automation in ("adventureButton", "applyManually"):
-            if soup.select_one(f"[{_AUTOMATION}={automation}]") is None:
+            if not await self._wait_for(ctx, automation):
                 continue
             output = await act(
                 ctx, ActInput(target=_automation("a", automation), action=ActAction.CLICK)
             )
             if not output.ok:
-                output = await act(
+                await act(
                     ctx, ActInput(target=_automation("button", automation), action=ActAction.CLICK)
                 )
-            soup = soup_of(await ctx.session.html())
         return None
+
+    async def _wait_for(self, ctx: ApplyContext, automation: str) -> bool:
+        """True once ``automation`` shows; False when the page instead shows a form step
+        (a Next or Submit control) or nothing came within :attr:`start_wait_s`."""
+        waited = 0.0
+        while True:
+            html = await ctx.session.html()
+            if soup_of(html).select_one(f"[{_AUTOMATION}={automation}]") is not None:
+                return True
+            if await self.submit_target(ctx) is not None or await self.next_target(ctx, html):
+                return False
+            if waited >= self.start_wait_s:
+                return False
+            await asyncio.sleep(self._POLL_S)
+            waited += self._POLL_S
 
     async def submit_target(self, ctx: ApplyContext) -> str | None:
         """The footer button reads "Submit" only on the Review step."""

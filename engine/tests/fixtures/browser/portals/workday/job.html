@@ -54,6 +54,12 @@
 </div>
 <script>
   const signIn = location.search.includes('signin');
+  // ?late=1: the job page draws its Apply button two seconds after load (seen live).
+  if (location.search.includes('late')) {
+    const apply = document.querySelector('[data-automation-id=adventureButton]');
+    apply.remove();
+    setTimeout(() => document.getElementById('job').appendChild(apply), 2000);
+  }
   // ?signin=1&create=1: the tenant has no account for this email yet ("Create Account").
   if (location.search.includes('create')) {
     const step = document.getElementById('signin');

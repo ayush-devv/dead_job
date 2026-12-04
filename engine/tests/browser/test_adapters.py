@@ -139,6 +139,15 @@ async def test_workday_end_to_end(harness: Harness) -> None:
     assert await page.input_value("#beecatcher") == ""
 
 
+async def test_workday_waits_for_a_late_apply_button(harness: Harness) -> None:
+    """Seen live: the Apply button was drawn after the page was read and nine jobs parked
+    on the job description as "no Next or Submit control"."""
+    status, outcome, _ = await _run(
+        harness, WorkdayAdapter(), "portals/workday/job.html?late=1", portal=PortalKind.WORKDAY
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+
+
 async def test_workday_sign_in_needs_an_account(harness: Harness) -> None:
     status, outcome, _ = await _run(
         harness, WorkdayAdapter(), "portals/workday/job.html?signin=1", portal=PortalKind.WORKDAY
