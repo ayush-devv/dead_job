@@ -169,3 +169,19 @@ async def test_the_todo_tick_runs_outside_the_run_window(
     assert report.status == "ran"
     assert ran == ["asha"]
     assert MODULE_FOR[ScheduledModule.HUMAN_TODO].value == "monitor"
+
+
+async def test_a_two_factor_stop_gets_no_account_command() -> None:
+    store = InMemoryOpportunityStore()
+    opp = await seed_async(
+        store,
+        "asha",
+        "SDE I",
+        "Globex",
+        state=LifecycleState.PREPARED,
+        url="https://careers.globex.example/jobs/1",
+        parked=ParkInfo(reason=ParkReason.TWO_FACTOR, detail="a code"),
+    )
+    todo = build_todo("asha", [opp])
+    assert todo.sign_ins[0].command is None
+    assert "vault account add" not in todo_text(todo)

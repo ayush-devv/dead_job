@@ -93,8 +93,11 @@ def _grouped(items: dict[str, TodoItem], site: str, job: str, **extra: str | Non
     found = items.get(site)
     if found is None:
         items[site] = TodoItem(site=site, jobs=[job], **extra)
-    elif job not in found.jobs:
-        items[site] = found.model_copy(update={"jobs": [*found.jobs, job]})
+    else:
+        jobs = found.jobs if job in found.jobs else [*found.jobs, job]
+        items[site] = found.model_copy(
+            update={"jobs": jobs, "command": found.command or extra.get("command")}
+        )
 
 
 def build_todo(
@@ -113,7 +116,14 @@ def build_todo(
         if info.reason in _WALLS:
             todo.walls.append(TodoItem(site=host, jobs=[_label(opp)], link=_link(opp)))
         elif info.reason in _SIGN_IN and host:
-            _grouped(sign_ins, host, _label(opp), command=sign_in_command(member_id, host))
+            # Only a missing account has a command; a two-factor stop needs the member
+            # at the site, not a new account.
+            command = (
+                sign_in_command(member_id, host)
+                if info.reason is ParkReason.SIGN_IN_REQUIRED
+                else None
+            )
+            _grouped(sign_ins, host, _label(opp), command=command)
         elif info.reason in _APPROVAL:
             _grouped(approvals, info.host or host, _label(opp))
         elif info.reason is ParkReason.UNCONFIRMED_SUBMIT or opp.state is LifecycleState.UNKNOWN:
@@ -135,7 +145,11 @@ def todo_text(todo: HumanTodo) -> str:
         parts += [f"- {', '.join(i.jobs)}: {i.link or i.site}" for i in todo.walls]
     if todo.sign_ins:
         parts.append("Sign-in needed (add your account, then resume in Needs attention):")
-        parts += [f"- {i.site} ({', '.join(i.jobs)}): {i.command}" for i in todo.sign_ins]
+        parts += [
+            f"- {i.site} ({', '.join(i.jobs)})"
+            + (f": {i.command}" if i.command else ": sign in there yourself")
+            for i in todo.sign_ins
+        ]
     if todo.unconfirmed:
         parts.append("Check your email: did these applications go out?")
         parts += [f"- {', '.join(i.jobs)}" for i in todo.unconfirmed]

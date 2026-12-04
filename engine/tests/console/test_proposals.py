@@ -154,3 +154,22 @@ def test_the_driver_finds_an_accepted_playbook(tmp_path: Path) -> None:
     assert (config / "skills" / playbook.adapter / "SKILL.md").is_file()
     missing = driver._install_skills([playbook.adapter], tmp_path / "other", "bo")  # pyright: ignore[reportPrivateUsage]
     assert missing is not None
+
+
+def test_rejecting_an_older_proposal_keeps_a_newer_accepted_one(tmp_path: Path) -> None:
+    """Several proposals share a host (one skill name): rejecting one never removes the
+    playbook another accepted proposal installed."""
+    first, _ = _proposals(tmp_path)
+    writer = ProposalWriter(member_dir(tmp_path, "asha") / "proposals", clock=lambda: NOW)
+    second = writer.propose_playbook(
+        member_id="asha", portal_host=HOST, trace=_trace(submit=False), reason="needs_answer: X"
+    )
+    assert second is not None
+    book = ProposalBook(tmp_path)
+    book.decide("asha", first.id, accept=True)
+    book.decide("asha", second.id, accept=True)
+    book.decide("asha", first.id, accept=False)
+    assert book.installed_playbook("asha", HOST) == second.adapter
+    text = (playbooks_dir(tmp_path, "asha") / second.adapter / "SKILL.md").read_text("utf-8")
+    assert "needs_answer: X" in text
+    assert f"description: Accepted playbook for {HOST}" in text

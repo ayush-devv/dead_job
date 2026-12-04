@@ -55,6 +55,23 @@ def proposal_source(proposal: AdapterProposal) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _installed_text(proposal: AdapterProposal) -> str:
+    """The playbook as installed: the member reviewed and accepted it, so its
+    description says so (a run picks skills by their description)."""
+    return proposal_source(proposal).replace(
+        f"description: Proposed playbook for {proposal.portal_host},",
+        f"description: Accepted playbook for {proposal.portal_host} (reviewed by the member),",
+        1,
+    )
+
+
+def _holds(target: Path, text: str) -> bool:
+    try:
+        return (target / "SKILL.md").read_text(encoding="utf-8") == text
+    except OSError:
+        return False
+
+
 class ProposalBook:
     """The member's proposals under ``<member>/proposals`` and the playbooks they
     accepted under ``<member>/playbooks`` (see the module docstring)."""
@@ -100,9 +117,12 @@ class ProposalBook:
                 msg = "the proposed playbook name is not a valid skill name"
                 raise ValueError(msg)
             target = playbooks_dir(self._data_dir, member_id) / name
+            installed = _installed_text(proposal)
             if accept:
-                atomic_write(target / "SKILL.md", proposal_source(proposal))
-            elif proposal.status is ProposalStatus.ACCEPTED and target.is_dir():
+                atomic_write(target / "SKILL.md", installed)
+            elif proposal.status is ProposalStatus.ACCEPTED and _holds(target, installed):
+                # Only this proposal's own text: another accepted proposal for the same
+                # host may have replaced it since.
                 shutil.rmtree(target)
         status = ProposalStatus.ACCEPTED if accept else ProposalStatus.REJECTED
         decided = proposal.model_copy(update={"status": status})

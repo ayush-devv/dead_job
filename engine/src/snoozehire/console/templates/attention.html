@@ -13,7 +13,7 @@
   {% endif %}
   {% if todo.sign_ins %}
   <h3>Sign-in needed: add your account, then continue the job below</h3>
-  <ul>{% for i in todo.sign_ins %}<li><strong>{{ i.site }}</strong> ({{ i.jobs | join(", ") }}): <code>{{ i.command }}</code></li>{% endfor %}</ul>
+  <ul>{% for i in todo.sign_ins %}<li><strong>{{ i.site }}</strong> ({{ i.jobs | join(", ") }}): {% if i.command %}<code>{{ i.command }}</code>{% else %}sign in there yourself{% endif %}</li>{% endfor %}</ul>
   {% endif %}
   {% if todo.unconfirmed %}
   <h3>Check your email: did these go out?</h3>
