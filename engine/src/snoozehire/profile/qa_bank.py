@@ -49,6 +49,7 @@ __all__ = [
     "generic_wording",
     "match_key",
     "question_key",
+    "same_question",
 ]
 
 _FILLER = re.compile(
@@ -177,10 +178,12 @@ def _words(text: str) -> set[str]:
 
 def critical_conflict(a: str, b: str) -> bool:
     """True when two wordings differ in a critical word: a different country, pay kind
-    ("current" vs "expected") or interval, or a negation one has and the other not. Used
-    to refuse a model's mapping between them (ADR-0012)."""
+    ("current" vs "expected") or interval, a different number, or a negation one has and
+    the other not. Used to refuse a model's mapping between them (ADR-0012)."""
     left, right = _words(a), _words(b)
     if (left & _NEGATION) != (right & _NEGATION):
+        return True
+    if {w for w in left if w.isdigit()} != {w for w in right if w.isdigit()}:
         return True
     for family in _CRITICAL_FAMILIES:
         named_left, named_right = left & family, right & family
@@ -189,6 +192,12 @@ def critical_conflict(a: str, b: str) -> bool:
         if family is _COUNTRIES and named_left != named_right:
             return True
     return False
+
+
+def same_question(a: str, b: str) -> bool:
+    """True when two wordings name the same things (the fuzzy rule: at most one
+    non-critical content word apart, compared by :func:`match_key`)."""
+    return _compatible(match_key(a), match_key(b))
 
 
 def _tokens(key: str) -> set[str]:

@@ -46,7 +46,7 @@ from snoozehire.contracts.resume import (
 from .answers import ProfileAnswerProvider, fit_answer
 from .country_packs import FieldKey, match_field
 from .derived import plain_question
-from .qa_bank import critical_conflict, question_key
+from .qa_bank import critical_conflict, question_key, same_question
 from .work_auth import classify, country_in
 
 __all__ = [
@@ -267,6 +267,15 @@ class SlotResolver:
             return None  # only an offered slot, never one the model made up
         if critical_conflict(question.text, slots[slot]):
             return None  # "... in the UK" is never "... in the US" (BF11)
+        if (
+            slot.startswith(("qa:", "standing:"))
+            and is_factual(question, country)
+            and not same_question(question.text, slots[slot])
+        ):
+            # A fact saved for one thing never answers another: years with Java are not
+            # years with Kafka, a GCP certification is not an AWS one (QA1). Profile
+            # fields (``field:``) are generic, so a new wording may map to them.
+            return None
         answer = provider.answer_from_slot(slot, question, country=country)
         if answer is None:
             return None

@@ -434,3 +434,22 @@ async def test_lookup_answer_fact_still_misses() -> None:
     out = await handler(_ctx(), LookupAnswerInput(question=question))
     assert not out.found
     assert missed == [question.text]
+
+
+async def test_a_fact_is_never_mapped_to_a_different_fact() -> None:
+    bank = _bank()
+    bank.add("How many years of experience do you have with Java?", "5")
+    bank.add("Do you have a GCP certification?", "Yes")
+    bank.add("Are you okay with a 1 year service bond?", "Yes")
+    cases = [
+        ("qa:how many years of experience do you have with java", "Years worked with Kafka?"),
+        ("qa:do you have a gcp certification", "Do you have an AWS certification?"),
+        ("qa:are you okay with a 1 year service bond", "Are you okay with a 2 year bond?"),
+    ]
+    for slot, text in cases:
+        driver = _decide(kind="mapped", slot=slot)
+        question = ScreeningQuestion(text=text)
+        answer = await SlotResolver(driver.run).resolve(
+            _provider(bank), question, member_id=MEMBER, country="IN"
+        )
+        assert answer is None, text
