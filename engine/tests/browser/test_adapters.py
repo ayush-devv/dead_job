@@ -322,6 +322,16 @@ async def test_workday_new_account_is_created_not_signed_in(harness: Harness) ->
     assert not any(e.action == "refused" for e in session.trace)
 
 
+async def test_workday_confirmed_account_signs_in_not_creates(harness: Harness) -> None:
+    """A confirmed account signs in even where the form offers "Create Account"."""
+    status, outcome, session = await _workday_with_account(
+        harness, "signin=1&chooser=1&overlay=1&accountlink=1"
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert not any(e.label == "Create Account" for e in session.trace)
+    assert await session.page.locator("#wd-verify").count() == 0
+
+
 async def test_workday_sign_in_named_submit_parks_at_once(harness: Harness) -> None:
     """The gate never presses a sign-in overlay named "Submit": the job parks saying so
     (seen live: it waited and parked as "did not go through: no message")."""

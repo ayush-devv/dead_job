@@ -447,7 +447,12 @@ class WorkdayAdapter(MultiStepAdapter):
         park = ParkInfo(
             reason=ParkReason.SIGN_IN_REQUIRED,
             detail=f"Workday on {host} asks to verify the new account's email",
-            action=f"open the verification link Workday emailed for {host}, then retry",
+            # A link opened by hand does not mark the engine's account confirmed: one
+            # sign-in by hand does (the next run then finds the site signed in).
+            action=(
+                f"open the verification link Workday emailed for {host}, sign in on "
+                f"{host} once by hand, then retry"
+            ),
             step="sign_in",
         )
         if verified:
