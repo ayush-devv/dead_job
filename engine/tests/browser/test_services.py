@@ -431,6 +431,7 @@ async def test_register_browser_tools() -> None:
     )
     assert set(registry.handlers) == {
         ToolName.OBSERVE,
+        ToolName.OBSERVE_SCREENSHOT,
         ToolName.ACT,
         ToolName.EXTRACT,
         ToolName.FILL_CREDENTIAL,

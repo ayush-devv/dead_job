@@ -13,7 +13,14 @@ from typing import Any, cast
 import httpx
 import pytest
 
-from snoozehire.contracts.tools import ObserveInput, ObserveOutput, ToolContext, ToolName
+from snoozehire.contracts.tools import (
+    ObserveInput,
+    ObserveOutput,
+    ObserveScreenshotInput,
+    ObserveScreenshotOutput,
+    ToolContext,
+    ToolName,
+)
 from snoozehire.mcp import ActiveRuns, EngineToolServer, HandlerRegistry, JobTokenService
 from snoozehire.mcp.handlers import register_spine_tools
 from tests.contracts.fakes import InMemoryAuditSink
@@ -22,6 +29,15 @@ from tests.contracts.fakes import InMemoryAuditSink
 class EchoObserve:
     async def __call__(self, ctx: ToolContext, args: ObserveInput, /) -> ObserveOutput:
         return ObserveOutput(url="http://127.0.0.1/form", title=ctx.claims.member_id)
+
+
+class FakeScreenshot:
+    async def __call__(
+        self, ctx: ToolContext, args: ObserveScreenshotInput, /
+    ) -> ObserveScreenshotOutput:
+        return ObserveScreenshotOutput(
+            url="http://127.0.0.1/form", width=4, height=3, image_base64="/9j/AA=="
+        )
 
 
 class Boom:
@@ -62,6 +78,7 @@ async def harness() -> AsyncIterator[Harness]:
     audit = InMemoryAuditSink()
     registry = HandlerRegistry(audit=audit)
     registry.register(ToolName.OBSERVE, EchoObserve())
+    registry.register(ToolName.OBSERVE_SCREENSHOT, FakeScreenshot())
     registry.register(ToolName.EXTRACT, Boom())  # wrong input type on purpose: never reached
     register_spine_tools(registry, ActiveRuns())
     server = EngineToolServer(registry, tokens)
@@ -107,6 +124,20 @@ async def test_call_tool_returns_structured_output(harness: Harness) -> None:
     assert result["isError"] is False
     assert result["structuredContent"]["title"] == "asha"
     assert [e.outcome for e in harness.audit.events] == ["ok"]
+
+
+async def test_screenshot_reaches_the_model_as_an_image_block(harness: Harness) -> None:
+    token = harness.token(ToolName.OBSERVE_SCREENSHOT)
+    result = _result(
+        await harness.rpc(token, "tools/call", {"name": "observe_screenshot", "arguments": {}})
+    )
+    assert result["isError"] is False
+    image, text = result["content"]
+    assert image == {"type": "image", "data": "/9j/AA==", "mimeType": "image/jpeg"}
+    assert text["type"] == "text"
+    assert "/9j/AA==" not in text["text"]  # never as base64 text
+    assert "image_base64" not in result["structuredContent"]
+    assert result["structuredContent"]["width"] == 4
 
 
 @pytest.mark.parametrize("token", [None, "forged-token-value"])
