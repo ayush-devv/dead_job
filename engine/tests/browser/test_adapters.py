@@ -18,9 +18,10 @@ from snoozehire.adapters import (
     run_apply,
 )
 from snoozehire.adapters.base import BaseFormAdapter
+from snoozehire.adapters.fields import question_key
 from snoozehire.contracts.adapters import ApplyAdapter, ApplyContext, ApplyJob, ApplyStatus
 from snoozehire.contracts.connectors import PortalAccount, SecretRef
-from snoozehire.contracts.errors import AlreadyApplied
+from snoozehire.contracts.errors import AlreadyApplied, FailureKind
 from snoozehire.contracts.jobs import JobPosting, ParkReason, PortalKind
 from snoozehire.contracts.policy import BudgetKind, IdempotencyKey
 from snoozehire.contracts.resume import OutputFormat, ResumeArtifact
@@ -203,6 +204,79 @@ async def test_workday_creates_the_account_through_the_overlay(harness: Harness)
         deps=deps,
     )
     assert status is ApplyStatus.SUBMITTED, outcome
+
+
+async def _workday_with_account(
+    harness: Harness, query: str, answers: dict[str, str] | None = None
+) -> tuple[ApplyStatus, Any, Any]:
+    ref = SecretRef(member_id=MEMBER, name="portal/127.0.0.1/password")
+    await harness.secrets.put(ref, SecretStr(PASSWORD))
+    account = PortalAccount(
+        member_id=MEMBER, host="127.0.0.1", email="asha.test@example.com", password_ref=ref
+    )
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    return await _run(
+        harness,
+        WorkdayAdapter(),
+        f"portals/workday/job.html?{query}",
+        portal=PortalKind.WORKDAY,
+        answers=answers,
+        deps=harness.deps(accounts=StaticAccounts([account])),
+    )
+
+
+async def test_workday_signs_in_through_the_email_chooser(harness: Harness) -> None:
+    """Seen live: the sign-in step first offered Apple, Google, LinkedIn or email, with
+    no password field; nothing was pressed and the job parked as "no Next or Submit
+    control". Only "Sign in with email" is pressed."""
+    status, outcome, session = await _workday_with_account(harness, "signin=1&chooser=1&overlay=1")
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert await session.page.evaluate("window.ssoPressed") == []
+
+
+async def test_workday_chooser_without_an_account_asks_to_sign_in(harness: Harness) -> None:
+    status, outcome, session = await _run(
+        harness,
+        WorkdayAdapter(),
+        "portals/workday/job.html?signin=1&chooser=1",
+        portal=PortalKind.WORKDAY,
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
+    assert await session.page.evaluate("window.ssoPressed") == []
+
+
+async def test_workday_account_terms_box_is_asked_not_ticked(harness: Harness) -> None:
+    """Seen live: Create Account also needs its own terms box. Without the member's
+    answer the job asks the question; the box is never ticked on its own."""
+    status, outcome, session = await _workday_with_account(
+        harness, "signin=1&create=1&terms=1&overlay=1"
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.NEEDS_ANSWER, outcome
+    assert "terms and conditions" in outcome.park.detail.lower()
+    assert not await session.page.is_checked("#wd-terms")
+
+
+async def test_workday_account_terms_box_uses_the_members_answer(harness: Harness) -> None:
+    label = "I willingly accept the Terms and Conditions for submitting an application with Acme."
+    answers = {**ASHA_ANSWERS, question_key(label): "Yes"}
+    status, outcome, session = await _workday_with_account(
+        harness, "signin=1&create=1&terms=1&overlay=1", answers
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert await session.page.is_checked("#wd-terms")
+
+
+async def test_workday_taken_down_posting_is_closed(harness: Harness) -> None:
+    """Seen live: a taken-down posting shows Workday's "page not found" page; it waited
+    out every wait and parked as "no Next or Submit control". It is closed (BF1)."""
+    status, outcome, _ = await _run(
+        harness, WorkdayAdapter(), "portals/workday/job.html?closed=1", portal=PortalKind.WORKDAY
+    )
+    assert status is ApplyStatus.FAILED, outcome
+    assert outcome.failure is FailureKind.EXPIRED
+    assert "doesn't exist" in outcome.reason
 
 
 async def test_linkedin_easy_apply_end_to_end(harness: Harness) -> None:
