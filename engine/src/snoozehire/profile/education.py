@@ -9,6 +9,8 @@ here is read from a fact, never guessed:
 * the **education** fact ("B.Tech in Computer Science, Example University") gives the
   degree, its field and the institution; the qualification level (graduate, post
   graduate, doctorate, diploma) follows from the degree, and only once it is finished;
+  the **graduation year** is the fact's end year, and the **CGPA** is the one the fact
+  states ("CGPA 8.4 / 10"), never converted to another scale or a percentage;
 * **fresher or experienced** follows from whether the fact bank holds a dated
   full-time role (internships do not count);
 * the **currency** is the one the member's pay is answered in for the job's country.
@@ -24,7 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from snoozehire.contracts.resume import FactBank, FactKind, ScreeningQuestion
+from snoozehire.contracts.resume import FactBank, FactKind, FieldType, ScreeningQuestion
 
 from .derived import offer
 
@@ -65,6 +67,27 @@ _SCHOOL_Q = re.compile(
     r"(?:\s+name)?\s*$",
     re.I,
 )
+_SCHOOL_NAMED_Q = re.compile(
+    r"^\s*(?:name of (?:your |the )?|your )?(?:school|college|university|institute|institution)"
+    r"(?:\s+(?:attended|name))?\s*$|^\s*(?:school|college|university|institute|institution)"
+    r"\s+(?:you )?(?:attended|graduated from)\s*$",
+    re.I,
+)
+"""More wordings of the school question ("Name of your university", "College attended")."""
+_GRAD_YEAR_Q = re.compile(
+    r"\b(?:graduation|passing|pass[- ]?out|completion)\s+year\b|"
+    r"\byear of (?:graduation|passing|completion)\b|\bgraduation (?:date|year)\b|"
+    r"\bexpected graduation\b|^\s*when did you graduate\b",
+    re.I,
+)
+_GRADE_Q = re.compile(r"\bc?gpa\b|\bgrade point average\b|\bcumulative grade\b", re.I)
+_GRADE = re.compile(
+    r"\b(?:c?gpa|grade point average)\s*(?:of|:|-)?\s*(\d{1,2}(?:\.\d{1,2})?)"
+    r"(?:\s*(?:/|out of)\s*(\d{1,2}(?:\.\d)?))?",
+    re.I,
+)
+_SCALE_Q = re.compile(r"(?:/|out of|on a|scale of)\s*(\d{1,2}(?:\.\d)?)", re.I)
+_PERCENT_Q = re.compile(r"\bpercent\w*|%|\bmarks\b", re.I)
 _LEVEL_Q = re.compile(r"\bfresher\b|\bexperience (?:level|status)\b", re.I)
 _CURRENCY_Q = re.compile(
     r"^\s*(?:(?:salary|ctc|pay|compensation|expected ctc|current ctc)\s+)?currency\b", re.I
@@ -134,6 +157,12 @@ class Education:
     institution: str | None
     level: str | None
     finished: bool
+    year: str | None = None
+    """The year it ended or ends (the graduation year), from the fact's end date."""
+    grade: str | None = None
+    """The CGPA / GPA as written ("8.4"), when the fact states one."""
+    scale: str | None = None
+    """The grade's scale ("10"), when the fact states one."""
 
 
 def _key(text: str) -> str:
@@ -180,10 +209,20 @@ def latest_education(bank: FactBank | None, today: date) -> Education | None:
         )
         if institution is not None and match.group(0) in institution:
             institution = None  # the degree's own segment, not an institution
+        grade = _GRADE.search(item.text)
         found.append(
             (
                 item.end or item.start or "",
-                Education(degree, field, institution, _level(degree), _ended(item.end, today)),
+                Education(
+                    degree,
+                    field,
+                    institution,
+                    _level(degree),
+                    _ended(item.end, today),
+                    year=item.end[:4] if item.end and item.end != "present" else None,
+                    grade=grade.group(1) if grade else None,
+                    scale=grade.group(2) if grade else None,
+                ),
             )
         )
     if not found:
@@ -196,27 +235,76 @@ def _degree_names(degree: str) -> tuple[str, ...]:
     return (degree, *_DEGREE_ALIASES.get(key, ()))
 
 
-def education_answer(question: ScreeningQuestion, bank: FactBank | None, today: date) -> str | None:
-    """The qualification, degree, major or institution an education question asks for,
-    from the newest education fact; None when the question is another one or the fact
-    does not state it."""
-    text = question.text
-    asks = (
-        "qualification"
-        if _QUALIFICATION_Q.search(text)
-        else "degree"
-        if _DEGREE_Q.search(text)
-        else "major"
-        if _MAJOR_Q.search(text)
-        else "school"
-        if _SCHOOL_Q.search(text)
-        else None
-    )
+def _asks(question: ScreeningQuestion) -> str | None:
+    """Which part of the member's education ``question`` asks for, if any. A trailing
+    note in brackets is not part of the question ("School (education history)")."""
+    text = _NOTE.sub("", question.text).strip() or question.text
+    if _QUALIFICATION_Q.search(text):
+        return "qualification"
+    if _DEGREE_Q.search(text):
+        return "degree"
+    if _MAJOR_Q.search(text):
+        return "major"
+    if _SCHOOL_Q.search(text) or _SCHOOL_NAMED_Q.search(text):
+        return "school"
+    if _SCHOOLING.search(question.text):
+        return None  # high school / class XII: not the degree the fact states
+    if _GRAD_YEAR_Q.search(text):
+        return "year"
+    if _GRADE_Q.search(text):
+        return "grade"
+    return None
+
+
+_NOTE = re.compile(r"\s*\([^()]*\)\s*$")
+_SCHOOLING = re.compile(
+    r"\bhigh school\b|\bsecondary\b|\b(?:10|12)th\b|\bclass (?:x|xii|10|12)\b|\bhsc\b|\bssc\b",
+    re.I,
+)
+
+
+def _grade_answer(question: ScreeningQuestion, education: Education) -> str | float | None:
+    """The CGPA as the fact states it, on the scale the question asks in: never
+    converted (to another scale or a percentage), since the formulas differ."""
+    if education.grade is None or (
+        _PERCENT_Q.search(question.text) and not _GRADE_Q.search(question.text)
+    ):
+        return None
+    asked = _SCALE_Q.search(question.text)
+    if asked is not None and (
+        education.scale is None or float(asked.group(1)) != float(education.scale)
+    ):
+        return None
+    if question.field_type is FieldType.NUMBER:
+        return float(education.grade)
+    if question.field_type in {FieldType.SELECT, FieldType.RADIO} and question.options:
+        written = f"{education.grade}/{education.scale}" if education.scale else education.grade
+        return offer(question, [education.grade, written])
+    if asked is not None or education.scale is None:
+        return education.grade
+    return f"{education.grade}/{education.scale}"
+
+
+def education_answer(
+    question: ScreeningQuestion, bank: FactBank | None, today: date
+) -> str | float | None:
+    """The qualification, degree, major, institution, graduation year or CGPA an
+    education question asks for, from the newest education fact; None when the question
+    is another one or the fact does not state it."""
+    asks = _asks(question)
     if asks is None:
         return None
     education = latest_education(bank, today)
     if education is None:
         return None
+    if asks == "year":
+        if education.year is None or question.field_type is FieldType.DATE:
+            return None
+        if question.field_type is FieldType.NUMBER:
+            return float(education.year)
+        return offer(question, [education.year])
+    if asks == "grade":
+        return _grade_answer(question, education)
     if asks == "qualification":
         if not education.finished or education.level is None:
             return None

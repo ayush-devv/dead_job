@@ -54,13 +54,36 @@ to `qa_bank.json` by hand. Other parks were preference questions with no saved a
    employer in the fact bank, only when the question names the employer (or says
    "current", or the member has one role); with several roles and none named it parks,
    so one job's answer never fills another's. The answer is saved per employer wording.
+8. **Facts read from the member's data, not guessed** (amendment, 6 December 2026; the
+   member: "use the resume, use the LLM where unsure"). Point 4 forbids *guessing* a fact;
+   a fact the resume states is not a guess. Before a job parks:
+   - **Rules first** (no model): school, degree, field, graduation year (the education
+     fact's end date) and CGPA as stated, never converted to another scale or a
+     percentage; preferred or applying-to location from `preferred_cities` (metro and
+     old names count); "former employee of <Company>" is Yes only when a role in the fact
+     bank was there, else No (whole-word employer match; a question about relatives is
+     asked). A combobox placeholder in a label ("School * Select an option") is dropped.
+   - **Then one cheap, tool-less step** (`answer_fact.v1`) after the slot step finds
+     nothing. It sees the question, the options, and the fact bank's roles with dates,
+     education, skills with years, certifications and projects, plus stated preferences.
+     It never sees contact details, pay or work rights. Code checks the answer instead of
+     trusting it. Every cited fact id must exist. A dropdown answer must be an offered
+     option. A free-text answer must be Yes / No or made only of the cited facts' words.
+     Sensitive questions (EEO, work rights, pay), declarations and consents, secrets and
+     identity numbers, and years of experience (ON9) never reach it (`derivable`). The
+     answer is saved with `origin: ai_chosen` and `review: true`.
+   - **Both tiers.** `lookup_answer` (tier 2) already ran the slot step; tier-1 adapters
+     now run the same `SlotResolver` for a **required** question (once per question per
+     job, and not for a dropdown whose options are not loaded yet). The revive scan stays
+     model-free.
 
 ## Consequences
 - **Good:** fewer `needs_answer` parks. The bank learns aliases itself. Every answer typed
   is still traced to the member's data or to a recorded `lookup_answer` result.
 - **Bad:**
   - A preference answer may not be what the member would pick until they review it.
-  - One extra cheap model call per missed question. It runs on the engine's driver,
-    outside the application's T7 turn budget.
+  - One extra cheap model call per missed question (up to three with the option and fact
+    steps). It runs on the engine's driver, outside the application's T7 turn budget.
+  - A "No" from the fact step rests on the resume being complete; it is flagged for review.
 - **BF11 now reads:** park when a **fact** is unknown. Preference questions are answered
   by the AI and flagged for review.

@@ -14,8 +14,10 @@ A question that names the employer ("Where did you hear about <Company>?") is al
 with the name read as "the company" (``job_company``). When nothing answers, an optional
 :class:`~snoozehire.profile.slots.SlotResolver` maps the wording to one of the member's
 existing answers, or, for a preference question only, lets the model choose an answer
-that is saved for the member's review (ADR-0012). Either way the answer is recorded like
-any other, so the browser accepts it (QA1); a fact nobody saved still parks.
+that is saved for the member's review (ADR-0012), or reads the answer from the member's
+fact bank (the checked fact step, ADR-0012 point 8). Either way the answer is recorded
+like any other, so the browser accepts it (QA1); a fact the member's data does not give
+still parks.
 """
 
 from __future__ import annotations

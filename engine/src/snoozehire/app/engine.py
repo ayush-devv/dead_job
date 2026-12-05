@@ -560,6 +560,8 @@ def build_engine(
     # (a preference only) answered by a cheap tool-less model step and saved for review.
     # The driver is made below, so the step reaches it through a late reference.
     late = _LateDriver()
+    # The same steps run before a tier-1 adapter parks a required question.
+    answers.resolver = SlotResolver(late.run, answers.save_learned)
     register_profile_tools(
         registry,
         answers.lookup,
@@ -568,7 +570,7 @@ def build_engine(
         field_choices=runs.field_choices,
         job_country=runs.job_country,
         job_company=runs.job_company,
-        resolver=SlotResolver(late.run, answers.save_learned),
+        resolver=answers.resolver,
     )
     tool_server = EngineToolServer(
         registry,
@@ -615,7 +617,7 @@ def build_engine(
     executor = AdapterApplyExecutor(
         list(adapters) if adapters is not None else default_adapters(_naukri_enabled(configs)),
         sessions,
-        answers.for_member,
+        answers.for_apply,
         policy,
         fallback=agent,
         approvals=approvals,
