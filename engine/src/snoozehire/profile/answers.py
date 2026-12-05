@@ -998,8 +998,9 @@ def contact_key(text: str) -> str | None:
 
 
 _WORKED_THERE = re.compile(
-    r"\b(?:have|did|were)\s+you\b.*?\b(?:employed|worked|hired|been an? employee)\b.*?"
-    r"\b(?:by|at|in|for|with)\s+(?P<org>[^?]+?)\??$"
+    r"\b(?:have|did|were)\s+you\b.*?(?:\bworked\b.*?\b(?:at|for|in)|"
+    r"\b(?:employed|hired|been an? employee)\b.*?\b(?:by|at|for|in|with))"
+    r"\s+(?!(?:an?|any|some)\s)(?P<org>[^?]+?)\??$"
     r"|\b(?:are|were) you an? (?:former|ex|previous|past)[- ](?P<org2>.+?) employee\b"
     r"|\b(?:former|ex|previous|past)[- ]?employees? (?:of|at|with)\s+(?P<org3>[^?]+?)\??$",
     re.IGNORECASE,
@@ -1052,6 +1053,9 @@ def worked_there_answer(question: ScreeningQuestion, fact_bank: FactBank | None)
     roles = [item for item in fact_bank.items if item.kind is FactKind.ROLE]
     if not named or not roles:
         return None
+    skills = {_org(i.text) for i in fact_bank.items if i.kind is FactKind.SKILL}
+    if any(n in skills for n in named):
+        return None  # "worked for FastAPI ..." names a skill, not an employer
     for item in roles:
         company = _org(item.text.rpartition(",")[2])
         if any(_same_employer(n, company) for n in named):

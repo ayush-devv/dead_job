@@ -160,6 +160,10 @@ def test_former_employee_of_a_named_company() -> None:
     assert ask("Have you ever been employed by Sample Labs?") is True  # the internship counts
     # Whole words only: "Example" is not "Examplify".
     assert ask("Are you a former employee of Examplify?") is False
+    # A skill or a kind of workplace is not an employer: never a confident No.
+    assert ask("Have you worked with FastAPI before?") is None
+    assert ask("Have you worked in a startup?") is None
+    assert ask("Have you worked for a fast-paced team?") is None
     # About someone else: asked.
     assert ask("Do you have relatives who are former employees of Example Corp?") is None
 
