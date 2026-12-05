@@ -50,6 +50,8 @@ class FieldKind(StrEnum):
     SELECT = "select"
     RADIO = "radio"
     CHECKBOX = "checkbox"
+    CHECKBOXES = "checkboxes"
+    """A group of checkboxes sharing one name: a "select all that apply" question."""
     FILE = "file"
     PASSWORD = "password"  # noqa: S105 - a field kind, not a secret
 
@@ -62,6 +64,7 @@ _FIELD_TYPES: dict[FieldKind, FieldType] = {
     FieldKind.SELECT: FieldType.SELECT,
     FieldKind.RADIO: FieldType.RADIO,
     FieldKind.CHECKBOX: FieldType.CHECKBOX,
+    FieldKind.CHECKBOXES: FieldType.MULTISELECT,
     FieldKind.FILE: FieldType.FILE,
     FieldKind.PASSWORD: FieldType.TEXT,
 }
@@ -182,7 +185,8 @@ def _label_by_ids(soup: BeautifulSoup, ids: str) -> str:
     return " ".join(p for p in parts if p)
 
 
-def _own_label(soup: BeautifulSoup, tag: Tag) -> str:
+def _own_label(soup: BeautifulSoup, tag: Tag, *, hints: bool = True) -> str:
+    """A field's own label; with ``hints``, its placeholder or title when it has none."""
     labelled = attr(tag, "aria-labelledby")
     if labelled:
         text = _label_by_ids(soup, labelled)
@@ -198,7 +202,28 @@ def _own_label(soup: BeautifulSoup, tag: Tag) -> str:
     wrapper = tag.find_parent("label")
     if isinstance(wrapper, Tag):
         return text_of(wrapper)
-    return attr(tag, "placeholder") or attr(tag, "title")
+    return attr(tag, "placeholder") or attr(tag, "title") if hints else ""
+
+
+_LABEL_CLASS = re.compile(r"(?:^|[-_ ])label(?:$|[-_ ])", re.I)
+_QUESTION_CLASS = re.compile(r"question", re.I)
+
+
+def _question_text(tag: Tag) -> str:
+    """The question a field sits under when it has no label of its own: the label-classed
+    element of its question container that holds no field. Seen live (Lever custom
+    questions): the question is ``div.application-label`` beside ``div.application-field``,
+    so the input's placeholder ("Type your response") or its name ("cards[...][field0]")
+    was asked instead and parked the job."""
+    container = tag.find_parent(class_=_QUESTION_CLASS)
+    if not isinstance(container, Tag):
+        return ""
+    for node in container.find_all(class_=_LABEL_CLASS):
+        if node.find(["input", "select", "textarea"]) is None:
+            text = text_of(node)
+            if text:
+                return text
+    return ""
 
 
 def _group_label(soup: BeautifulSoup, tag: Tag) -> str:
@@ -219,7 +244,7 @@ def _group_label(soup: BeautifulSoup, tag: Tag) -> str:
         first = container.find(["label", "legend", "p", "span", "div"])
         if isinstance(first, Tag) and first.find("input") is None:
             return text_of(first)
-    return attr(tag, "name")
+    return _question_text(tag) or attr(tag, "name")
 
 
 def _required(tag: Tag, label: str) -> bool:
@@ -257,6 +282,7 @@ def parse_fields(html: str, *, scope: str | None = None) -> list[FormField]:
         root = found
     fields: list[FormField] = []
     groups: dict[str, list[Tag]] = {}
+    boxes: dict[str, list[Tag]] = {}
     order: list[tuple[str, Tag]] = []
     for tag in root.select("input, select, textarea"):
         kind = _kind(tag)
@@ -269,18 +295,60 @@ def parse_fields(html: str, *, scope: str | None = None) -> list[FormField]:
                 order.append(("radio", tag))
             groups[name].append(tag)
             continue
+        if kind is FieldKind.CHECKBOX and attr(tag, "name"):
+            name = attr(tag, "name")
+            if name not in boxes:
+                boxes[name] = []
+                order.append(("boxes", tag))
+            boxes[name].append(tag)
+            continue
         order.append(("field", tag))
     for marker, tag in order:
         if marker == "radio":
             fields.append(_radio_field(soup, groups[attr(tag, "name") or attr(tag, "id")]))
+        elif marker == "boxes" and len(boxes[attr(tag, "name")]) > 1:
+            fields.append(_checkbox_group(soup, boxes[attr(tag, "name")]))
         else:
             fields.append(_plain_field(soup, tag))
     return [f for f in fields if f.selector]
 
 
+def _checkbox_group(soup: BeautifulSoup, boxes: list[Tag]) -> FormField:
+    """Checkboxes sharing one name ("question_123[]") as one "select all that apply"
+    question. Seen live (Greenhouse): each box was asked on its own with its option as
+    the question ("0-4 years"), so the job parked; the question is the group's label, or
+    the ``description`` every box carries."""
+    first = boxes[0]
+    descriptions = {attr(b, "description").strip() for b in boxes}
+    described = next(iter(descriptions)) if len(descriptions) == 1 else ""
+    label = described or _group_label(soup, first)
+    choices = tuple(
+        Choice(
+            label=clean_label(_option_label(soup, b, label)),
+            value=attr(b, "value"),
+            selector=css_for(b),
+        )
+        for b in boxes
+    )
+    return FormField(
+        kind=FieldKind.CHECKBOXES,
+        label=clean_label(label),
+        selector=choices[0].selector,
+        name=attr(first, "name"),
+        required=any(_required(b, label) for b in boxes) or _starred(soup, label),
+        options=choices,
+        checked=any(b.has_attr("checked") for b in boxes),
+    )
+
+
 def _plain_field(soup: BeautifulSoup, tag: Tag) -> FormField:
     kind = _kind(tag) or FieldKind.TEXT
-    label = _own_label(soup, tag) or attr(tag, "name")
+    label = (
+        _own_label(soup, tag, hints=False)
+        or _question_text(tag)
+        or _own_label(soup, tag)
+        or attr(tag, "name")
+    )
     options: tuple[Choice, ...] = ()
     value = attr(tag, "value")
     if kind is FieldKind.SELECT:

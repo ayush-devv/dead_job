@@ -180,6 +180,17 @@ def consent_option(options: Sequence[str]) -> str | None:
     return granting[0] if len(granting) == 1 else None
 
 
+_BARE_NUMBER = re.compile(r"\s*(\d+(?:\.\d+)?)\s*")
+_NUMBERS = re.compile(r"\d+(?:\.\d+)?")
+_COMPARED = re.compile(
+    r"\b(?:less|fewer|under|below|more|above|over|greater|upto|up to|within|max\w*|min\w*)\b|[<>]",
+    re.IGNORECASE,
+)
+"""Options that compare ("Less than 5", "More than 5"): a number is fitted to them by
+range only, never because the option names the same number."""
+_PARTS = re.compile(r"\s*[,;]\s*")
+
+
 def _option_for(value: AnswerValue, options: Sequence[str]) -> str | None:
     """The single option that means ``value``, or None."""
     if isinstance(value, bool):
@@ -199,9 +210,21 @@ def _option_for(value: AnswerValue, options: Sequence[str]) -> str | None:
     if text in {_norm(d) for d in _DECLINE}:
         declines = [o for o in options if any(_norm(d) in _norm(o) for d in _DECLINE)]
         return declines[0] if len(declines) == 1 else None
-    if isinstance(value, int | float):
+    number = _BARE_NUMBER.fullmatch(value) if isinstance(value, str) else None
+    if isinstance(value, int | float) or number is not None:
+        amount = float(number.group(1)) if number is not None else float(value)
+        # Seen live: a saved "5" against "1 month" ... "5 months" ... parked a job.
+        same = [
+            o
+            for o in options
+            if not _COMPARED.search(o) and [float(n) for n in _NUMBERS.findall(o)] == [amount]
+        ]
+        if len(same) == 1:
+            return same[0]
+        if same:
+            return None  # "5 months" and "5 years": which unit is unknown
         # Seen live: 1.5 years against "0-1 Years", "1-2 Years", "2-5 Years", "5+ Years".
-        ranged = _range_option(float(value), options)
+        ranged = _range_option(amount, options)
         if ranged is not None:
             return ranged
     elif text and not text[0].isdigit():
@@ -266,11 +289,24 @@ def fit_answer(value: AnswerValue, question: ScreeningQuestion) -> AnswerValue |
             return value if isinstance(value, str) else None
         return _option_for(value, question.options)
     if kind is FieldType.MULTISELECT:
-        items = value if isinstance(value, list) else [str(value)]
         if not question.options:
-            return items
-        mapped = [_option_for(i, question.options) for i in items]
-        return None if any(m is None for m in mapped) else [m for m in mapped if m is not None]
+            return value if isinstance(value, list) else [str(value)]
+        if isinstance(value, list):
+            mapped = [_option_for(i, question.options) for i in value]
+            return None if any(m is None for m in mapped) else [m for m in mapped if m is not None]
+        whole = _option_for(value, question.options)
+        if whole is not None:
+            return [whole]
+        if not isinstance(value, str):
+            return None
+        # "Select all that apply" against a saved "Telecom, Fintech": every listed option
+        # a part of the saved answer names (seen live: parked as if nothing was saved).
+        picks = [
+            o
+            for part in _PARTS.split(value)
+            if part and (o := _option_for(part, question.options)) is not None
+        ]
+        return list(dict.fromkeys(picks)) or None
     if kind is FieldType.CHECKBOX:
         if isinstance(value, bool):
             return value
@@ -464,6 +500,24 @@ class ProfileAnswerProvider:
         if closest_option(value, question.options) is not None:
             return None
         return value if isinstance(value, str) else None
+
+    def unmatched(self, question: ScreeningQuestion, *, country: str | None = None) -> str | None:
+        """The member's saved answer to this very question (standing answer or Q&A bank)
+        when it fits none of the question's options, as text, so a park can say so
+        rather than "no saved answer". None otherwise, and always for a sensitive
+        question (its answer is not repeated in a park)."""
+        question = plain_question(question)
+        if not question.options or is_sensitive(question):
+            return None
+        key = question.key or question_key(question.text)
+        country = (country or self.profile.contact.country or "").upper() or None
+        saved: AnswerValue | None = self.profile.standing_answers.get(key)
+        if saved is None:
+            entry = self.qa_bank.get(question_key(question.text), country)
+            saved = None if entry is None or entry.alias_of is not None else entry.answer
+        if saved is None or fit_answer(saved, question) is not None:
+            return None
+        return ", ".join(saved) if isinstance(saved, list) else str(saved)
 
     def saved_option(
         self, question: ScreeningQuestion, value: AnswerValue, country: str | None
@@ -948,7 +1002,8 @@ class ProfileAnswerProvider:
 _NOW = r"(?:\s*\(\s*(?:current|present)\s*\))?"
 """An optional "(current)" after a bare label (seen live: "Job Title (current)")."""
 _CURRENT_COMPANY = re.compile(
-    r"\bcurrent (?:company|employer|organi[sz]ation)\b|"
+    r"\b(?:current|present|latest|most recent)(?: or (?:most recent|latest|last|previous|past))?"
+    r" (?:company|employer|organi[sz]ation)\b|"
     rf"^(?:company|employer|organi[sz]ation)(?: name)?{_NOW}$",
     re.IGNORECASE,
 )
@@ -963,6 +1018,7 @@ _CONTACT_WORDINGS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"^(?:legal |your )?(?:given names?(?:\(s\))?|first names?|forenames?)$"),
         "first_name",
     ),
+    (re.compile(r"^(?:your )?preferred (?:first |given )?name$"), "preferred_name"),
     (re.compile(r"^(?:legal |your )?(?:family name|surname|last name)$"), "last_name"),
     (re.compile(r"^(?:legal |your )?full name$|^name$|^your name$"), "full_name"),
     (
