@@ -193,6 +193,9 @@ __all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
 
 _log = logging.getLogger(__name__)
 
+_CONTENT_TRIES = 4
+"""Reads of the page HTML while it is mid-navigation before the error is raised."""
+
 _SCREENSHOT_TIMEOUT_MS = 15_000
 """Per screenshot attempt (the full page, then the visible part), well under a step."""
 
@@ -1465,6 +1468,17 @@ class GatedSession:
     async def html(self) -> str:
         """The current page HTML (untrusted, S3); never an off-pin page's."""
         await self._leave_off_pin()
+        for _ in range(_CONTENT_TRIES - 1):
+            try:
+                return await self._page.content()
+            except PlaywrightError as exc:
+                # A redirect or script navigation mid-read: wait for it to land and
+                # read again instead of failing the whole job workflow.
+                if "is navigating" not in str(exc):
+                    raise
+                with contextlib.suppress(PlaywrightError):
+                    await self._page.wait_for_load_state("domcontentloaded", timeout=5000)
+            await self._leave_off_pin()
         return await self._page.content()
 
     async def goto(self, url: str) -> None:
