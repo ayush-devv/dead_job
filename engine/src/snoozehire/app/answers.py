@@ -101,6 +101,14 @@ class StoredAnswerProvider:
             )
         return self._resolved[key]
 
+    async def unmatched(
+        self, question: ScreeningQuestion, *, country: str | None = None
+    ) -> str | None:
+        """The member's saved answer to ``question`` when it fits none of its options
+        (``ExplainsMisses``: the park then says so)."""
+        provider = await self.provider()
+        return None if provider is None else provider.unmatched(question, country=country)
+
     async def note_waiting(self, question: ScreeningQuestion, where: str) -> None:
         """Keep a question a site asked after sending the application (Naukri's drawer)
         that no saved answer covered: the member answers it once in the console (ON8)."""

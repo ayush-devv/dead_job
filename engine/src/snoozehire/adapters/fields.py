@@ -78,7 +78,8 @@ _ID_UPLOAD = re.compile(
     r"driver'?s? licen[cs]e|government[- ]issued id|photo id|national id|visa copy)\b",
     re.IGNORECASE,
 )
-_TRAILING = re.compile(r"\s*(\*|\(required\)|\(optional\)|required|optional)\s*$", re.IGNORECASE)
+_TRAILING = re.compile(r"\s*(\*|✱|\(required\)|\(optional\)|required|optional)\s*$", re.IGNORECASE)
+"""Required / optional markers, also Lever's heavy asterisk (U+2731)."""
 _SPACE = re.compile(r"\s+")
 
 

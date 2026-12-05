@@ -19,7 +19,7 @@ import asyncio
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import ClassVar, Protocol, runtime_checkable
 
 from bs4 import Tag
 
@@ -68,6 +68,7 @@ __all__ = [
     "QUESTION_SEPARATOR",
     "AppliesOffsite",
     "BaseFormAdapter",
+    "ExplainsMisses",
     "FillProgress",
     "ScriptStep",
     "ScriptedAdapter",
@@ -77,6 +78,7 @@ __all__ = [
     "fill_fields",
     "match_choice",
     "needs_answer_question",
+    "note_miss",
     "outcome_from_submit",
     "report_from",
 ]
@@ -168,6 +170,34 @@ class FillProgress:
     skipped: list[str] = field(default_factory=list[str])
     typed: dict[str, FormField] = field(default_factory=dict[str, FormField])
     """The text fields typed, by selector (to find any the page emptied again)."""
+    unfit: dict[str, str] = field(default_factory=dict[str, str])
+    """Question text -> the member's saved answer, for an unanswered question whose saved
+    answer matches none of the form's options (so the park says so)."""
+
+
+@runtime_checkable
+class ExplainsMisses(Protocol):
+    """An answer provider that can say why it gave no answer (see :func:`note_miss`)."""
+
+    async def unmatched(
+        self, question: ScreeningQuestion, *, country: str | None = None
+    ) -> str | None:
+        """The member's saved answer to ``question`` when it fits none of its options."""
+        ...
+
+
+async def note_miss(ctx: ApplyContext, question: ScreeningQuestion, progress: FillProgress) -> None:
+    """Add ``question`` to the unanswered ones, noting a saved answer that fits none of
+    its options: the park then says that instead of "no saved answer" (seen live: a saved
+    "Telecom, Fintech" against technology options read as a missing answer)."""
+    progress.unanswered.append(question)
+    if isinstance(ctx.answers, ExplainsMisses):
+        try:
+            saved = await ctx.answers.unmatched(question, country=ctx.job.country)
+        except Exception:  # an explanation only; never fails the fill
+            saved = None
+        if saved:
+            progress.unfit[question.text] = saved
 
 
 _TYPED_KINDS = frozenset({FieldKind.TEXT, FieldKind.TEXTAREA, FieldKind.NUMBER})
@@ -178,9 +208,17 @@ def report_from(progress: FillProgress, *, ready: bool) -> FillReport:
     park = progress.park
     if park is None and progress.unanswered:
         first = progress.unanswered[0]
+        saved = progress.unfit.get(first.text)
+        detail = f"{NEEDS_ANSWER_PREFIX}{first.text[:200]}"
+        if saved:
+            options = ", ".join(o[:60] for o in first.options[:12])
+            detail = (
+                f"saved answer {saved[:120]!r} matches none of the options [{options[:400]}]"
+                f"{QUESTION_SEPARATOR}{first.text[:200]}"
+            )
         park = ParkInfo(
             reason=ParkReason.NEEDS_ANSWER,
-            detail=f"{NEEDS_ANSWER_PREFIX}{first.text[:200]}",
+            detail=detail,
             action="answer the question once; it is saved for next time (ON8)",
             step="fill",
         )
@@ -319,6 +357,17 @@ async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> Ac
                 ctx, ActInput(target=target, action=ActAction.SELECT, value=choice.label)
             )
         return await act(ctx, ActInput(target=choice.selector or target, action=ActAction.CHECK))
+    if form_field.kind is FieldKind.CHECKBOXES:
+        values = answer.value if isinstance(answer.value, list) else [answer.value]
+        picks = [match_choice(form_field.options, v) for v in values]
+        if not picks or any(p is None for p in picks):
+            return None
+        output: ActOutput | None = None
+        for choice in dict.fromkeys(p for p in picks if p is not None):
+            output = await act(ctx, ActInput(target=choice.selector, action=ActAction.CHECK))
+            if not output.ok:
+                return output
+        return output
     if form_field.kind is FieldKind.CHECKBOX:
         wanted = (
             answer.value
@@ -418,7 +467,7 @@ async def fill_fields(
             continue
         if answer is None:
             if form_field.required:
-                progress.unanswered.append(form_field.question())
+                await note_miss(ctx, form_field.question(), progress)
             else:
                 progress.skipped.append(form_field.label)
             continue
@@ -894,7 +943,7 @@ class ScriptedAdapter(BaseFormAdapter):
         question = form_field.question()
         answer = await ctx.answers.answer(question, country=ctx.job.country)
         if answer is None:
-            progress.unanswered.append(question)
+            await note_miss(ctx, question, progress)
             return None
         if answer.confidence < self.min_confidence:
             progress.park = ParkInfo(
