@@ -332,11 +332,24 @@ async def test_workday_confirmed_account_signs_in_not_creates(harness: Harness) 
     assert await session.page.locator("#wd-verify").count() == 0
 
 
-async def test_workday_sign_in_named_submit_parks_at_once(harness: Harness) -> None:
-    """The gate never presses a sign-in overlay named "Submit": the job parks saying so
-    (seen live: it waited and parked as "did not go through: no message")."""
-    status, outcome, _ = await _workday_with_account(
+async def test_workday_sign_in_named_submit_signs_in(harness: Harness) -> None:
+    """Seen live (Qualys, Thomson Reuters, Stryker): the sign-in overlay is named
+    "Submit". It covers Workday's own sign-in button in a panel holding only the email
+    and the password, so the gate takes it as the account step (is_account_submit)."""
+    status, outcome, session = await _workday_with_account(
         harness, "signin=1&chooser=1&overlay=1&submitlabel=1"
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert not any(e.action == "refused" for e in session.trace)
+
+
+async def test_workday_submit_overlay_beside_application_fields_is_refused(
+    harness: Harness,
+) -> None:
+    """The same "Submit" overlay with an application field in its panel is never an
+    account step: the gate refuses it and the job parks saying so."""
+    status, outcome, _ = await _workday_with_account(
+        harness, "signin=1&chooser=1&overlay=1&submitlabel=1&extrafield=1"
     )
     assert status is ApplyStatus.PARKED
     assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome

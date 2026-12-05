@@ -135,6 +135,16 @@
       + '<label for="wd-terms">I willingly accept the Terms and Conditions for submitting an application with Acme.</label>';
     step.insertBefore(wrap, step.querySelector('button'));
   }
+  // &extrafield=1: an application question in the sign-in panel (the gate's account-step
+  // exception must not apply).
+  if (location.search.includes('extrafield')) {
+    const step = document.getElementById('signin');
+    const sel = document.createElement('select');
+    sel.id = 'wd-extra';
+    sel.setAttribute('aria-label', 'Years of experience');
+    sel.innerHTML = '<option>1</option><option>2</option>';
+    step.insertBefore(sel, step.querySelector('button'));
+  }
   // ?overlay=1, as live Workday: a header "Sign In" that only reopens the form, and the
   // form's own submit hidden under a "click_filter" overlay that takes the click, named
   // as its button. &submitlabel=1, as live Workday on some tenants (Qualys, Thomson

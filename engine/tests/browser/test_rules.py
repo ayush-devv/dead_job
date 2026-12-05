@@ -712,3 +712,67 @@ def test_a_choice_that_only_opens_the_form_is_not_a_submit(name: str) -> None:
     assert classify_control(longer, review_step=False).submit_like
     plain_apply = _facts(name="Apply", in_form=False, in_dialog=True)
     assert classify_control(plain_apply, review_step=False).submit_like
+
+
+# --- account-step exception (is_account_submit), approved by the member 2026-12-05 ---
+
+_WORKDAY_OVERLAY = ElementFacts(
+    tag="div",
+    role="button",
+    name="Submit",
+    scripted=True,
+    account_button_id="signInSubmitButton",
+    account_button_text="Sign In",
+    scope_passwords=1,
+    scope_identity_fields=1,
+    scope_other_fields=0,
+)
+
+
+def test_workday_submit_overlay_on_a_sign_in_panel_is_an_account_step() -> None:
+    verdict = classify_control(_WORKDAY_OVERLAY, review_step=False)
+    assert verdict.submit_like is False
+    assert verdict.reason is VerdictReason.ACCOUNT_STEP
+    create = dataclasses.replace(
+        _WORKDAY_OVERLAY, account_button_id="createAccountSubmitButton", scope_passwords=2
+    )
+    assert classify_control(create, review_step=False).submit_like is False
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"scope_other_fields": 1},  # an application question beside the password
+        {"scope_other_fields": -1},  # unknown scope
+        {"scope_passwords": 0},  # no password: not a sign-in panel
+        {"scope_passwords": 3},
+        {"scope_identity_fields": 2},  # name, phone... an application form
+        {"account_button_id": "", "account_button_text": "Submit"},  # covers a plain Submit
+        {"account_button_id": "bottom-navigation-next-button", "account_button_text": "Next"},
+        {"name": "Submit application"},
+        {"name": "Submit and apply"},
+    ],
+)
+def test_submit_outside_a_pure_account_panel_stays_submit_like(change: dict[str, Any]) -> None:
+    facts = dataclasses.replace(_WORKDAY_OVERLAY, **change)
+    assert classify_control(facts, review_step=False).submit_like is True
+
+
+def test_account_exception_never_applies_on_a_review_step_or_when_disabled() -> None:
+    assert classify_control(_WORKDAY_OVERLAY, review_step=True).submit_like is True
+    off = classify_control(_WORKDAY_OVERLAY, review_step=False, allow_step_advance_submit=False)
+    assert off.submit_like is True
+
+
+def test_application_form_type_submit_is_still_refused() -> None:
+    facts = ElementFacts(
+        tag="button",
+        type="submit",
+        name="Submit",
+        in_form=True,
+        account_button_text="Submit",
+        scope_passwords=0,
+        scope_identity_fields=4,
+        scope_other_fields=3,
+    )
+    assert classify_control(facts, review_step=False).submit_like is True

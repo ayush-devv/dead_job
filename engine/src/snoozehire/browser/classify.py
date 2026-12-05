@@ -35,6 +35,10 @@ or "Resend code" posts the form too, so it stays submit-like. The BF2 backstop r
 after a step button, so even a lying "Next" can never produce a duplicate, and in a
 dry run no step is ever sent (H4).
 
+A second narrow exception (:func:`is_account_submit`, approved by the member): a
+sign-in or create-account button a site labels "Submit" (Workday's overlay) is a step
+when its panel holds only a user name and one or two passwords; never on a review step.
+
 The rules work on :class:`ElementFacts`, gathered from the real element right before
 the action, so a page cannot swap a ref to dodge the gate.
 """
@@ -53,6 +57,7 @@ __all__ = [
     "GateVerdict",
     "VerdictReason",
     "classify_control",
+    "is_account_submit",
     "is_review_step",
     "is_site_submit",
     "is_step_control",
@@ -161,6 +166,19 @@ class ElementFacts:
     retype) in a create-account form."""
     dom_id: str = ""
     """The element's ``id`` attribute (may repeat on a page, so never a selector)."""
+    account_button_id: str = ""
+    """``data-automation-id`` of the button this control is, or of the one button a
+    Workday ``click_filter`` overlay covers (see :func:`is_account_submit`)."""
+    account_button_text: str = ""
+    """That button's own text."""
+    scope_passwords: int = 0
+    """Password inputs in the control's form, or else in its nearest ancestor that holds
+    one (a Workday sign-in panel is not a ``<form>``)."""
+    scope_identity_fields: int = 0
+    """Plain text and email inputs in that same scope (the user name or email)."""
+    scope_other_fields: int = -1
+    """Any other field in that scope (selects, text areas, files, dates, radios...);
+    -1 when unknown, which never qualifies."""
 
     @property
     def is_link(self) -> bool:
@@ -211,6 +229,7 @@ class VerdictReason(StrEnum):
     STEP_ADVANCE = "step_advance"
     SITE_SUBMIT = "site_submit"
     START_CHOICE = "start_choice"
+    ACCOUNT_STEP = "account_step"
     ORDINARY = "ordinary"
 
 
@@ -247,6 +266,44 @@ def is_step_control(facts: ElementFacts) -> bool:
     if _SIGN_IN_STEP.fullmatch(name):
         return True
     return facts.password_fields > 0 and bool(_ACCOUNT_STEP.fullmatch(name))
+
+
+_ACCOUNT_BUTTON_IDS = frozenset({"signInSubmitButton", "createAccountSubmitButton"})
+"""Workday's own sign-in and create-account buttons (``data-automation-id``)."""
+_ACCOUNT_CONTROL_NAMES = re.compile(
+    r"^(submit|sign in|log in|login|create (an |my |your )?account)$"
+)
+
+
+def is_account_submit(facts: ElementFacts) -> bool:
+    """True for a sign-in or create-account form's own button that a site labels
+    "Submit" (seen live: Workday's click_filter overlay over "Sign In" is named "Submit",
+    and every sign-in on those tenants was refused). The member approved this narrow
+    exception on 2026-12-05. ALL must hold:
+
+    * the control's whole name is "Submit" or the account action itself;
+    * the button it is (or the overlay covers) is Workday's sign-in/create-account button
+      by automation id, or its own text is exactly the account action;
+    * its form (or nearest panel holding a password) has one or two password inputs,
+      at most one plain text/email input, and no other field at all.
+
+    An application form has fields besides a user name and a password, so its Submit
+    never qualifies; the review step and the step-advance setting are checked by the
+    caller, and the BF2 backstop still runs after the press."""
+    if not _ACCOUNT_CONTROL_NAMES.fullmatch(normalise_name(facts.name)):
+        return False
+    own_text = normalise_name(facts.account_button_text)
+    if not (
+        facts.account_button_id in _ACCOUNT_BUTTON_IDS
+        or _SIGN_IN_STEP.fullmatch(own_text)
+        or _ACCOUNT_STEP.fullmatch(own_text)
+    ):
+        return False
+    return (
+        1 <= facts.scope_passwords <= 2
+        and facts.scope_identity_fields <= 1
+        and facts.scope_other_fields == 0
+    )
 
 
 SITE_SUBMIT_IDS: dict[str, frozenset[str]] = {"naukri.com": frozenset({"apply-button"})}
@@ -293,6 +350,8 @@ def classify_control(
     in_form = facts.in_form or facts.in_dialog
     if not facts.in_form and _START_CHOICE.fullmatch(name):
         return GateVerdict(False, VerdictReason.START_CHOICE)
+    if allow_step_advance_submit and not review_step and is_account_submit(facts):
+        return GateVerdict(False, VerdictReason.ACCOUNT_STEP)
     if _names_submit(name, in_form=in_form):
         return GateVerdict(True, VerdictReason.SUBMIT_NAME)
     form_submit = facts.in_form and (

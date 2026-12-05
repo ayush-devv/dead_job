@@ -206,6 +206,32 @@ const factsOf = (raw) => {
       : (owner ? owner.getAttribute('action') : null);
     formAction = raw ? new URL(raw, document.baseURI).href : '';
   } catch (e) { formAction = 'invalid:'; }
+  // The account button this control is, or the one a Workday click_filter overlay covers
+  // (its parent's only button), and the fields around the nearest password input.
+  let accountBtn = null;
+  if (el.getAttribute('data-automation-id') === 'click_filter') {
+    const kids = el.parentElement ? [...el.parentElement.children].filter((c) => tagOf(c) === 'button') : [];
+    if (kids.length === 1) accountBtn = kids[0];
+  } else if (t2 === 'button' || (t2 === 'input' && ['submit', 'button'].includes(ty2))) {
+    accountBtn = el;
+  }
+  let scope = owner;
+  if (!scope || !scope.querySelector('input[type=password]')) {
+    scope = null;
+    let n = (accountBtn || el).parentElement;
+    for (let i = 0; n && i < 12; i += 1, n = n.parentElement) {
+      if (n.querySelector('input[type=password]')) { scope = n; break; }
+    }
+  }
+  let scopePasswords = 0; let scopeIdentity = 0; let scopeOther = 0;
+  if (scope) {
+    for (const f of scope.querySelectorAll('input,select,textarea')) {
+      const ft = tagOf(f) === 'input' ? typeOf(f) : tagOf(f);
+      if (ft === 'password') scopePasswords += 1;
+      else if (['email', 'text', ''].includes(ft)) scopeIdentity += 1;
+      else if (!['checkbox', 'hidden', 'submit', 'button'].includes(ft)) scopeOther += 1;
+    }
+  }
   return {
     tag: t2, type: t2 === 'button' ? (ty2 || (el.form ? 'submit' : 'button')) : ty2,
     role: roleOf(el), name: accName(el),
@@ -229,6 +255,11 @@ const factsOf = (raw) => {
     max_length: (t2 === 'input' && typeof el.maxLength === 'number') ? el.maxLength : -1,
     password_fields: owner ? owner.querySelectorAll('input[type=password]').length : 0,
     dom_id: (el.getAttribute('id') || '').slice(0, 80),
+    account_button_id: accountBtn ? (accountBtn.getAttribute('data-automation-id') || '').slice(0, 80) : '',
+    account_button_text: accountBtn ? (accountBtn.textContent || '').trim().slice(0, 80) : '',
+    scope_passwords: scopePasswords,
+    scope_identity_fields: scopeIdentity,
+    scope_other_fields: scopeOther,
   };
 };
 """
@@ -462,6 +493,11 @@ def _bool(data: dict[str, Any], key: str) -> bool:
     return bool(data.get(key))
 
 
+def _int(data: dict[str, Any], key: str, default: int = 0) -> int:
+    value = data.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
 def facts_from_js(raw: object) -> ElementFacts:
     """Build :class:`ElementFacts` from the ``FACTS_JS`` result."""
     data = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
@@ -495,6 +531,11 @@ def facts_from_js(raw: object) -> ElementFacts:
         max_length=max_length if isinstance(max_length, int) else -1,
         password_fields=password_fields if isinstance(password_fields, int) else 0,
         dom_id=_str(data, "dom_id"),
+        account_button_id=_str(data, "account_button_id"),
+        account_button_text=_str(data, "account_button_text"),
+        scope_passwords=_int(data, "scope_passwords"),
+        scope_identity_fields=_int(data, "scope_identity_fields"),
+        scope_other_fields=_int(data, "scope_other_fields", -1),
     )
 
 
