@@ -188,6 +188,7 @@ from .snapshot import (
 )
 from .values import KnownValues
 from .walls import WallKind, WallSignal, detect_wall, raise_for_wall
+from .window import show_window
 
 __all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
 
@@ -773,9 +774,12 @@ class GatedSession:
     # ------------------------------------------------------------------ lifecycle
 
     @classmethod
-    async def open(cls, context: BrowserContext, job: ApplyJob, deps: SessionDeps) -> GatedSession:
-        """Open a new page in ``context`` for ``job`` and install the gate."""
-        page = await context.new_page()
+    async def open(
+        cls, context: BrowserContext, job: ApplyJob, deps: SessionDeps, *, page: Page | None = None
+    ) -> GatedSession:
+        """Open a new page in ``context`` for ``job`` (or use the new ``page`` given) and
+        install the gate."""
+        page = page if page is not None else await context.new_page()
         session = cls(context, page, job, deps)
         await session._install()
         return session
@@ -1293,6 +1297,8 @@ class GatedSession:
         host = host_of(state.url) or "the site"
         posting = self._job.posting
         minutes = max(1, round(wait / 60))
+        # A headless member's fallback window waits out of the way: show it first.
+        await show_window(self._context, self._page)
         try:
             await self._deps.notify(
                 Notification(

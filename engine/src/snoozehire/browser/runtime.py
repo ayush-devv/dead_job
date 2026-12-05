@@ -28,6 +28,7 @@ from snoozehire.contracts.adapters import ApplyJob
 from .evidence import safe_segment
 from .session import GatedSession, SessionDeps
 from .settings import BrowserMode, BrowserSettings
+from .window import OFFSCREEN_ARG, hide_window, open_background_page
 
 __all__ = ["BrowserRuntime", "default_profile_dir", "validate_cdp_url"]
 
@@ -86,14 +87,22 @@ class BrowserRuntime:
         member_id: str,
         data_dir: Path,
         window_sized: bool = False,
+        offscreen: bool = False,
     ) -> None:
         """``window_sized``: pages take the real window's size and follow it when the
         member resizes (Playwright's default is a fixed 1280x720 page, which cut off
-        parts of LinkedIn's sign-in check). For windows a person uses."""
+        parts of LinkedIn's sign-in check). For windows a person uses.
+
+        ``offscreen``: a visible persistent-profile window that stays out of the way
+        (minimized, off the display, tabs opened in the background) until a handoff
+        brings it on screen (:mod:`.window`): a headless member's visible fallback."""
         self._settings = settings
         self._member_id = member_id
         self._data_dir = data_dir
         self._window_sized = window_sized
+        self._offscreen = (
+            offscreen and settings.mode is BrowserMode.PERSISTENT and not settings.headless
+        )
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
@@ -150,6 +159,8 @@ class BrowserRuntime:
         self._playwright = await async_playwright().start()
         chromium = self._playwright.chromium
         args = [*_DEFAULT_ARGS, *self._settings.chromium_args]
+        if self._offscreen:
+            args.append(OFFSCREEN_ARG)
         mode = self._settings.mode
         if mode is BrowserMode.CDP:
             if not self._settings.cdp_url:
@@ -183,6 +194,8 @@ class BrowserRuntime:
                 service_workers="block",
                 no_viewport=self._window_sized,
             )
+            if self._offscreen and self._context.pages:
+                await hide_window(self._context, self._context.pages[0])
         else:
             self._browser = await chromium.launch(headless=self._settings.headless, args=args)
             self._context = await self._browser.new_context(
@@ -211,4 +224,8 @@ class BrowserRuntime:
         if job.member_id != self._member_id:
             msg = "job belongs to another member (TM9)"
             raise PermissionError(msg)
-        return await GatedSession.open(self.context, job, deps)
+        if not self._offscreen:
+            return await GatedSession.open(self.context, job, deps)
+        page = await open_background_page(self.context)
+        await hide_window(self.context, page)  # a new tab can bring the window back
+        return await GatedSession.open(self.context, job, deps, page=page)

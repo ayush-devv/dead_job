@@ -247,6 +247,9 @@ class BrowserSessionFactory:
             settings.model_copy(update={"headless": headless}),
             member_id=member_id,
             data_dir=self._data_dir,
+            # The fallback window of a headless member stays out of the way until a
+            # check needs them (the handoff brings it on screen).
+            offscreen=settings.headless and not headless,
         )
         try:
             await runtime.start()
