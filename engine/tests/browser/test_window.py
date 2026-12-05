@@ -29,15 +29,20 @@ class FakeBrowser:
             return {"windowId": 7, "bounds": dict(self.bounds)}
         if method == "Browser.setWindowBounds":
             self.bounds.update(params["bounds"])
+        if method == "Target.createTarget":
+            return {"targetId": "job-tab"}
         return {}
 
 
 class FakeCdp:
-    def __init__(self, browser: FakeBrowser) -> None:
+    def __init__(self, browser: FakeBrowser, page: FakePage) -> None:
         self._browser = browser
+        self._page = page
         self.detached = False
 
     async def send(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": {"targetId": self._page.target}}
         return self._browser.send(method, params)
 
     async def detach(self) -> None:
@@ -45,8 +50,9 @@ class FakeCdp:
 
 
 class FakePage:
-    def __init__(self, browser: FakeBrowser) -> None:
+    def __init__(self, browser: FakeBrowser, target: str = "blank") -> None:
         self._browser = browser
+        self.target = target
 
     async def bring_to_front(self) -> None:
         self._browser.fronted = True
@@ -57,8 +63,8 @@ class FakeContext:
         self.browser = browser
         self.sessions: list[FakeCdp] = []
 
-    async def new_cdp_session(self, page: object) -> FakeCdp:
-        cdp = FakeCdp(self.browser)
+    async def new_cdp_session(self, page: FakePage) -> FakeCdp:
+        cdp = FakeCdp(self.browser, page)
         self.sessions.append(cdp)
         return cdp
 
@@ -109,40 +115,31 @@ async def test_a_window_already_on_screen_is_left_alone() -> None:
     assert not browser.fronted
 
 
+async def test_a_window_shown_for_a_handoff_is_not_hidden_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another job's new tab must not minimize the window the member is working in."""
+    monkeypatch.setattr(window_module, "_RESTORE_POLL_S", 0)
+    browser, context, page = _fakes(HIDDEN)
+    assert await show_window(context, page)
+    browser.calls.clear()
+    await hide_window(context, page)
+    assert _sets(browser) == []
+
+
 async def test_a_window_cdp_cannot_reach_only_logs() -> None:
     _browser, context, page = _fakes(ON_SCREEN, fail=True)
     await hide_window(context, page)
     assert not await show_window(context, page)
 
 
-class FakePopupWait:
-    def __init__(self, page: object) -> None:
-        self._page = page
-
-    @property
-    def value(self) -> Any:
-        return _resolved(self._page)
-
-    async def __aenter__(self) -> FakePopupWait:
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        return None
-
-
-async def _resolved(value: object) -> object:
-    return value
-
-
 class TabContext(FakeContext):
     def __init__(self, browser: FakeBrowser) -> None:
         super().__init__(browser)
-        self.pages = [FakePage(browser)]
-        self.created = FakePage(browser)
+        # Another job's popup opened at the same moment as the job's own tab.
+        self.created = FakePage(browser, "job-tab")
+        self.pages = [FakePage(browser), FakePage(browser, "popup"), self.created]
         self.plain: list[FakePage] = []
-
-    def expect_page(self) -> FakePopupWait:
-        return FakePopupWait(self.created)
 
     async def new_page(self) -> FakePage:
         page = FakePage(self.browser)
@@ -154,7 +151,7 @@ async def test_a_job_tab_opens_in_the_background() -> None:
     browser = FakeBrowser(HIDDEN)
     context = TabContext(browser)
     page = await open_background_page(cast("BrowserContext", context))
-    assert page is context.created
+    assert page is context.created  # found by its target id, not the other job's popup
     assert browser.calls == [("Target.createTarget", {"url": "about:blank", "background": True})]
 
 

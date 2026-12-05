@@ -11,7 +11,9 @@ still renders and takes screenshots, and a tab opened in the background takes no
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
@@ -30,6 +32,12 @@ _ON_SCREEN_PX = 100
 """A window with less than this of itself right of / below the display origin is off-screen."""
 _RESTORE_POLLS = 20
 _RESTORE_POLL_S = 0.1
+_TAB_POLLS = 100
+_TAB_POLL_S = 0.05
+
+_shown: weakref.WeakSet[BrowserContext] = weakref.WeakSet()
+"""Browsers whose window a handoff brought on screen: never hidden again (another job's
+new tab must not minimize the window the member is solving a check in)."""
 
 
 async def _send(
@@ -61,6 +69,8 @@ async def _set_bounds(
 async def hide_window(context: BrowserContext, page: Page) -> None:
     """Move ``page``'s window off the display and minimize it, unless it is minimized
     already. A failure only logs: the window then stays where it is."""
+    if context in _shown:
+        return
     try:
         window, bounds = await _window(context, page)
         if bounds.get("windowState") == "minimized":
@@ -71,19 +81,33 @@ async def hide_window(context: BrowserContext, page: Page) -> None:
         _log.warning("could not move the browser window out of the way: %s", exc.message[:120])
 
 
+async def _target_id(context: BrowserContext, page: Page) -> str:
+    info = await _send(context, page, "Target.getTargetInfo", {})
+    return str(info["targetInfo"]["targetId"])
+
+
 async def open_background_page(context: BrowserContext) -> Page:
     """A new tab opened in the background (no focus taken), or an ordinary new tab when
-    that is not possible."""
+    that is not possible. The tab is found by its target id, never taken for another
+    job's tab or popup opening at the same time."""
     if context.pages:
         try:
-            async with context.expect_page() as created:
-                await _send(
-                    context,
-                    context.pages[0],
-                    "Target.createTarget",
-                    {"url": "about:blank", "background": True},
-                )
-            return await created.value
+            created = await _send(
+                context,
+                context.pages[0],
+                "Target.createTarget",
+                {"url": "about:blank", "background": True},
+            )
+            target = str(created["targetId"])
+            checked: set[Page] = set()
+            for _ in range(_TAB_POLLS):
+                for page in [p for p in context.pages if p not in checked]:
+                    checked.add(page)
+                    with contextlib.suppress(PlaywrightError):  # a tab closing meanwhile
+                        if await _target_id(context, page) == target:
+                            return page
+                await asyncio.sleep(_TAB_POLL_S)
+            _log.warning("the background tab did not show up")
         except PlaywrightError as exc:
             _log.warning("could not open a background tab: %s", exc.message[:120])
     return await context.new_page()
@@ -110,6 +134,7 @@ async def show_window(context: BrowserContext, page: Page) -> bool:
             await _set_bounds(context, page, window, dict(_SHOWN_AT))
             moved = True
         if moved:
+            _shown.add(context)
             await page.bring_to_front()
     except PlaywrightError as exc:
         _log.warning("could not bring the browser window on screen: %s", exc.message[:120])
