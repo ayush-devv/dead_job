@@ -46,6 +46,7 @@ class FakeRuntime:
 
     def __init__(self, settings: BrowserSettings, **kwargs: Any) -> None:
         self.settings = settings
+        self.offscreen = kwargs.get("offscreen", False)
         self.visited: list[str] = []
         self.stopped = False
         self.busy = False
@@ -102,6 +103,8 @@ async def test_a_refusing_site_opens_in_the_visible_browser(
         assert not session.runtime.headless  # the standard, visible browser
     first, visible = FakeRuntime.started
     assert first.headless
+    assert not first.offscreen
+    assert visible.offscreen  # out of the way until a check needs the member
     assert first.stopped
     assert visible.visited == [f"https://{REFUSING}/apply/1"]
 
@@ -258,3 +261,25 @@ async def test_a_session_that_ended_on_a_blank_page_is_remembered_for_the_retry(
     assert not factory.blank_page_seen(blank)
     assert factory.prefer_visible(blank)  # the site opens visibly from now on
     assert factory.needs_visible(blank.member_id, "careers.umbrella.example")
+
+
+async def test_a_member_who_runs_the_visible_browser_gets_an_ordinary_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the fallback window of a headless member stays out of the way."""
+    FakeRuntime.started = []
+    monkeypatch.setattr(sessions_module, "BrowserRuntime", FakeRuntime)
+    factory = BrowserSessionFactory(
+        SessionServices(
+            policy=InMemoryPolicy(),
+            store=InMemoryOpportunityStore(),
+            evidence_root=tmp_path / "evidence",
+            settings=BrowserSettings(mode=BrowserMode.EPHEMERAL, headless=False, live=True),
+        ),
+        data_dir=tmp_path,
+    )
+    async with factory.open(_job(tmp_path, REFUSING, "opp-1")) as session:
+        assert isinstance(session, FakeSession)
+    (runtime,) = FakeRuntime.started
+    assert not runtime.headless
+    assert not runtime.offscreen

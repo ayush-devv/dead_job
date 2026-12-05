@@ -8,6 +8,7 @@ import asyncio
 
 import pytest
 
+from snoozehire.browser import session as session_module
 from snoozehire.contracts.connectors import Notification, NotificationKind, Priority
 from snoozehire.contracts.errors import Blocked
 from snoozehire.contracts.jobs import ParkReason
@@ -59,6 +60,27 @@ async def test_an_unsolved_check_parks_after_the_wait(harness: Harness) -> None:
         await harness.open("pages/walls.html", deps=deps)
     assert info.value.reason is ParkReason.CAPTCHA
     assert len(sent) == 1
+
+
+async def test_the_window_comes_on_screen_before_the_member_is_alerted(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A headless member's fallback window waits out of the way: the handoff shows it
+    first, so the alert points at a window the member can see."""
+    steps: list[str] = []
+
+    async def show(context: object, page: object) -> bool:
+        steps.append("show")
+        return True
+
+    async def notify(note: Notification) -> None:
+        steps.append("alert")
+
+    monkeypatch.setattr(session_module, "show_window", show)
+    deps = harness.deps(browser_settings(headless=False, handoff_wait_seconds=1), notify=notify)
+    with pytest.raises(Blocked):
+        await harness.open("pages/walls.html", deps=deps)
+    assert steps == ["show", "alert"]
 
 
 async def test_no_handoff_in_the_background_browser(harness: Harness) -> None:
