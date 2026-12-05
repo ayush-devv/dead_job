@@ -41,13 +41,23 @@ __all__ = [
 ]
 
 _LABEL_MARKS = re.compile(r"^[\s*]+|[\s:*]+$")
+_PICK_PROMPT = re.compile(
+    r"(?<=[^\s*])\s*\*\s*(?:please\s+)?(?:select|choose)\b[^*]*$|"
+    r"\s+(?:please\s+)?(?:select|choose)\s+an?\s+option\W*$",
+    re.IGNORECASE,
+)
+"""A combobox's placeholder read into its label: "School * Select an option"."""
 
 
 def plain_question(question: ScreeningQuestion) -> ScreeningQuestion:
     """The question without a form label's marks: "Country/Region of Residence:*" is
     asked as "Country/Region of Residence" (seen live on SuccessFactors, whose labels
-    all end in a colon). The rules below read the words, not the punctuation."""
-    text = _LABEL_MARKS.sub("", question.text)
+    all end in a colon), and "School * Select an option" as "School" (seen live: an
+    accessible combobox name, so the education rule never matched). The rules below read
+    the words, not the punctuation."""
+    text = _LABEL_MARKS.sub("", _PICK_PROMPT.sub("", question.text)) or _LABEL_MARKS.sub(
+        "", question.text
+    )
     if not text or text == question.text:
         return question
     return question.model_copy(update={"text": text})

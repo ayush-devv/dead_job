@@ -17,6 +17,7 @@ from snoozehire.contracts.resume import (
     Answer,
     AnswerProvider,
     FactBankProvider,
+    FieldType,
     ProfileSource,
     QaEntry,
     ScreeningQuestion,
@@ -27,8 +28,11 @@ from snoozehire.profile import (
     WaitingQuestions,
     question_key,
 )
+from snoozehire.profile.slots import SlotResolver
 
 __all__ = ["AnswerProviders", "FileWaitingAnswers", "StoredAnswerProvider"]
+
+_CHOICE_FIELDS = frozenset({FieldType.SELECT, FieldType.RADIO, FieldType.MULTISELECT})
 
 
 class StoredAnswerProvider:
@@ -42,12 +46,15 @@ class StoredAnswerProvider:
         qa_banks: FileQaBankStore,
         fact_banks: FactBankProvider,
         target_cities: Sequence[str] = (),
+        resolver: SlotResolver | None = None,
     ) -> None:
         self.member_id = member_id
         self._profiles = profiles
         self._qa_banks = qa_banks
         self._fact_banks = fact_banks
         self._target_cities = tuple(target_cities)
+        self._resolver = resolver
+        self._resolved: dict[tuple[object, ...], Answer | None] = {}
         self._waiting = WaitingQuestions(qa_banks.root)
         self._provider: ProfileAnswerProvider | None = None
         self._loaded = False
@@ -71,9 +78,28 @@ class StoredAnswerProvider:
     async def answer(
         self, question: ScreeningQuestion, *, country: str | None = None
     ) -> Answer | None:
-        """See :class:`AnswerProvider`; None parks the job as ``needs_answer``."""
+        """See :class:`AnswerProvider`; None parks the job as ``needs_answer``.
+
+        With a ``resolver`` (apply runs only, never the revive scan), a **required**
+        question the saved answers and profile rules miss goes through the same model
+        steps as ``lookup_answer`` (ADR-0012: a new wording of a saved answer, a
+        preference, or an answer the member's facts give) before the job parks. A choice
+        field whose options are not known yet is not sent: the adapter asks again with
+        them. Each question is resolved once per job."""
         provider = await self.provider()
-        return None if provider is None else await provider.answer(question, country=country)
+        if provider is None:
+            return None
+        answer = await provider.answer(question, country=country)
+        if answer is not None or self._resolver is None or not question.required:
+            return answer
+        if question.field_type in _CHOICE_FIELDS and not question.options:
+            return None
+        key = (question_key(question.text), question.field_type, tuple(question.options), country)
+        if key not in self._resolved:
+            self._resolved[key] = await self._resolver.resolve(
+                provider, question, member_id=self.member_id, country=country
+            )
+        return self._resolved[key]
 
     async def note_waiting(self, question: ScreeningQuestion, where: str) -> None:
         """Keep a question a site asked after sending the application (Naukri's drawer)
@@ -127,15 +153,31 @@ class AnswerProviders:
         self._qa_banks = qa_banks
         self._fact_banks = fact_banks
         self._target_cities = target_cities
+        self.resolver: SlotResolver | None = None
+        """The model steps a missed question goes through on apply runs (ADR-0012); set
+        once the brain driver exists."""
 
     def for_member(self, member_id: MemberId) -> StoredAnswerProvider:
-        """A fresh provider per job, so answers saved meanwhile are seen (ON8)."""
+        """A fresh provider per job, so answers saved meanwhile are seen (ON8). Saved
+        answers and profile rules only: no model call (the revive scan uses it)."""
         return StoredAnswerProvider(
             member_id,
             profiles=self._profiles,
             qa_banks=self._qa_banks,
             fact_banks=self._fact_banks,
             target_cities=self._target_cities(member_id) if self._target_cities else (),
+        )
+
+    def for_apply(self, member_id: MemberId) -> StoredAnswerProvider:
+        """The tier-1 adapters' provider: :meth:`for_member` plus :attr:`resolver`, so a
+        required question the member's data answers does not park the job."""
+        return StoredAnswerProvider(
+            member_id,
+            profiles=self._profiles,
+            qa_banks=self._qa_banks,
+            fact_banks=self._fact_banks,
+            target_cities=self._target_cities(member_id) if self._target_cities else (),
+            resolver=self.resolver,
         )
 
     async def lookup(self, member_id: MemberId) -> AnswerProvider | None:

@@ -669,6 +669,9 @@ class ProfileAnswerProvider:
         adult = minimum_age_answer(question, self.fact_bank)
         if adult is not None:
             return AnswerSource.FACT_BANK, adult
+        place = preferred_location_answer(question, self.profile.preferred_cities)
+        if place is not None:
+            return AnswerSource.PROFILE, place
         if self._commutes_to_a_target_city(question.text):
             return AnswerSource.STANDING_ANSWER, True
         now = self._starts_now(question.text)
@@ -996,38 +999,106 @@ def contact_key(text: str) -> str | None:
 
 _WORKED_THERE = re.compile(
     r"\b(?:have|did|were)\s+you\b.*?\b(?:employed|worked|hired|been an? employee)\b.*?"
-    r"\b(?:by|at|in|for|with)\s+(?P<org>[^?]+?)(?:\s+or (?:any of )?(?:its|their) .*)?\??$"
-    r"|\b(?:are|were) you an? (?:former|ex|previous)[- ](?P<org2>.+?) employee\b",
+    r"\b(?:by|at|in|for|with)\s+(?P<org>[^?]+?)\??$"
+    r"|\b(?:are|were) you an? (?:former|ex|previous|past)[- ](?P<org2>.+?) employee\b"
+    r"|\b(?:former|ex|previous|past)[- ]?employees? (?:of|at|with)\s+(?P<org3>[^?]+?)\??$",
     re.IGNORECASE,
 )
+_NOT_THE_MEMBER = re.compile(
+    r"\b(?:relatives?|family|friends?|spouse|partner|parents?|siblings?|know (?:any|some)one|"
+    r"referr\w*|referred)\b",
+    re.IGNORECASE,
+)
+"""A question about someone else ("Do you have relatives who are former employees of
+<Company>?"): not answered from the member's own roles."""
+_GROUP_TAIL = re.compile(
+    r"\b(?:or|and)?\s*(?:any\s+(?:of\s+)?)?(?:its|their|the|any|an?)?\s*(?:\w+\s+){0,2}"
+    r"(?:affiliates?|affiliated companies|subsidiar\w*|group companies|entities|brands)\b.*$",
+    re.IGNORECASE,
+)
+_ORG_SPLIT = re.compile(r",|/|&|\bor\b|\band\b", re.IGNORECASE)
 _ORG_NOISE = re.compile(
     r"\b(?:inc|ltd|llc|limited|corp|corporation|group|plc|pvt|private|the)\b\.?", re.I
 )
 
 
 def _org(name: str) -> str:
-    return " ".join(_ORG_NOISE.sub(" ", name.casefold()).replace(",", " ").split())
+    return " ".join(re.sub(r"[^a-z0-9&+]+", " ", _ORG_NOISE.sub(" ", name.casefold())).split())
+
+
+def _same_employer(named: str, company: str) -> bool:
+    """Whether a company the question names is ``company``: whole words only, so
+    "Intel" is never "Intelligent Systems"."""
+    return bool(named and company) and (
+        f" {named} " in f" {company} " or f" {company} " in f" {named} "
+    )
 
 
 def worked_there_answer(question: ScreeningQuestion, fact_bank: FactBank | None) -> bool | None:
     """ "Have you previously been employed by <Company>?" / "Are you a former <Company>
-    employee?": Yes exactly when a role in the fact bank was at that company, else No.
-    None without roles in the fact bank (then it is asked). Seen live: three jobs parked
-    on it though the resume lists every employer."""
+    employee?" / "Are you a former employee of <Company>, <Parent> or any affiliate?":
+    Yes exactly when a role in the fact bank was at one of the companies named, else No.
+    None without roles in the fact bank, or for a question about someone else (then it
+    is asked). Seen live: jobs parked on it though the resume lists every employer."""
     if fact_bank is None or not _yes_no(question.options or ["Yes", "No"]):
         return None
-    match = _WORKED_THERE.search(" ".join(question.text.split()))
-    if match is None:
+    text = " ".join(question.text.split())
+    match = _WORKED_THERE.search(text)
+    if match is None or _NOT_THE_MEMBER.search(text):
         return None
-    org = _org(match.group("org") or match.group("org2") or "")
+    raw = match.group("org") or match.group("org2") or match.group("org3") or ""
+    named = [_org(part) for part in _ORG_SPLIT.split(_GROUP_TAIL.sub("", raw))]
+    named = [n for n in named if len(n) >= 2]
     roles = [item for item in fact_bank.items if item.kind is FactKind.ROLE]
-    if not org or not roles:
+    if not named or not roles:
         return None
     for item in roles:
         company = _org(item.text.rpartition(",")[2])
-        if company and (company in org or org in company):
+        if any(_same_employer(n, company) for n in named):
             return True
     return False
+
+
+_PREFERRED_PLACE = re.compile(
+    r"\bpreferred (?:work |job |office |base |joining )?(?:locations?|city|cities|offices?)\b|"
+    r"\b(?:location|office|city) preferences?\b|"
+    r"\blocations?(?:\s*\(s\))? (?:to which you are|you are|you're) apply\w*|"
+    r"\b(?:which|what) (?:office|location|city)(?:\s*\(s\))?\b.*\b(?:prefer\w*|apply\w*|like|want)\b|"
+    r"\bwhere would you (?:like|prefer) to (?:work|be based)\b",
+    re.IGNORECASE,
+)
+
+
+def preferred_location_answer(
+    question: ScreeningQuestion, preferred_cities: Sequence[str]
+) -> AnswerValue | None:
+    """ "Preferred location" / "the location(s) to which you are applying": the member's
+    preferred cities. Free text gets the first; a dropdown the option of the first
+    preferred city that names exactly one option (metro names and old names count:
+    Gurgaon is Gurugram); a multiple choice every option a preferred city names. None
+    without preferred cities or when no option is one of them (then it is asked or, as a
+    preference, chosen per ADR-0012). Seen live: a careers site's required "location(s)
+    to which you are applying" parked an application."""
+    cities = [c.strip() for c in preferred_cities if c.strip()]
+    if not cities or not _PREFERRED_PLACE.search(question.text):
+        return None
+    kind = question.field_type
+    if not question.options:
+        return cities[0] if kind in {FieldType.TEXT, FieldType.TEXTAREA} else None
+    resolver = LocationResolver()
+    named = [
+        (option, {fold(loc.city) for loc in resolver.find_in_text(option) if loc.city})
+        for option in question.options
+    ]
+    picks: list[str] = []
+    for city in cities:
+        wanted = resolver.target_cities([city])
+        hits = [o for o, found in named if found & wanted and o not in picks]
+        if kind is FieldType.MULTISELECT:
+            picks.extend(hits)
+        elif len(hits) == 1:
+            return hits[0]
+    return picks or None if kind is FieldType.MULTISELECT else None
 
 
 _MIN_AGE = re.compile(
