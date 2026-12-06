@@ -98,9 +98,16 @@ LinkedIn sign-in, which the engine never uses)."""
 _CREATE_LINK = f"button[{_AUTOMATION}=createAccountLink]"
 """The sign-in form's "Don't have an account yet? Create Account" (outside the form)."""
 
+_SIGN_IN_LINK = f"button[{_AUTOMATION}=signInLink]"
+"""The create-account form's "Already have an account? Sign In"."""
+
 _EXISTING_ACCOUNT = "an existing account"
 """What ``fill_credential`` says it typed for an account the site has confirmed; for a
 new one, or none kept yet, it says so instead (and the account must be created)."""
+
+_MADE_BEFORE = "has not confirmed"
+"""What ``fill_credential`` says it typed for an account an earlier run made (Create
+Account was pressed) that the site has not confirmed yet; never created again."""
 
 _VERIFY_ALERT = re.compile(
     r"verify your (?:e-?mail|account)|e-?mail has been sent|verification (?:e-?mail|link)", re.I
@@ -130,6 +137,17 @@ def _password_shown(soup: BeautifulSoup) -> bool:
 
 def _chooser_shown(soup: BeautifulSoup) -> bool:
     return _shown(soup, f"[{_AUTOMATION}={_EMAIL_CHOOSER}]") is not None
+
+
+def _blank(soup: BeautifulSoup) -> bool:
+    """True for a page without any text (scripts and styles aside), like Workday's app
+    shell before it draws: a spinner and nothing else (seen live)."""
+    body = soup.body
+    return body is None or not any(
+        text.strip()
+        for text in body.find_all(string=True)
+        if text.parent is not None and text.parent.name not in {"script", "style", "noscript"}
+    )
 
 
 def _closed_page(html: str) -> str | None:
@@ -282,16 +300,22 @@ class WorkdayAdapter(MultiStepAdapter):
                     action="sign in to this Workday portal, or store the account",
                     step="sign_in",
                 )
+            made_before = _MADE_BEFORE in result.detail
+            if credential is CredentialField.EMAIL and creating and made_before:
+                # Seen live (LSEG, NCR Voyix): every retry pressed Create Account again
+                # for the account an earlier run made. It signs in instead (or parks for
+                # its email check); it is never created twice.
+                return await self._sign_in_instead(ctx, verified=verified)
             if (
                 credential is CredentialField.EMAIL
-                and not (creating or switched)
+                and not (creating or switched or made_before)
                 and _EXISTING_ACCOUNT not in result.detail
                 and _shown(soup, _CREATE_LINK)
             ):
                 # Seen live (Qualys, Thomson Reuters): the step opened on Sign In for an
                 # account this tenant never had, so a new password was typed into the
-                # sign-in form. Only a confirmed account signs in; any other is made
-                # with the form's own "Create Account".
+                # sign-in form. Only a confirmed account, or one an earlier run made,
+                # signs in; any other is made with the form's own "Create Account".
                 return await self._create_instead(ctx, verified=verified)
         # The form's own submit (live Workday hides it under a "click_filter" overlay that
         # takes the click). Seen live: matching the text "Sign In" pressed the page
@@ -393,6 +417,23 @@ class WorkdayAdapter(MultiStepAdapter):
             step="sign_in",
         )
 
+    async def _sign_in_instead(self, ctx: ApplyContext, *, verified: bool) -> ParkInfo | None:
+        """Open the sign-in form from the create-account form and sign in there (an
+        earlier run made the account); without that form, park for its email check."""
+        output = await act(ctx, ActInput(target=f"css={_SIGN_IN_LINK}", action=ActAction.CLICK))
+        waited = 0.0
+        while output.ok and waited < self.load_wait_s:
+            html = await self.page_html(ctx)
+            soup = soup_of(html)
+            if (
+                _password_shown(soup)
+                and _shown(soup, f"input[{_AUTOMATION}=verifyPassword]") is None
+            ):
+                return await self._sign_in(ctx, html, switched=True, verified=verified)
+            await asyncio.sleep(self._POLL_S)
+            waited += self._POLL_S
+        return self._verify_park(await self._host(ctx), "an earlier run created the account")
+
     async def _signed_in(
         self, ctx: ApplyContext, *, creating: bool, verified: bool
     ) -> ParkInfo | None:
@@ -404,18 +445,29 @@ class WorkdayAdapter(MultiStepAdapter):
         been sent to you. Please verify your account." The emailed link is opened (see
         :meth:`_verify_email`) and the account then signs in."""
         verb = "create account" if creating else "sign in"
-        waited = 0.0
+        waited, gone = 0.0, False
         while waited < self.load_wait_s:
             await asyncio.sleep(self._POLL_S)
             waited += self._POLL_S
-            soup = soup_of(await ctx.session.html())
-            password = soup.select_one(f"input[{_AUTOMATION}=password]")
-            if password is None or is_hidden(password):
-                return None
+            html = await ctx.session.html()
+            soup = soup_of(html)
             if any(_VERIFY_ALERT.search(text) for text in _alerts(soup)):
                 return await self._verify_email(ctx, verified=verified)
-        errors = _alerts(soup_of(await ctx.session.html()))
+            password = soup.select_one(f"input[{_AUTOMATION}=password]")
+            gone = password is None or is_hidden(password)
+            if gone and (await self.submit_target(ctx) or await self.next_target(ctx, html)):
+                return None
+            if gone and not _blank(soup):
+                # Something else drew (a step still loading its buttons): the step loop
+                # decides, as before.
+                return None
         host = await self._host(ctx)
+        if gone:
+            # Seen live (LSEG, NCR Voyix): after Create Account the page stayed a blank
+            # Workday shell (a spinner, no text) and the job parked "no Next or Submit
+            # control"; every retry made the account again.
+            return self._verify_park(host, f"the page stayed blank after {verb}")
+        errors = _alerts(soup_of(await ctx.session.html()))
         if not errors:
             # Seen live (SailPoint, Mobility Global): the press was taken, but the page
             # neither changed nor said why.
@@ -438,15 +490,13 @@ class WorkdayAdapter(MultiStepAdapter):
             step="sign_in",
         )
 
-    async def _verify_email(self, ctx: ApplyContext, *, verified: bool) -> ParkInfo | None:
-        """Open the verification link Workday emailed for the new account (the engine
-        reads it from the member's mailbox, scoped to the tenant's senders, and opens it
-        only on this job's own tenant: ``fill_otp``), then sign in on the page that asked.
-        A park when the link is not found, or the page asks again after it was opened."""
-        host = await self._host(ctx)
-        park = ParkInfo(
+    @staticmethod
+    def _verify_park(host: str, why: str = "") -> ParkInfo:
+        """The park asking the member to verify the new account's email by hand."""
+        detail = f"Workday on {host} asks to verify the new account's email"
+        return ParkInfo(
             reason=ParkReason.SIGN_IN_REQUIRED,
-            detail=f"Workday on {host} asks to verify the new account's email",
+            detail=f"{detail} ({why})" if why else detail,
             # A link opened by hand does not mark the engine's account confirmed: one
             # sign-in by hand does (the next run then finds the site signed in).
             action=(
@@ -455,6 +505,13 @@ class WorkdayAdapter(MultiStepAdapter):
             ),
             step="sign_in",
         )
+
+    async def _verify_email(self, ctx: ApplyContext, *, verified: bool) -> ParkInfo | None:
+        """Open the verification link Workday emailed for the new account (the engine
+        reads it from the member's mailbox, scoped to the tenant's senders, and opens it
+        only on this job's own tenant: ``fill_otp``), then sign in on the page that asked.
+        A park when the link is not found, or the page asks again after it was opened."""
+        park = self._verify_park(await self._host(ctx))
         if verified:
             return park
         back = await ctx.session.current_url()

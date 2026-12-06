@@ -112,6 +112,28 @@
     overlayLabel('Create Account');
   }
   if (location.search.includes('create') && !atLogin) makeCreate();
+  // The create-account form back to the sign-in form (no new-password check).
+  function makeSignIn() {
+    const verify = document.getElementById('wd-verify');
+    if (!verify) return;
+    document.querySelector('label[for=wd-verify]').remove();
+    verify.remove();
+    document.getElementById('signin').querySelector('h2').textContent = 'Sign In';
+    const button = submitButton();
+    button.textContent = 'Sign In';
+    button.dataset.automationId = 'signInSubmitButton';
+    overlayLabel(submitLabel ? 'Submit' : 'Sign In');
+  }
+  // ?create=1&signinlink=1, as live Workday: the create-account form also offers
+  // "Already have an account? Sign In", which turns it into the sign-in form.
+  if (location.search.includes('signinlink')) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.dataset.automationId = 'signInLink';
+    link.textContent = 'Sign In';
+    link.onclick = () => { link.remove(); makeSignIn(); };
+    document.getElementById('signin').appendChild(link);
+  }
   // ?accountlink=1, as live Workday: the sign-in form also offers "Don't have an account
   // yet? Create Account", which turns it into the create-account form.
   if (location.search.includes('accountlink')) {
@@ -209,6 +231,19 @@
     // ?dead=1, as live Workday on some tenants (SailPoint, Mobility Global): the press
     // is taken, but nothing changes and no message shows.
     if (location.search.includes('dead')) return;
+    // ?blank=1, as live Workday on some tenants (LSEG, NCR Voyix): Create Account leaves
+    // a blank app shell (a spinner, no text). &blankbriefly=1: My Information draws later.
+    if (location.search.includes('blank')) {
+      const kids = [...document.body.children];
+      for (const kid of kids) kid.remove();
+      const spinner = document.createElement('div');
+      spinner.id = 'spinnerContainer';
+      document.body.appendChild(spinner);
+      if (location.search.includes('blankbriefly')) {
+        setTimeout(() => { spinner.remove(); document.body.append(...kids); show('myinfo'); }, 1500);
+      }
+      return;
+    }
     if (verifyMode && verify) {
       toLogin('An email has been sent to you. Please verify your account.');
       return;
@@ -221,15 +256,8 @@
   }
   // The sign-in page Create Account goes to (verify mode), with Workday's own alert.
   function toLogin(message) {
-    const verify = document.getElementById('wd-verify');
-    if (verify) {
-      document.querySelector('label[for=wd-verify]').remove();
-      verify.remove();
-      document.getElementById('signin').querySelector('h2').textContent = 'Sign In';
-      const button = submitButton();
-      button.textContent = 'Sign In';
-      button.dataset.automationId = 'signInSubmitButton';
-      overlayLabel(submitLabel ? 'Submit' : 'Sign In');
+    if (document.getElementById('wd-verify')) {
+      makeSignIn();
       history.replaceState(null, '', location.href + '&step=signin');
     }
     document.getElementById('wd-password').value = '';

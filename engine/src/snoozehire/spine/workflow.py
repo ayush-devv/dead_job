@@ -899,7 +899,7 @@ class JobWorkflow:
             return None
         current = await self._load(opp.member_id, opp.id)
         apply_url = current.posting.apply_route.url or ""
-        domain = auto_allowable(park.host, apply_url)
+        domain = auto_allowable(park.host, apply_url, current.posting.company)
         site = approval_site(apply_url)
         if domain is None or site is None:
             return None

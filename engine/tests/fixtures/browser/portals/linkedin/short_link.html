@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like LinkedIn's lnkd.in interstitial (seen live, scrubbed). -->
+<head><meta charset="utf-8"><title>LinkedIn</title></head>
+<body dir="ltr">
+<main class="main">
+  <span class="sr-only">LinkedIn</span>
+  <h1 class="t-24 t-bold t-black mb2">This link will take you to a page that’s not on LinkedIn</h1>
+  <h2 class="t-16 t-black mb3">Because this is an external link, we’re unable to verify it for safety.</h2>
+  <a id="target" class="artdeco-button artdeco-button--tertiary" data-tracking-control-name="external_url_click" data-tracking-will-navigate="" href="https://www.globex.com/company/careers/job.1001?gh_jid=1001">
+    https://www.globex.com/company/careers/job.1001?gh_jid=1001
+  </a>
+</main>
+<footer>
+  <span class="t-14 t-black--light">Have questions?</span>
+  <a class="t-14 artdeco-button artdeco-button--tertiary" data-tracking-control-name="learn_more_click" href="https://www.linkedin.com/help/linkedin/answer/a1341680" target="_blank">Learn more</a>
+</footer>
+<script>
+  // ?third=1: the link leads to a third-party blog post about the job (seen live).
+  if (location.search.includes('third')) {
+    const target = document.getElementById('target');
+    target.href = 'https://jobsnews247.example/globex-recruitment-2026-software-engineer/';
+    target.textContent = target.href;
+  }
+</script>
+</body>
+</html>

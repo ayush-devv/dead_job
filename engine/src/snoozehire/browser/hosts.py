@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from snoozehire.contracts.errors import DomainNotAllowed
 from snoozehire.contracts.jobs import PortalKind
 from snoozehire.mail.domains import registrable_domain
-from snoozehire.mail.otp import SHARED_HOST_DOMAINS
+from snoozehire.mail.otp import SHARED_HOST_DOMAINS, otp_sender_name
 
 __all__ = [
     "JOB_PLATFORM_DOMAINS",
@@ -39,7 +39,9 @@ __all__ = [
     "host_matches",
     "host_of",
     "is_loopback_host",
+    "named_for",
     "on_job_platform",
+    "owner_name",
     "path_pins_for_job",
     "pins_for_job",
     "same_owner",
@@ -278,14 +280,45 @@ def on_job_platform(host: str) -> bool:
     return False
 
 
-def same_owner(host: str, apply_host: str) -> bool:
-    """True when ``host``'s registrable domain carries the name of the employer's own
-    domain (``example.dev`` for ``www.example.jobs``); False without an employer domain."""
+def named_for(host: str, company: str | None) -> bool:
+    """True when ``host``'s registrable domain carries the employer's compact name
+    (:func:`~snoozehire.mail.otp.otp_sender_name`) as its name (``www.rubrik.com`` for
+    Rubrik) or as its brand TLD (``bwelcome.hr.bnpparibas`` for BNP Paribas: only the
+    brand registers names under its own TLD). Never a shared host or a tenant on a
+    private suffix (``rubrik.github.io`` is anyone's)."""
+    name = otp_sender_name(company)
+    domain = registrable_domain(host) if host else None
+    if name is None or domain is None or domain in SHARED_HOST_DOMAINS:
+        return False
+    if domain != registrable_domain(host, icann_only=True):
+        return False
+    label, suffix = domain.split(".", 1)
+    return name in {label.replace("-", ""), suffix}
+
+
+def owner_name(host: str, apply_host: str, company: str | None = None) -> str | None:
+    """The name ``host``'s registrable domain shares with the employer's own domain:
+    the same name (``example`` for ``example.dev`` and ``www.example.jobs``) or, both
+    under the employer's brand TLD, that TLD (``bnpparibas`` for ``hr.bnpparibas`` and
+    ``group.bnpparibas`` of BNP Paribas, see :func:`named_for`). None without an
+    employer domain or a shared name."""
     site = employer_domain(apply_host) if apply_host else None
     domain = registrable_domain(host) if host else None
     if site is None or domain is None:
-        return False
-    return domain.split(".", 1)[0] == site.split(".", 1)[0]
+        return None
+    label, suffix = domain.split(".", 1)
+    site_label, site_suffix = site.split(".", 1)
+    if label == site_label:
+        return label
+    if suffix == site_suffix and "." not in suffix and named_for(host, company):
+        return suffix  # a brand TLD: its name is the employer's (seen live: BNP Paribas)
+    return None
+
+
+def same_owner(host: str, apply_host: str, company: str | None = None) -> bool:
+    """True when ``host``'s domain and the employer's own share a name (:func:`owner_name`);
+    False without an employer domain."""
+    return owner_name(host, apply_host, company) is not None
 
 
 SHORT_LINK_TARGETS: dict[str, tuple[tuple[str, str], ...]] = {
