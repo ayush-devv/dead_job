@@ -18,7 +18,9 @@ from snoozehire.adapters.base import (
     MultiStepAdapter,
     ScriptedAdapter,
     bare_number,
+    match_choice,
 )
+from snoozehire.adapters.forms import Choice
 from snoozehire.browser.learning import render_adapter_module
 from snoozehire.contracts.adapters import ApplyContext, ApplyJob, ApplyStatus
 from snoozehire.contracts.errors import GateRefusalCode
@@ -384,6 +386,63 @@ async def test_a_type_ahead_without_a_matching_suggestion_stays_as_typed(job: Ap
     assert not any(a.startswith("act:click:css=#o") for a in session.actions)
 
 
+STEP_WITH_YEARS_LIST = """<form id="apply">
+<label for="yrs">Years of experience</label>
+<input id="yrs" name="years" required aria-autocomplete="list" aria-owns="yrs-list">
+<div id="yrs-list" role="listbox">
+  <div role="option" id="y1">12+ years</div>
+  <div role="option" id="y2">10-12 years</div>
+  <div role="option" id="y3">Less than 2 years</div>
+</div>
+<button type="button" id="next">Next</button></form>"""
+
+
+class RangeAnswers:
+    """Answers "1" to the bare question and the fitting range when asked with options."""
+
+    async def answer(
+        self, question: ScreeningQuestion, *, country: str | None = None
+    ) -> Answer | None:
+        del country
+        value = "Less than 2 years" if question.options else "1"
+        return Answer(value=value, source=AnswerSource.PROFILE, question_key=question.key)
+
+
+async def test_a_typed_number_never_picks_a_longer_number_from_the_list(job: ApplyJob) -> None:
+    """Seen live (Greenhouse, a dropdown read as a type-ahead): a years answer of "1" was
+    typed and "12+ years" picked by its prefix. A number only matches a whole number;
+    with no such suggestion the field is asked again with the list as its options."""
+    session = PageFlow([STEP_WITH_YEARS_LIST, STEP_WITH_SUBMIT])
+    report = await TwoStepAdapter().fill(_ctx(job, session, RangeAnswers()))
+    assert report.ready_to_submit, report
+    assert "act:click:css=#y1" not in session.actions
+    assert "act:click:css=#y2" not in session.actions
+    typed = session.actions.index("act:type:css=#yrs")
+    assert session.actions[typed + 1] == "act:click:css=#y3"
+
+
+async def test_a_typed_number_with_no_fitting_suggestion_picks_nothing(job: ApplyJob) -> None:
+    session = PageFlow([STEP_WITH_YEARS_LIST, STEP_WITH_SUBMIT])
+    await TwoStepAdapter().fill(_ctx(job, session, StaticAnswerProvider({"years": "1"})))
+    assert not any(a.startswith("act:click:css=#y") for a in session.actions)
+
+
+@pytest.mark.parametrize(
+    ("labels", "value", "expected"),
+    [
+        (["12+ years", "10-12 years"], "1", None),
+        (["12+ years", "1-2 years"], "1", "1-2 years"),
+        (["3", "30+"], "30", "30+"),
+        (["Pune, India", "Mumbai, India"], "Pune", "Pune, India"),
+    ],
+)
+def test_match_choice_never_matches_inside_a_longer_number(
+    labels: list[str], value: str, expected: str | None
+) -> None:
+    chosen = match_choice([Choice(label=t, value=t) for t in labels], value)
+    assert (chosen.label if chosen else None) == expected
+
+
 STEP_DECIMAL_REJECTED = """<form id="apply">
 <div><label for="java">Years with Core Java</label><input id="java" name="java" value="1.4">
 <p>Invalid input</p></div>
@@ -412,6 +471,7 @@ async def test_a_decimal_the_field_rejected_becomes_its_whole_number(job: ApplyJ
         ("2.9", "2"),
         ("3", None),
         ("abc", None),
+        ("+1 555 0100 199", "5550100199"),  # "digits only, no country code"
     ],
 )
 def test_bare_number(value: str, expected: str | None) -> None:

@@ -504,6 +504,31 @@ async def test_linkedin_easy_apply_end_to_end(harness: Harness) -> None:
     assert unchecks, "the Follow box is unticked"
 
 
+async def test_linkedin_passes_the_safety_reminder_and_ticks_only_the_required_consent(
+    harness: Harness,
+) -> None:
+    """Seen live (2026-12-05): "Easy Apply" opened LinkedIn's "Job search safety
+    reminder" and the job was set aside as a broken selector; on another job the required
+    "I consent" box was never ticked and the job stuck. Through the real gate, "Continue
+    applying" is an ordinary control, the consent box is ticked, the optional marketing
+    box is left alone and the application is sent once."""
+    settings = browser_settings(linkedin_hosts=["127.0.0.1"])
+    status, outcome, session = await _run(
+        harness,
+        LinkedInEasyApplyAdapter(),
+        "portals/linkedin/safety.html",
+        portal=PortalKind.LINKEDIN,
+        settings=settings,
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert "marketing=false" in await session.page.content()
+    clicks = [e.label for e in session.trace if e.action == "click"]
+    assert "Continue applying" in clicks
+    checks = [e.selector for e in session.trace if e.action == "check"]
+    assert checks == ["css=#_r_ha_"]
+    assert not [e for e in session.trace if e.action == "refused"]
+
+
 async def test_linkedin_budget_exhaustion_parks(harness: Harness) -> None:
     harness.limit(BudgetKind.LINKEDIN_ACTIONS_PER_DAY, 3)
     settings = browser_settings(linkedin_hosts=["127.0.0.1"])
