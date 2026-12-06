@@ -21,11 +21,13 @@ from snoozehire.contracts.resume import (
     QaEntry,
     QaOrigin,
     ScreeningQuestion,
+    WorkAuthorization,
 )
 from snoozehire.profile import FileQaBankStore, ProfileAnswerProvider, QaBank
 from snoozehire.profile.answers import worked_there_answer
+from snoozehire.profile.country_packs import FieldKey, match_field
 from snoozehire.profile.derived import plain_question
-from snoozehire.profile.slots import FACT_STEP, SLOT_STEP, SlotResolver, derivable
+from snoozehire.profile.slots import FACT_STEP, SLOT_STEP, SlotResolver, derivable, is_factual
 
 from .conftest import fact, rich_bank
 
@@ -324,3 +326,134 @@ async def test_tier_one_waits_for_a_dropdowns_options(tmp_path: Path) -> None:
     )
     assert await apply.answer(unopened) is None
     assert not driver.calls
+
+
+# --------------------------------------------------------------------------- seen live, 6 Dec
+
+
+async def test_years_in_total_come_from_the_roles_not_a_skill_default() -> None:
+    # "... you have in total?" was read as years with a skill named "total", so the
+    # member's default skill years answered it (right only by luck).
+    total = "How many years of experience you have in total?"
+    assert match_field(total, "IN") is FieldKey.TOTAL_EXPERIENCE
+    java = "How many years of experience do you have in Java?"
+    assert match_field(java, "IN") is FieldKey.SKILL_EXPERIENCE
+    question = ScreeningQuestion(
+        text=total,
+        field_type=FieldType.SELECT,
+        options=["0-4 years", "4-8 years", "8-12 years", "12+ years"],
+        required=True,
+    )
+    # Example Corp from 2022-07 to today (the internship does not count): 4 whole years.
+    answer = await _provider(standing_answers={"default_skill_years": "1"}).answer(
+        question, country="IN"
+    )
+    assert answer is not None
+    assert (answer.value, answer.source) == ("4-8 years", AnswerSource.FACT_BANK)
+    # A dropdown whose options are not loaded yet gets no bare number to type.
+    unopened = question.model_copy(update={"options": []})
+    assert await _value(unopened) is None
+
+
+async def test_a_portfolio_url_is_the_members_own_public_link() -> None:
+    links = {"github": "https://github.com/asha-test", "linkedin": "https://linkedin.com/in/asha"}
+    contact = ContactInfo(
+        full_name="Asha Test", email="asha.test@example.com", city="Pune", country="IN", links=links
+    )
+    for text in (
+        "Please enter your online portfolio URL",
+        "Portfolio URL",
+        "Your personal website",
+        "Please provide your GitHub profile URL",
+    ):
+        assert await _value(ScreeningQuestion(text=text), contact=contact) == links["github"], text
+    only_linkedin = contact.model_copy(update={"links": {"linkedin": links["linkedin"]}})
+    portfolio = ScreeningQuestion(text="Please enter your online portfolio URL")
+    assert await _value(portfolio, contact=only_linkedin) == links["linkedin"]
+    own = contact.model_copy(update={"links": {**links, "portfolio": "https://asha.example"}})
+    assert await _value(portfolio, contact=own) == "https://asha.example"
+    # Someone else's website is not the member's.
+    assert await _value(ScreeningQuestion(text="Company website"), contact=contact) is None
+
+
+async def test_a_role_category_question_is_answered_from_the_current_role() -> None:
+    question = ScreeningQuestion(
+        text="Which role category most closely matches your current or recent position?",
+        field_type=FieldType.SELECT,
+        options=["Software Engineering", "Quality Assurance", "Sales", "Other"],
+        required=True,
+    )
+    driver = _driver({"kind": "preference", "answer": "Software Engineering"})
+    saved = _Saved()
+    answer = await SlotResolver(driver.run, saved).resolve(
+        _provider(), question, member_id=MEMBER, country="IN"
+    )
+    assert answer is not None
+    assert (answer.value, answer.source) == ("Software Engineering", AnswerSource.AI_CHOSEN)
+    # The model chose from the member's current role, which it was shown.
+    context = driver.calls[0].input["member_context"]
+    assert isinstance(context, dict)
+    assert context["roles"] == [{"title": "Software Engineer", "employer": "Example Corp"}]
+    (entry,) = saved.entries
+    assert entry.review
+    # Without "current" and with two roles, which role is meant is unknown: no model call.
+    which = question.model_copy(update={"text": "Which job category matches your position?"})
+    quiet = _driver({"kind": "preference", "answer": "Sales"})
+    assert await SlotResolver(quiet.run).resolve(_provider(), which, member_id=MEMBER) is None
+    assert not quiet.calls
+
+
+async def test_under_age_is_no_for_an_adult() -> None:
+    yes_no = ["Yes", "No"]
+    for text in ("Are you under 18 years of age?", "Are you under the age of 18?"):
+        question = ScreeningQuestion(text=text, field_type=FieldType.RADIO, options=yes_no)
+        assert await _value(question) == "No", text
+    adult = ScreeningQuestion(
+        text="Are you at least 18 years of age?", field_type=FieldType.RADIO, options=yes_no
+    )
+    assert await _value(adult) == "Yes"
+    no_facts = FactBank(member_id=MEMBER, version=1, items=[])
+    under = ScreeningQuestion(
+        text="Are you under 18 years of age?", field_type=FieldType.RADIO, options=yes_no
+    )
+    assert await _value(under, bank=no_facts) is None
+
+
+async def test_languages_and_agreements_are_never_chosen_or_read_from_silence() -> None:
+    # Not on record: the member is asked, never a level or a "No" the facts do not give.
+    for text, options, chosen in (
+        ("How well do you speak Hindi?", ["Native", "Fluent", "Basic"], "Native"),
+        (
+            "Are you currently subject to any type of agreement, such as a non-competition or "
+            "non-solicitation, with another employer that may restrict your ability to perform "
+            "the job for which you are applying?",
+            ["Yes", "No"],
+            "No",
+        ),
+    ):
+        question = ScreeningQuestion(
+            text=text, field_type=FieldType.SELECT, options=options, required=True
+        )
+        assert is_factual(question, "IN"), text
+        assert not derivable(question, "IN"), text
+        driver = _driver({"kind": "preference", "answer": chosen}, {"answer": chosen})
+        resolver = SlotResolver(driver.run)
+        assert await resolver.resolve(_provider(), question, member_id=MEMBER) is None
+        assert [c.name for c in driver.calls] == [SLOT_STEP]
+    # "Which programming languages ..." is still a fact-bank question.
+    assert derivable(ScreeningQuestion(text="Which programming languages do you know?"))
+
+
+async def test_a_sponsorship_question_for_another_country_is_asked() -> None:
+    # The question names the United States; the member's record is for India only. Its
+    # answer for India would be a false "No" about the US (BF13: the named country).
+    question = ScreeningQuestion(
+        text="Will you now or in the future require sponsorship for employment visa status "
+        "(e.g., H-1B) to work legally in the United States?",
+        field_type=FieldType.RADIO,
+        options=["Yes", "No"],
+    )
+    india = WorkAuthorization(country="IN", needs_sponsorship=False, authorized=True, citizen=True)
+    assert await _value(question, work_authorization=[india]) is None
+    us = WorkAuthorization(country="US", needs_sponsorship=True, authorized=False)
+    assert await _value(question, work_authorization=[india, us]) == "Yes"

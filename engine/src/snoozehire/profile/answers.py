@@ -766,7 +766,12 @@ class ProfileAnswerProvider:
             "city": contact.city,
             "linkedin_url": links.get("linkedin"),
             "github_url": links.get("github"),
-            "portfolio_url": links.get("portfolio") or links.get("website"),
+            # Seen live: "online portfolio URL" parked though the profile has GitHub and
+            # LinkedIn links; the member's own public work, never a made-up URL.
+            "portfolio_url": links.get("portfolio")
+            or links.get("website")
+            or links.get("github")
+            or links.get("linkedin"),
         }
         value = values.get(key)
         return value.strip() or None if value else None
@@ -1034,10 +1039,14 @@ _CONTACT_WORDINGS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"^(?:your )?github(?: profile)?(?: url| link)?$"), "github_url"),
     (
-        re.compile(r"^(?:your )?(?:portfolio|personal website|website)(?: url| link)?$"),
+        re.compile(
+            r"^(?:your )?(?:online |personal )?(?:portfolio|website)(?: website)?(?: url| link)?$"
+        ),
         "portfolio_url",
     ),
 )
+_ASKING = re.compile(r"^(?:please )?(?:enter|provide|share|add|paste) (?=your )")
+"""A polite request before a bare label ("Please enter your online portfolio URL")."""
 
 
 def contact_key(text: str) -> str | None:
@@ -1046,7 +1055,7 @@ def contact_key(text: str) -> str | None:
     the page's label, not the adapters' canonical keys, and three jobs parked as if the
     profile had no name or phone. Only a whole label matches: "Emergency contact phone"
     or "Manager's name" is not the member's."""
-    label = " ".join(text.split()).strip(" :*?").casefold()
+    label = _ASKING.sub("", " ".join(text.split()).strip(" :*?.").casefold())
     for pattern, key in _CONTACT_WORDINGS:
         if pattern.match(label):
             return key
@@ -1166,17 +1175,28 @@ _MIN_AGE = re.compile(
     r"|\b(?P<m>1[6-9]|2[01])\s*(?:years?(?: of age)?|yrs?)?\s*(?:or|and) (?:older|above|over)\b",
     re.IGNORECASE,
 )
+_UNDER_AGE = re.compile(
+    r"\bare you (?:currently )?(?:under|below|younger than|less than)\s+(?:the age of\s+)?"
+    r"(?:1[6-9]|2[01])\b",
+    re.IGNORECASE,
+)
+"""The same question asked the other way round ("Are you under 18 years of age?"):
+seen live on a careers site, parked although the fact bank shows an adult."""
 
 
 def minimum_age_answer(question: ScreeningQuestion, fact_bank: FactBank | None) -> bool | None:
     """ "Are you at least 16 / 18 years of age?": Yes for a member whose fact bank shows a
-    completed degree or a job (an adult), at most 21 years asked. None otherwise."""
-    if fact_bank is None or not _MIN_AGE.search(question.text):
+    completed degree or a job (an adult), at most 21 years asked; "Are you under 18?" is
+    No for the same member. None otherwise."""
+    if fact_bank is None:
+        return None
+    under = bool(_UNDER_AGE.search(question.text))
+    if not under and not _MIN_AGE.search(question.text):
         return None
     if not re.search(r"\bage\b|\bold(?:er)?\b|\byears?\b", question.text, re.IGNORECASE):
         return None
     adult = any(item.kind in {FactKind.ROLE, FactKind.EDUCATION} for item in fact_bank.items)
-    return True if adult else None
+    return (not under) if adult else None
 
 
 def current_role(fact_bank: FactBank | None) -> tuple[str, str] | None:

@@ -56,8 +56,11 @@ class SalaryStyle(StrEnum):
 _COMMON: tuple[tuple[FieldKey, re.Pattern[str]], ...] = (
     (
         FieldKey.SKILL_EXPERIENCE,
+        # Seen live: "... experience you have in total?" read as a skill named "total".
         re.compile(
-            r"\byears?\b.*\b(experience|worked|working)\b.*\b(with|in|using|on)\b\s+\S+", re.I
+            r"\byears?\b.*\b(experience|worked|working)\b.*\b(with|in|using|on)\b"
+            r"\s+(?!(total|all|overall)\b)\S+",
+            re.I,
         ),
     ),
     (
