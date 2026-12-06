@@ -170,7 +170,8 @@ _INSTRUCTIONS = (
     "the member's preferences or willingness (relocating, shifts or night shifts, travel, "
     "hybrid or on-site work, contract roles, expected pay, whether the notice period is "
     "negotiable, how they heard about the job, preferred location), or which industry, "
-    "function, department or sector one of the roles in member_context.roles belongs to, "
+    "function, department, sector or role category one of the roles in "
+    "member_context.roles belongs to, "
     "return kind 'preference' and choose a reasonable answer for a job seeker who wants "
     "this job, using the member context (for a role, the option that best describes that "
     "role's employer or work, never one that contradicts it): one of the options exactly "
@@ -217,11 +218,15 @@ _NOT_DERIVED = re.compile(
     r"tax (?:id|number)|address|postal code|zip ?code|bank|iban|references?|referees?|"
     r"emergency contact|next of kin|signature|sign(?:ed)? here|declar\w*|certify|attest\w*|"
     r"acknowledg\w*|consent\w*|i agree|terms|privacy|clearance|licen[cs]\w*|"
-    r"background (?:check|verification)|drug|relatives?|salary|ctc|compensation|pay)\b",
+    r"background (?:check|verification)|drug|relatives?|salary|ctc|compensation|pay|"
+    r"agreements?|non-?compet\w*|non-?solicit\w*|confidentiality|"
+    r"speak\w*|spoken|fluen\w*|mother tongue|native language|language proficiency)\b",
     re.IGNORECASE,
 )
 """Questions the fact step never answers: secrets, identity numbers, contact details
-and references, legal declarations and consents, and facts a resume does not hold."""
+and references, legal declarations and consents, and facts a resume does not hold
+(agreements with an employer, languages spoken: seen live, the facts' silence is no
+"No" and no level)."""
 _NOT_DERIVED_FIELDS = frozenset(
     {
         FieldKey.EEO,
@@ -253,10 +258,13 @@ _WORD = re.compile(r"[a-z0-9+#]+")
 
 _ROLE_CATEGORY = re.compile(
     r"\b(?:industry|industries|sector|function(?:al)? area|function|department|"
-    r"line of business|business unit|practice area)\b",
+    r"line of business|business unit|practice area|"
+    r"(?:role|job|position) (?:categor(?:y|ies)|famil(?:y|ies)))\b",
     re.IGNORECASE,
 )
-"""Questions that ask which category one of the member's roles belongs to."""
+"""Questions that ask which category one of the member's roles belongs to (seen live:
+"Which role category most closely matches your current or recent position?" reached the
+model without the role, and parked)."""
 _NOT_A_ROLE = re.compile(
     r"\b(?:prefer\w*|interest\w*|apply\w*|wish|would like|want\w*|looking for)\b",
     re.IGNORECASE,
@@ -283,7 +291,9 @@ _FACTUAL = re.compile(
     r"last drawn|previous (?:ctc|salary|pay)|rsus?|esops?|stocks?|equity|bonus\w*|employers?|employed|"
     r"worked (?:at|for|with)|previously (?:worked|applied|employed)|relatives?|referr\w*|"
     r"references?|years? of (?:experience|exp)|experience (?:in|with)|proficien\w*|"
-    r"(?:github|linkedin|portfolio|website) (?:profile|url|link)|ssn|social security|aadhaar)\b",
+    r"(?:github|linkedin|portfolio|website) (?:profile|url|link)|ssn|social security|aadhaar|"
+    r"speak\w*|spoken|fluen\w*|mother tongue|native language|language proficiency|"
+    r"non-?compet\w*|non-?solicit\w*|(?:subject to|bound by)[^?]*agreements?)\b",
     re.IGNORECASE,
 )
 """Words of questions that ask for a fact about the member: never AI-chosen (QA1)."""
