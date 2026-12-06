@@ -348,13 +348,15 @@ async def test_scheduled_mail_monitor_moves_the_lifecycle_and_stores_action_item
     mailbox: _Mailbox,
 ) -> None:
     globex = await _submitted(mailbox.engine, "Globex Labs", "g-1")
+    # A week ahead of the clock: a fixed date stops being a deadline once it has passed.
+    by = mailbox.clock() + timedelta(days=7)
     mailbox.gmail.deliver(
         make_email(
             sender="no-reply@greenhouse-mail.io",
             subject="Globex Labs: interview invitation",
             text=(
                 "We would like to invite you to an interview for the Backend Engineer role "
-                "at Globex Labs. Please pick a slot by 5 December 2026: "
+                f"at Globex Labs. Please pick a slot by {by.day} {by:%B %Y}: "
                 "https://calendly.com/globex-labs/interview"
             ),
         ),
