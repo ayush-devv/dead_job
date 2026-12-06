@@ -896,6 +896,7 @@ class EvidenceRepository(_Scoped):
 
 
 RUN_RUNNING, RUN_FINISHED, RUN_FAILED = "running", "finished", "failed"
+RUN_INTERRUPTED = "interrupted"
 _APPLIED = frozenset({"submitted", "submitted_unplanned"})
 _RUN_ID_LIMIT = 128
 _ESTIMATE_BASIS = 20
@@ -1005,6 +1006,27 @@ class RunLogRepository(_Scoped):
                 raise NotFound(msg)
             row.status, row.ended_at = status[:16], utc_now()
             row.summary = {**row.summary, **(summary or {})}
+
+    async def interrupt_running(
+        self, reason: str, *, module: str | None = None, started_before: datetime | None = None
+    ) -> int:
+        """Close the runs still ``running`` (of ``module``, started before
+        ``started_before``) as ``interrupted`` with ``reason``: a run whose process
+        stopped, or whose jobs were reported to another run, never closes itself. A job
+        that reports later is still added (:meth:`add_job`). Returns how many."""
+        stmt = select(RunLogRow).where(
+            RunLogRow.member_id == self.member_id, RunLogRow.status == RUN_RUNNING
+        )
+        if module is not None:
+            stmt = stmt.where(RunLogRow.module == module[:32])
+        if started_before is not None:
+            stmt = stmt.where(RunLogRow.started_at < started_before)
+        async with self._db.transaction() as session:
+            rows = (await session.execute(stmt)).scalars().all()
+            for row in rows:
+                row.status, row.ended_at = RUN_INTERRUPTED, utc_now()
+                row.summary = {**row.summary, "error": reason[:300]}
+        return len(rows)
 
     async def add_job(
         self,
