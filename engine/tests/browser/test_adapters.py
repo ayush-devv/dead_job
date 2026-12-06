@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import SecretStr
@@ -406,6 +406,74 @@ async def test_workday_press_without_answer_says_what_happened(harness: Harness)
     assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
     assert "showed no message" in outcome.park.detail
     assert "create account on 127.0.0.1" in outcome.park.action
+
+
+class _QuickWorkday(WorkdayAdapter):
+    load_wait_s: ClassVar[float] = 3.0
+
+
+async def _workday_new_account(
+    harness: Harness, query: str, *, made_before: bool = False
+) -> tuple[ApplyStatus, Any, Any, _NewAccounts]:
+    """Run Workday for a tenant with no confirmed account; ``made_before``: an earlier
+    run already made one (unconfirmed)."""
+    adapter = _QuickWorkday()
+    harness.policy.autonomy = harness.policy.autonomy.model_copy(update={"portal_sign_in": True})
+    accounts = _NewAccounts(harness)
+    if made_before:
+        await accounts.account_for(MEMBER, "127.0.0.1")
+    status, outcome, session = await _run(
+        harness,
+        adapter,
+        f"portals/workday/job.html?{query}",
+        portal=PortalKind.WORKDAY,
+        deps=harness.deps(accounts=accounts),
+    )
+    return status, outcome, session, accounts
+
+
+async def test_workday_blank_page_after_create_account_asks_for_the_email_check(
+    harness: Harness,
+) -> None:
+    """Seen live (LSEG, NCR Voyix): Create Account left a blank Workday shell, and the job
+    parked "no Next or Submit control" (an engine fault, retried). It now waits for the
+    page, then parks for the new account's email check."""
+    status, outcome, _, accounts = await _workday_new_account(
+        harness, "signin=1&create=1&overlay=1&blank=1"
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
+    assert "blank" in outcome.park.detail
+    assert "verification link" in outcome.park.action
+    assert len(accounts.made) == 1
+
+
+async def test_workday_waits_for_the_step_after_create_account(harness: Harness) -> None:
+    status, outcome, _, _ = await _workday_new_account(
+        harness, "signin=1&create=1&overlay=1&blank=1&blankbriefly=1"
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+
+
+async def test_workday_account_made_before_signs_in_not_creates(harness: Harness) -> None:
+    """Seen live (LSEG, NCR Voyix): every retry pressed Create Account again for the
+    account an earlier run made. It signs in through the form's own "Sign In" link."""
+    status, outcome, session, accounts = await _workday_new_account(
+        harness, "signin=1&create=1&overlay=1&signinlink=1", made_before=True
+    )
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert len(accounts.made) == 1
+    assert not any(e.label == "Create Account" for e in session.trace)
+
+
+async def test_workday_account_made_before_without_sign_in_parks(harness: Harness) -> None:
+    status, outcome, session, _ = await _workday_new_account(
+        harness, "signin=1&create=1&overlay=1", made_before=True
+    )
+    assert status is ApplyStatus.PARKED
+    assert outcome.park.reason is ParkReason.SIGN_IN_REQUIRED, outcome
+    assert "earlier run" in outcome.park.detail
+    assert not any(e.label == "Create Account" for e in session.trace)
 
 
 async def test_workday_taken_down_posting_is_closed(harness: Harness) -> None:
