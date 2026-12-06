@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import ClassVar, Protocol, runtime_checkable
 
 from bs4 import Tag
@@ -26,6 +26,7 @@ from bs4 import Tag
 from snoozehire.browser.confirm import detect_confirmation
 from snoozehire.browser.hosts import host_matches, host_of
 from snoozehire.browser.services import ObservedSession
+from snoozehire.browser.values import is_consent_label
 from snoozehire.contracts.adapters import (
     CONTRACT_VERSION,
     ApplyContext,
@@ -97,22 +98,28 @@ _NUMBER_WITH_UNIT = re.compile(r"\s*(\d+(?:\.\d+)?)\s*[A-Za-z][A-Za-z .]*")
 """A typed answer such as "0 days" or "12.75 LPA": a number and its unit."""
 _NUMBER_REJECTED = re.compile(
     r"\binvalid input\b|\benter an? (?:whole |decimal |valid )?number\b|"
-    r"\bmust be a (?:whole |decimal )?number\b|\bonly (?:numbers|digits)\b",
+    r"\bmust be a (?:whole |decimal )?number\b|\bonly (?:numbers|digits)\b|\bdigits only\b",
     re.I,
 )
 """Field errors a site shows when it wanted a bare number."""
 _DECIMAL = re.compile(r"\s*\d+\.\d+\s*")
+_WITH_COUNTRY_CODE = re.compile(r"\s*\+\d{1,3}[\s-]+(\d[\d\s-]{5,}\d)\s*")
+"""A phone number typed with its country code ("+1 555 0100 199")."""
 
 
 def bare_number(value: str) -> str | None:
     """``value`` as the number a number-only field takes: the unit dropped ("0 days" ->
     "0"), a bare decimal as its whole part ("1.4" -> "1": completed units, never
-    rounded up); None when ``value`` is not a number at all."""
+    rounded up), a phone number without its country code; None when ``value`` is not a
+    number at all."""
     unit = _NUMBER_WITH_UNIT.fullmatch(value)
     if unit is not None:
         return unit.group(1)
     if _DECIMAL.fullmatch(value):
         return str(int(float(value)))
+    phone = _WITH_COUNTRY_CODE.fullmatch(value)
+    if phone is not None:
+        return re.sub(r"\D", "", phone.group(1))
     return None
 
 
@@ -274,8 +281,18 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
+def _whole(text: str) -> re.Pattern[str]:
+    """``text`` as a pattern that never matches inside a longer number: a "1" is not the
+    start of "12+ years" (seen live: a years answer of "1" typed into a list picked
+    "12+ years" by its prefix)."""
+    head = r"(?<!\d)" if text[:1].isdigit() else ""
+    tail = r"(?!\d)" if text[-1:].isdigit() else ""
+    return re.compile(head + re.escape(text) + tail)
+
+
 def match_choice(options: Sequence[Choice], value: AnswerValue) -> Choice | None:
-    """Pick the option matching ``value``: exact label/value, yes/no, prefix, contains."""
+    """Pick the option matching ``value``: exact label/value, yes/no, prefix, contains;
+    a number never matches inside a longer one (:func:`_whole`)."""
     wanted = _norm(answer_text(value))
     if not wanted:
         return None
@@ -291,11 +308,11 @@ def match_choice(options: Sequence[Choice], value: AnswerValue) -> Choice | None
                 return choice
     for choice in usable:
         label = _norm(choice.label)
-        if label and (label.startswith(wanted) or wanted.startswith(label)):
+        if label and (_whole(wanted).match(label) or _whole(label).match(wanted)):
             return choice
     for choice in usable:
         label = _norm(choice.label)
-        if label and (wanted in label or label in wanted):
+        if label and (_whole(wanted).search(label) or _whole(label).search(wanted)):
             return choice
     return None
 
@@ -390,6 +407,8 @@ async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> Ac
 _SUGGESTION_POLLS = 6
 _SUGGESTION_WAIT_S = 0.5
 _STEP_POLL_S = 0.5
+_LIST_CONFIDENCE = 0.7
+"""How sure an answer must be to pick from a type-ahead's opened list."""
 
 
 async def _repick(ctx: ApplyContext, form_field: FormField) -> bool:
@@ -398,6 +417,21 @@ async def _repick(ctx: ApplyContext, form_field: FormField) -> bool:
     text = " ".join(form_field.value.split())
     typed = await act(ctx, ActInput(target=form_field.selector, action=ActAction.TYPE, value=text))
     return typed.ok and await _pick_suggestion(ctx, form_field, text)
+
+
+async def _answer_from_list(
+    ctx: ApplyContext, form_field: FormField, options: Sequence[Tag]
+) -> Tag | None:
+    """The suggestion the member's answer picks when the field is asked again with its
+    opened list as the options (so "1" year can fit "1-2 years"); None when the answer
+    fits none of them or is unsure."""
+    labels = [text_of(o) for o in options]
+    asked = replace(form_field, options=tuple(Choice(label=t, value=t) for t in labels))
+    answer = await _answer(ctx, asked)
+    if answer is None or answer.confidence < _LIST_CONFIDENCE:
+        return None
+    choice = match_choice(asked.options, answer.value)
+    return None if choice is None else options[labels.index(choice.label)]
 
 
 async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str) -> bool:
@@ -417,15 +451,51 @@ async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str)
         )
         if options:
             texts = [(_norm(text_of(o)), o) for o in options]
-            chosen = next((o for t, o in texts if t.startswith(wanted)), None) or next(
-                (o for t, o in texts if wanted and wanted in t), None
+            whole = _whole(wanted)
+            chosen = next((o for t, o in texts if whole.match(t)), None) or next(
+                (o for t, o in texts if wanted and whole.search(t)), None
             )
+            if chosen is None:
+                chosen = await _answer_from_list(ctx, form_field, options)
             if chosen is None or not css_for(chosen):
                 return False
             output = await act(ctx, ActInput(target=css_for(chosen), action=ActAction.CLICK))
             return output.ok
         await asyncio.sleep(_SUGGESTION_WAIT_S)
     return False
+
+
+_OPT_IN = re.compile(
+    r"\b(follow|save this|marketing|newsletters?|promotion\w*|offers|updates|subscribe|"
+    r"job alerts?|contact(?:ed)? (?:me|about)|future (?:job )?opportunit\w*|sms|whatsapp|"
+    r"text messages?)\b",
+    re.I,
+)
+"""Boxes that opt the member into something besides the application (following the
+company, saving the answers, marketing, alerts, being contacted about other openings)."""
+_BINDING = re.compile(
+    r"\b(terms|conditions|certif\w*|declar\w*|attest\w*|true|accurate|correct|waive\w*|"
+    r"arbitration|background|drug|credit check|criminal|bond|non[- ]?compete|relocat\w*)\b",
+    re.I,
+)
+"""Boxes that bind the member to more than a notice (terms and conditions, declaring the
+application true, waivers, checks): asked unless the member answered them (a terms box is
+never ticked on its own; a truth declaration only once the member opted in)."""
+
+
+def _required_consent(form_field: FormField) -> bool:
+    """A box the form requires that only consents or acknowledges ("I consent", "I agree
+    to the privacy policy"): ticked when the member has no answer of their own for it.
+    Seen live (LinkedIn): a required "I consent" under the employer's privacy statement
+    was never ticked and the job was set aside as stuck. Never an optional box, an opt-in
+    (:data:`_OPT_IN`) or a binding one (:data:`_BINDING`), whatever its consent wording."""
+    return (
+        form_field.kind is FieldKind.CHECKBOX
+        and form_field.required
+        and is_consent_label(form_field.label)
+        and not _OPT_IN.search(form_field.label)
+        and not _BINDING.search(form_field.label)
+    )
 
 
 async def fill_fields(
@@ -465,6 +535,11 @@ async def fill_fields(
             if await _repick(ctx, form_field):
                 progress.filled += 1
             continue
+        if answer is None and _required_consent(form_field):
+            ticked = await act(ctx, ActInput(target=form_field.selector, action=ActAction.CHECK))
+            if ticked.ok:
+                progress.filled += 1
+                continue
         if answer is None:
             if form_field.required:
                 await note_miss(ctx, form_field.question(), progress)
@@ -719,6 +794,34 @@ class BaseFormAdapter:
         return find_button(html, _SUBMIT_TEXT, scope=self.form_scope) is not None
 
 
+_ERROR_MARKED = "[role=alert], .artdeco-inline-feedback--error"
+"""Elements a page marks as an error message."""
+_FIELD_ERROR = re.compile(
+    r"\b(?:this field is required|(?:is|are) required|required field|enter (?:a )?valid|"
+    r"(?:numbers|digits) only|invalid (?:input|value|entry|format|number)|"
+    r"please (?:enter|select|choose|make|provide) (?:a |an |your )?"
+    r"(?:valid|selection|answer|response|option|value)|"
+    r"(?:enter|must be) a (?:whole |decimal )?number|must be (?:between|at least|at most))\b",
+    re.I,
+)
+"""Validation messages read from plain text, where a page marks them no other way."""
+
+
+def _field_label_near(node: Tag, labels: dict[str, str]) -> str:
+    """The label of the one field in the smallest container around ``node`` holding a
+    field; '' when that container holds several fields or none is known."""
+    parent = node.parent
+    for _ in range(5):
+        if not isinstance(parent, Tag):
+            return ""
+        controls = parent.select("input, select, textarea")
+        if controls:
+            found = {labels[css_for(c)] for c in controls if css_for(c) in labels}
+            return found.pop() if len(found) == 1 else ""
+        parent = parent.parent
+    return ""
+
+
 class MultiStepAdapter(BaseFormAdapter):
     """A form spread over several pages or modal steps with Next/Continue buttons."""
 
@@ -776,6 +879,37 @@ class MultiStepAdapter(BaseFormAdapter):
             )
             retyped = retyped or output.ok
         return retyped
+
+    async def _step_errors(self, ctx: ApplyContext) -> list[str]:
+        """The validation messages the step shows, each after its field's label when one
+        field holds it ("I consent: This field is required"); labels and messages only,
+        never values. Seen live (LinkedIn): the page's "This field is required" sits in
+        a plain paragraph the session's own probe does not see, and the park said only
+        "the step did not advance: "."""
+        html = await self.page_html(ctx)
+        soup = soup_of(html)
+        root = soup.select_one(self.form_scope) if self.form_scope else soup
+        if root is None:
+            return []
+        labels: dict[str, str] = {}
+        for parsed in await self.fields(ctx, html):
+            for selector in (parsed.selector, *(c.selector for c in parsed.options)):
+                labels.setdefault(selector, parsed.label)
+        marked = {id(t) for t in root.select(_ERROR_MARKED)}
+        errors: list[str] = []
+        for node in root.find_all(True):
+            text = text_of(node)
+            if not text or len(text) > 200 or node.name in {"label", "legend", "option"}:
+                continue
+            if id(node) not in marked and (
+                node.find(True) is not None or not _FIELD_ERROR.search(text)
+            ):
+                continue
+            if is_hidden(node):
+                continue
+            label = _field_label_near(node, labels)
+            errors.append(f"{label[:80]}: {text}" if label else text)
+        return list(dict.fromkeys(errors))[:4]
 
     async def next_target(self, ctx: ApplyContext, html: str) -> str | None:
         """The selector of the step's forward button."""
@@ -835,9 +969,11 @@ class MultiStepAdapter(BaseFormAdapter):
                 # Once per step: the site rejected a number typed with its unit.
                 output = await act(ctx, ActInput(target=target, action=ActAction.CLICK))
             if not output.ok or not output.page_changed:
+                why = [*output.blockers, *await self._step_errors(ctx), output.detail[:200]]
+                reasons = "; ".join(dict.fromkeys(w for w in why if w))
                 progress.park = ParkInfo(
                     reason=ParkReason.STUCK,
-                    detail=f"the step did not advance: {output.detail[:200]}",
+                    detail=f"the step did not advance: {reasons}"[:500],
                     action="check the form for errors",
                     step="fill",
                 )

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic fixture shaped like the late-2026 LinkedIn job page (seen live on
+     2026-12-05): "Easy Apply" first opens the "Job search safety reminder", whose
+     "Continue applying" link loads the job again with the application open. Its
+     questions step has a required consent box with an empty <label> ("I consent" beside
+     it, the starred statement above) and an optional marketing box. -->
+<head><meta charset="utf-8"><title>Backend Engineer II | Acme Careers Testbed</title></head>
+<body>
+<main>
+  <h1>Backend Engineer II</h1>
+  <button aria-label="Easy Apply to this job" type="button" onclick="showReminder()"><span>Easy Apply</span></button>
+</main>
+<dialog id="reminder" aria-labelledby="reminder-header">
+  <header id="reminder-header"><h2>Job search safety reminder</h2></header>
+  <div data-sdui-screen="com.linkedin.sdui.flagshipnav.jobs.PreApplySafetyTipsModal">
+    <p>Research the company</p>
+    <p>Before you apply, review the employer's official website and social media accounts.</p>
+    <button type="button" onclick="location.href = location.pathname"><span>Review job post</span></button>
+    <a href="safety.html?continue=1"><span><span>Continue applying</span></span></a>
+  </div>
+</dialog>
+<div role="dialog" id="apply" aria-labelledby="apply-header" hidden>
+  <h2 id="apply-header">Apply to Acme Careers Testbed</h2>
+  <div class="step" data-step="1">
+    <p>Additional Questions</p>
+    <div componentkey="easyApplyFieldFocus_ea_validation_p1_0_1">
+      <div><p>I allow Acme Careers Testbed to process my information for evaluating my candidature, in accordance with its Privacy Policy.</p><span> </span>*</div>
+      <fieldset><div><div><input id="_r_ha_" type="checkbox"><label for="_r_ha_"></label></div><p>I consent</p></div></fieldset>
+      <p id="consent-error" hidden>This field is required</p>
+    </div>
+    <div componentkey="easyApplyFieldFocus_ea_validation_p1_0_2">
+      <fieldset><div><div><input id="_r_hb_" type="checkbox"><label for="_r_hb_"></label></div><p>Send me marketing emails about Acme products</p></div></fieldset>
+    </div>
+  </div>
+  <div class="step" data-step="2" hidden>
+    <h3>Review your application</h3>
+    <input type="checkbox" id="follow-company-checkbox" checked>
+    <label for="follow-company-checkbox">Follow Acme Careers Testbed to stay up to date with their page.</label>
+  </div>
+  <footer>
+    <button type="button" id="review-btn" onclick="review()"><span><span>Review</span></span></button>
+    <button type="button" id="submit-btn" aria-label="Submit application" onclick="submitApp()" hidden>Submit application</button>
+  </footer>
+</div>
+<script>
+  function showReminder() { document.getElementById('reminder').show(); }
+  function review() {
+    if (!document.getElementById('_r_ha_').checked) {
+      document.getElementById('consent-error').hidden = false;
+      return;
+    }
+    for (const s of document.querySelectorAll('.step')) s.hidden = s.dataset.step !== '2';
+    document.getElementById('review-btn').hidden = true;
+    document.getElementById('submit-btn').hidden = false;
+  }
+  function submitApp() {
+    document.getElementById('apply').innerHTML =
+      '<h2>Application sent</h2><p>Your application was sent to Acme Careers Testbed!</p>' +
+      '<p>marketing=' + document.getElementById('_r_hb_').checked + '</p>';
+  }
+  if (new URLSearchParams(location.search).get('continue') === '1') {
+    document.getElementById('apply').hidden = false;
+  }
+</script>
+</body>
+</html>
