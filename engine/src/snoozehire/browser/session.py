@@ -910,7 +910,8 @@ class GatedSession:
         :attr:`refused_hosts`); any other link (a policy page, social media) is not
         a reason the job stopped."""
         host = host_of(href)
-        if host and (on_job_platform(host) or same_owner(host, host_of(self._job.apply_url))):
+        apply_host, company = host_of(self._job.apply_url), self._job.posting.company
+        if host and (on_job_platform(host) or same_owner(host, apply_host, company)):
             self._refused_links.append(href[:300])
 
     def _note_platform_frame(self, frame: Frame) -> None:
@@ -928,7 +929,7 @@ class GatedSession:
         # ``*.mynexthire.io`` shows its job in a ``*.mynexthire.com`` frame, and the run
         # saw only a logo.
         apply_host = host_of(self._job.apply_url)
-        if not (on_job_platform(host) or same_owner(host, apply_host)):
+        if not (on_job_platform(host) or same_owner(host, apply_host, self._job.posting.company)):
             return
         if url not in self._refused_links:
             self._refused_links.append(url)

@@ -27,6 +27,7 @@ from snoozehire.browser.hosts import (
     host_of,
     is_loopback_host,
     on_job_platform,
+    owner_name,
 )
 from snoozehire.contracts._base import ContractModel, MemberId, utc_now
 from snoozehire.mail.domains import registrable_domain
@@ -100,21 +101,18 @@ _GENERIC_LABELS = frozenset(
 """Names too generic to say two domains belong to one owner."""
 
 
-def _owner_label(domain: str) -> str:
-    """The name part of a registrable domain (``example`` for ``example.co.uk``)."""
-    return domain.split(".", 1)[0]
-
-
-def auto_allowable(host: str, apply_url: str) -> str | None:
+def auto_allowable(host: str, apply_url: str, company: str | None = None) -> str | None:
     """The domain approve-once may allow **without asking** (the opt-in
     ``autonomy.allow_employer_domains``), or None. Either:
 
     * **the employer's own other domain.** The employer's apply host has a whole domain
       of its own (not a tenant on an ATS or a platform), and so does the refused host
       (not a shared sign-in service). Both domains carry the same name (``example.jobs``
-      and ``example.dev``), at least 4 letters long and not a generic word (``jobs``,
-      ``login``, ``careers``...), and the refused domain is not the employer's own
-      domain again (that one is pinned already);
+      and ``example.dev``; or both sit under the brand TLD named for ``company``:
+      ``group.bnpparibas`` and ``hr.bnpparibas``, see
+      :func:`~snoozehire.browser.hosts.owner_name`), at least 4 letters long and not a
+      generic word (``jobs``, ``login``, ``careers``...), and the refused domain is not
+      the employer's own domain again (that one is pinned already);
     * **the employer's tenant on a hiring platform** (``acme.taleo.net``,
       ``career2.sapsf.com``: :func:`~snoozehire.browser.hosts.on_job_platform`), where an
       employer's apply flow normally goes. Only that exact host is allowed, never the
@@ -128,12 +126,10 @@ def auto_allowable(host: str, apply_url: str) -> str | None:
     widened = employer_domain(host.strip().strip(".").lower())
     apply_host = host_of(apply_url)
     site = employer_domain(apply_host) if apply_host else None
-    if domain is None or widened is None or domain != widened or site is None:
+    if domain is None or widened is None or domain != widened or site is None or domain == site:
         return None
-    label = _owner_label(domain)
-    if domain == site or label != _owner_label(site):
-        return None
-    if len(label) < 4 or label in _GENERIC_LABELS:
+    label = owner_name(host, apply_host, company)
+    if label is None or len(label) < 4 or label in _GENERIC_LABELS:
         return None
     return domain
 

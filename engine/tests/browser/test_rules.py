@@ -28,8 +28,11 @@ from snoozehire.browser.hosts import (
     Tenant,
     host_matches,
     is_loopback_host,
+    named_for,
+    owner_name,
     path_pins_for_job,
     pins_for_job,
+    same_owner,
     tenant_of,
 )
 from snoozehire.browser.interception import is_submission_request
@@ -123,6 +126,35 @@ def test_an_employers_own_domain_covers_its_sign_in_subdomain() -> None:
     company = _pins("https://careers.acme.co.in/jobs/7")
     assert company.allows_url("https://login.acme.co.in/")
     assert not company.allows_url("https://other.co.in/")  # never widened to a suffix
+
+
+@pytest.mark.parametrize(
+    ("host", "company", "named"),
+    [
+        ("www.rubrik.com", "Rubrik", True),
+        ("careers.rubrik.co.in", "Rubrik, Inc.", True),
+        ("bwelcome.hr.bnpparibas", "BNP Paribas", True),  # its brand TLD
+        ("csestudy247.com", "Barclays", False),  # a third-party blog post (seen live)
+        ("rubrik.github.io", "Rubrik", False),  # anyone's page on a platform
+        ("www.rubrik-careers.com", "Rubrik", False),
+        ("www.rubrik.com", None, False),
+    ],
+)
+def test_a_domain_named_for_the_employer(host: str, company: str | None, named: bool) -> None:
+    assert named_for(host, company) is named
+
+
+def test_the_employers_brand_tld_has_one_owner() -> None:
+    """Seen live: BNP Paribas' careers page on group.bnpparibas sends Apply to
+    bwelcome.hr.bnpparibas; the refused link was never recorded, so the job parked
+    low_confidence instead of site_not_allowed."""
+    apply_host = "group.bnpparibas"
+    assert owner_name("bwelcome.hr.bnpparibas", apply_host, "BNP Paribas") == "bnpparibas"
+    assert same_owner("bwelcome.hr.bnpparibas", apply_host, "BNP Paribas")
+    assert not same_owner("bwelcome.hr.bnpparibas", apply_host)  # no company: no brand
+    assert not same_owner("bwelcome.hr.bnpparibas", apply_host, "Globex")
+    assert not same_owner("login.other.app", "careers.acme.app", "Acme")  # an open TLD
+    assert owner_name("login.example.dev", "www.example.jobs") == "example"
 
 
 @pytest.mark.parametrize(

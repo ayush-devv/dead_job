@@ -203,6 +203,25 @@ def test_what_is_allowed_without_asking(host: str, apply_url: str, allowed: str 
     assert auto_allowable(host, apply_url) == allowed
 
 
+@pytest.mark.parametrize(
+    ("host", "apply_url", "company", "allowed"),
+    [
+        # Seen live: the careers page on group.bnpparibas links to bwelcome.hr.bnpparibas.
+        # Only BNP Paribas registers names under .bnpparibas (a brand TLD).
+        ("bwelcome.hr.bnpparibas", "https://group.bnpparibas/en/careers/1", "BNP Paribas", "hr.bnpparibas"),
+        # Not the employer's TLD, or an open TLD anyone registers under: never.
+        ("bwelcome.hr.bnpparibas", "https://group.bnpparibas/en/careers/1", "Globex", None),
+        ("bwelcome.hr.bnpparibas", "https://group.bnpparibas/en/careers/1", None, None),
+        ("login.hr.app", "https://group.app/careers/1", "App", None),
+        ("signin.other.dev", "https://careers.acme.dev/1", "Acme", None),
+    ],
+)  # fmt: skip
+def test_the_employers_brand_tld_is_its_own(
+    host: str, apply_url: str, company: str | None, allowed: str | None
+) -> None:
+    assert auto_allowable(host, apply_url, company) == allowed
+
+
 def _refused_outcome() -> ApplyOutcome:
     return ApplyOutcome(
         status=ApplyStatus.PARKED,
@@ -253,6 +272,39 @@ async def test_the_employers_own_domain_is_allowed_and_the_run_continues(
         assert len(h.executor.jobs) == 1  # the member decides
         assert approvals == []
         assert report.status is JobRunStatus.PARKED
+
+
+async def test_the_employers_brand_tld_domain_is_allowed_and_the_run_continues(
+    tmp_path: Path,
+    asha_config: SnoozeHireConfig,
+    asha_fact_bank: FactBank,
+    asha_profile: Profile,
+    sample_posting: JobPosting,
+) -> None:
+    """Seen live (BNP Paribas): the run was refused bwelcome.hr.bnpparibas from the
+    careers page on group.bnpparibas; the job's company names the brand TLD."""
+    autonomy = asha_config.autonomy.model_copy(update={"allow_employer_domains": True})
+    config = asha_config.model_copy(update={"autonomy": autonomy})
+    h = Harness(tmp_path, config, asha_fact_bank, asha_profile)
+    route = ApplyRoute(
+        kind=ApplyRouteKind.EXTERNAL_PORTAL,
+        url="https://group.bnpparibas/en/careers/job-offer/java-developer",
+        portal=PortalKind.UNKNOWN,
+    )
+    posting = sample_posting.model_copy(update={"apply_route": route, "company": "BNP Paribas"})
+    opp = await h.eligible(posting)
+    refused = _refused_outcome()
+    assert refused.park is not None
+    park = refused.park.model_copy(update={"host": "bwelcome.hr.bnpparibas"})
+    h.script_good_run()
+    h.executor.queue(refused.model_copy(update={"park": park}), submitted())
+
+    report = await JobWorkflow(h.services()).run("asha", opp.id)
+
+    assert report.status is JobRunStatus.SUBMITTED
+    assert h.executor.jobs[1].approved_hosts == ["hr.bnpparibas"]
+    approvals = await h.services().site_approvals().for_site("asha", "group.bnpparibas")
+    assert approvals == ["hr.bnpparibas"]
 
 
 def test_a_refused_side_link_never_hides_a_park_that_waits_on_the_member() -> None:

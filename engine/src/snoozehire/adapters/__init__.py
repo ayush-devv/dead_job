@@ -23,6 +23,7 @@ from .lever import LeverAdapter
 from .linkedin_easy_apply import LinkedInEasyApplyAdapter
 from .naukri import NaukriAdapter
 from .runner import run_apply
+from .short_link import ShortLinkAdapter
 from .testbed import LocalTestbedAdapter
 from .workday import WorkdayAdapter
 
@@ -37,6 +38,7 @@ __all__ = [
     "NaukriAdapter",
     "ScriptStep",
     "ScriptedAdapter",
+    "ShortLinkAdapter",
     "WorkdayAdapter",
     "default_adapters",
     "run_apply",
@@ -59,6 +61,7 @@ def default_adapters(
         WorkdayAdapter(),
         AshbyAdapter(),
         NaukriAdapter(naukri_enabled),
+        ShortLinkAdapter(),
     ]
 
 

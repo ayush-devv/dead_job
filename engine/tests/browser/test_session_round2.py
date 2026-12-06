@@ -497,6 +497,22 @@ async def test_a_refused_link_to_a_hiring_platform_is_offered_for_allowing(
     assert session.refused_hosts == ["acme.taleo.net"]
 
 
+async def test_a_refused_link_under_the_employers_brand_tld_is_offered_for_allowing(
+    harness: Harness,
+) -> None:
+    """Seen live (BNP Paribas): Apply on group.bnpparibas links to bwelcome.hr.bnpparibas;
+    the refused click was not kept (the names differ), so the job parked low_confidence
+    and was retried. Under the employer's own brand TLD the host is kept."""
+    session = await harness.open(
+        "pages/form.html", host="group.bnpparibas", goto=False, company="BNP Paribas"
+    )
+    note = session._note_refused_link  # pyright: ignore[reportPrivateUsage]
+    note("https://www.other-careers.example/x")
+    assert session.refused_hosts == []
+    note("https://bwelcome.hr.bnpparibas/en/apply?job=1")
+    assert session.refused_hosts == ["bwelcome.hr.bnpparibas"]
+
+
 class _Frame:
     """A stand-in child frame: its URL and its parent's."""
 
