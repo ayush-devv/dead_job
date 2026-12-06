@@ -455,7 +455,7 @@ async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str)
             chosen = next((o for t, o in texts if whole.match(t)), None) or next(
                 (o for t, o in texts if wanted and whole.search(t)), None
             )
-            if chosen is None:
+            if chosen is None and wanted[:1].isdigit():  # a number: "1" may fit "1-2 years"
                 chosen = await _answer_from_list(ctx, form_field, options)
             if chosen is None or not css_for(chosen):
                 return False
@@ -908,6 +908,8 @@ class MultiStepAdapter(BaseFormAdapter):
             if is_hidden(node):
                 continue
             label = _field_label_near(node, labels)
+            if not label and id(node) not in marked:
+                continue  # plain text names no one field ("Fields marked * are required")
             errors.append(f"{label[:80]}: {text}" if label else text)
         return list(dict.fromkeys(errors))[:4]
 

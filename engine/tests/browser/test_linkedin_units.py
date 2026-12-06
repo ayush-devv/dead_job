@@ -266,3 +266,17 @@ async def test_a_closed_posting_is_not_called_an_external_site(job: ApplyJob) ->
     assert park is not None
     assert park.reason is ParkReason.OTHER
     assert "no longer accepting applications" in park.detail
+
+
+async def test_a_note_naming_no_one_field_is_not_a_reason(job: ApplyJob) -> None:
+    page = """<body><dialog open><p>Fields marked * are required</p>
+<div><label for="a">City *</label><input id="a" value="Pune"></div>
+<div><label for="b">Notice period *</label><input id="b" value="0"></div>
+<button type="button">Next</button></dialog></body>"""
+    stuck = ActOutput(ok=True, page_changed=False)
+    answers = {question_key("City"): "Pune", question_key("Notice period"): "0"}
+    report = await Adapter().fill(
+        _ctx(job, Pages([page], acts=[ActOutput(ok=True), ActOutput(ok=True), stuck]), answers)
+    )
+    assert report.park is not None
+    assert report.park.detail == "the step did not advance: "
