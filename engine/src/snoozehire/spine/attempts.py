@@ -8,6 +8,9 @@ steps and runs ``apply`` again. Finding the marker still set means an earlier at
 may already have pressed a submitting control (a gated Submit before ``complete()``,
 or a hidden "Next" before the BF2 backstop recorded it), so the job is parked for a
 portal re-check instead of being filled again (BF2: re-check, never retry blindly).
+Only when nothing can have gone out is it applied again instead: no submit key
+(a gated Submit reserves it durably before the press) and ``page_call`` ``idle`` (no
+page action was in flight when the attempt stopped; see :attr:`AttemptRecord.page_call`).
 
 **Retries (BF9).** A retriable failure counts one more ``failures`` and sets
 ``next_attempt_at`` with exponential backoff; the due-job selection skips the job
@@ -26,7 +29,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -46,6 +49,10 @@ class AttemptRecord(BaseModel):
     opportunity_id: OpportunityId
     apply_started_at: AwareDatetime | None = None
     """Set before the browser opens; cleared once the apply outcome is recorded."""
+    page_call: Literal["idle", "busy"] | None = None
+    """Written by the apply executor's session wrapper (``RecordingSession``) around
+    every call that can change the page: ``busy`` (durably) before it, ``idle`` once it
+    returned or raised an engine error. None: nothing recorded this attempt."""
     failures: int = Field(default=0, ge=0)
     """Retriable failures in a row (BF9)."""
     next_attempt_at: AwareDatetime | None = None

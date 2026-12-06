@@ -28,7 +28,9 @@ truth (ADR-0001 design rule 1).
     the apply executor (tier 1 or tier 2) with the :class:`ApplyJob` (pinned hosts,
     idempotency key, the chosen resume). A marker left by an earlier attempt means that
     attempt was interrupted after the browser opened: the job is parked for a portal
-    re-check instead of being filled again (BF2, R1; see :mod:`.attempts`).
+    re-check instead of being filled again (BF2, R1; see :mod:`.attempts`), unless that
+    attempt stopped between page actions with no submit key reserved: nothing went out,
+    so it is applied again (audited).
 ``record``
     Moves the lifecycle from the engine-observed outcome: ``submitted``,
     ``submitted_unplanned``, ``unknown`` (+ park for a re-check), parked, closed; then
@@ -796,7 +798,14 @@ class JobWorkflow:
             raise SkipJob(verdict.detail)
         ledger = self._s.attempt_ledger()
         attempt = await ledger.get(member_id, opportunity_id)
-        if attempt.apply_started_at is not None:
+        if attempt.apply_started_at is not None and attempt.page_call == "idle":
+            # An earlier attempt stopped between page calls and reserved no submit key
+            # (checked above): a gated Submit reserves it durably before the press, and
+            # any other press was followed by the BF2 backstop. Nothing went out: apply.
+            attempt = attempt.model_copy(update={"apply_started_at": None, "page_call": None})
+            await ledger.save(attempt)
+            await self._audit_interrupted(member_id, opportunity_id)
+        elif attempt.apply_started_at is not None:
             # An earlier apply attempt opened the browser and never recorded an outcome
             # (a crash; a durable runner is replaying this step). It may already have
             # pressed a submitting control, so check the portal first (BF2, R1).
@@ -819,7 +828,9 @@ class JobWorkflow:
             raise RetryLater("no prepared resume for this job yet")
         job = await self._apply_job(opp, provenance.artifact, plan)
         # Durable before the browser opens; cleared by the record or park step (R1).
-        await ledger.save(attempt.model_copy(update={"apply_started_at": self._s.clock()}))
+        await ledger.save(
+            attempt.model_copy(update={"apply_started_at": self._s.clock(), "page_call": None})
+        )
         try:
             outcome = await self._s.apply.apply(job, driver=metered)
             if outcome.moved_to is not None:
@@ -849,6 +860,25 @@ class JobWorkflow:
                 await self._end_apply(member_id, opportunity_id)
                 raise
         return _dump(outcome)
+
+    async def _audit_interrupted(self, member_id: MemberId, opportunity_id: OpportunityId) -> None:
+        """Record that an interrupted attempt that sent nothing is applied again (R1)."""
+        if self._s.audit is None:
+            return
+        try:
+            await self._s.audit.record(
+                AuditEvent(
+                    member_id=member_id,
+                    actor=_ACTOR,
+                    action="apply.interrupted.retry",
+                    target=opportunity_id,
+                    outcome="retry",
+                    reason="an earlier apply attempt stopped between page actions with no "
+                    "submit key reserved: nothing was sent, so it is applied again (R1, BF2)",
+                )
+            )
+        except Exception:  # the audit never decides the apply
+            _log.warning("could not audit the retried attempt of %s", opportunity_id)
 
     async def _apply_job(self, opp: Opportunity, resume: ResumeArtifact, plan: _Plan) -> ApplyJob:
         """The :class:`ApplyJob` for ``opp``'s current route, pinned to its hosts plus the

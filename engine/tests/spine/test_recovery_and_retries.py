@@ -169,6 +169,89 @@ async def test_backstop_key_with_a_lost_move_is_recorded_as_unplanned(
     assert h.executor.jobs == []
 
 
+async def _crash_with_page_call(
+    h: Harness, opp_id: str, page_call: str | None, *, authorize: bool = False
+) -> MemoryStepRunner:
+    """Run the job until its executor dies with ``page_call`` in the attempt record
+    (``authorize``: after the gate reserved the submit key)."""
+    ledger = h.services().attempt_ledger()
+
+    async def crash(job: ApplyJob) -> ApplyOutcome:
+        if authorize:
+            await h.policy.authorize(_gate_request(job))
+        record = await ledger.get("asha", job.opportunity_id)
+        await ledger.save(record.model_copy(update={"page_call": page_call}))
+        msg = "engine killed mid-apply"
+        raise RuntimeError(msg)
+
+    h.executor.queue(crash, submitted())
+    runner = MemoryStepRunner()
+    with pytest.raises(RuntimeError):
+        await JobWorkflow(h.services()).run("asha", opp_id, steps=runner)
+    return runner
+
+
+async def test_an_attempt_interrupted_between_page_calls_is_applied_again(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    # Seen live: restarts left jobs parked "unconfirmed" that had only typed a Workday
+    # sign-in. No page call was in flight and no submit key is reserved: nothing went
+    # out, so the replay applies again instead of parking (R1 still holds).
+    opp = await h.eligible(sample_posting)
+    h.script_good_run()
+    runner = await _crash_with_page_call(h, opp.id, "idle")
+    calls = len(h.driver.calls)
+
+    replay = MemoryStepRunner(runner.checkpoints)
+    report = await JobWorkflow(h.services()).run("asha", opp.id, steps=replay)
+
+    assert report.status is JobRunStatus.SUBMITTED
+    assert len(h.executor.jobs) == 2
+    assert len(h.driver.calls) == calls  # the prepared resume is reused (H3)
+    assert (await h.state(opp.id)).state is LifecycleState.SUBMITTED
+    retried = [e.target for e in h.audit.events if e.action == "apply.interrupted.retry"]
+    assert retried == [opp.id]
+    assert (await h.services().attempt_ledger().get("asha", opp.id)).apply_started_at is None
+
+
+@pytest.mark.parametrize("page_call", ["busy", None])
+async def test_an_attempt_interrupted_during_a_page_call_parks_for_a_recheck(
+    h: Harness, sample_posting: JobPosting, page_call: str | None
+) -> None:
+    # "busy": a page call was in flight (a hidden "Next" may have posted the form before
+    # the BF2 backstop ran). None: nothing was recorded (fail closed).
+    opp = await h.eligible(sample_posting)
+    h.script_good_run()
+    runner = await _crash_with_page_call(h, opp.id, page_call)
+
+    report = await JobWorkflow(h.services()).run(
+        "asha", opp.id, steps=MemoryStepRunner(runner.checkpoints)
+    )
+
+    assert report.status is JobRunStatus.PARKED
+    assert report.park_reason is ParkReason.UNCONFIRMED_SUBMIT
+    assert len(h.executor.jobs) == 1  # never filled again (BF2)
+    assert not any(e.action == "apply.interrupted.retry" for e in h.audit.events)
+
+
+async def test_an_idle_attempt_with_a_reserved_submit_key_still_parks(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    # The gated Submit reserves its key before the press: a crash before complete()
+    # leaves it reserved, and the key decides whatever the page-call marker says (R1).
+    opp = await h.eligible(sample_posting)
+    h.script_good_run()
+    runner = await _crash_with_page_call(h, opp.id, "idle", authorize=True)
+
+    report = await JobWorkflow(h.services()).run(
+        "asha", opp.id, steps=MemoryStepRunner(runner.checkpoints)
+    )
+
+    assert report.status is JobRunStatus.PARKED
+    assert report.park_reason is ParkReason.UNCONFIRMED_SUBMIT
+    assert len(h.executor.jobs) == 1
+
+
 async def test_engine_error_mid_apply_needs_no_recheck(
     h: Harness, sample_posting: JobPosting
 ) -> None:
