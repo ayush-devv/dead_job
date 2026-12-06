@@ -18,7 +18,14 @@ from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.driver import StepKind, StepResult, Usage
 from snoozehire.contracts.jobs import JobPosting, ParkInfo, ParkReason, SourceKind, SourceRef
 from snoozehire.contracts.resume import FactBank, JdExtraction, Profile
-from snoozehire.spine.runtime import JobTicket, ScheduledModule, Ticker, report_summary, run_id_for
+from snoozehire.spine.runtime import (
+    JobTicket,
+    ScheduledModule,
+    Ticker,
+    report_summary,
+    run_error,
+    run_id_for,
+)
 from snoozehire.spine.workflow import JobRunReport, JobRunStatus, JobWorkflow
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import RunLogRepository, run_row_id
@@ -202,14 +209,16 @@ async def test_a_module_tick_writes_its_report_counts(h: Harness, db: Database) 
     assert "skip reasons: location 2, blocklist 1" in run["text"]
 
 
-async def test_a_failed_module_tick_is_reported_with_its_error_type_only(
+async def test_a_failed_module_tick_is_reported_with_its_error_and_first_line(
     h: Harness, db: Database
 ) -> None:
+    # Seen live: every Playwright failure was logged as just "Error". The first line of
+    # the message says what failed; the call log and page text after it stay out.
     log = SqlRunLog(db)
     services = dataclasses.replace(h.services(), run_log=log)
 
     async def broken(member_id: str, scheduled_at: datetime) -> None:
-        msg = "secret page text"
+        msg = "Target page, context or browser has been closed\nCall log:\n  secret page text"
         raise RuntimeError(msg)
 
     ticker = Ticker(services, RecordingSubmit(), {ScheduledModule.COLLECTOR: broken})
@@ -217,8 +226,16 @@ async def test_a_failed_module_tick_is_reported_with_its_error_type_only(
         await ticker.tick("asha", ScheduledModule.COLLECTOR, AT)
     [run] = await log.recent_runs("asha")
     assert run["status"] == "failed"
-    assert run["summary"]["error"] == "RuntimeError"
+    error = "RuntimeError: Target page, context or browser has been closed"
+    assert run["summary"]["error"] == error
     assert "secret page text" not in str(run)
+    assert run["text"].endswith(f"error: {error}")
+
+
+def test_a_run_error_is_cut_short() -> None:
+    assert run_error(ValueError("x" * 1000)) == ("ValueError: " + "x" * 1000)[:300]
+    assert run_error(TimeoutError()) == "TimeoutError"
+    assert run_error(OSError("  \n")) == "OSError"
 
 
 async def test_a_run_log_failure_never_stops_the_run(h: Harness) -> None:
