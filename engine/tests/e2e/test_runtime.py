@@ -11,6 +11,7 @@ from testbed.catalog import Scenario
 from snoozehire.app.runtime import EngineRuntime
 from snoozehire.spine.runtime import ScheduledModule
 from snoozehire.spine.workflow import JobRunStatus
+from snoozehire.store.repositories import RunLogRepository
 from tests.e2e.conftest import MEMBER, World
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -50,3 +51,26 @@ async def test_durable_spine_applies_once_and_halts(world: World) -> None:
         await runtime.stop_kill_switch_watch()
         await runtime.stop_maintenance()
         await runtime.spine.stop()  # the world fixture closes the engine
+
+
+async def test_start_closes_the_runs_a_stopped_engine_left_running(world: World) -> None:
+    """Seen live: restarts left apply runs ``running`` for good (H5)."""
+    repo = RunLogRepository(world.engine.db, MEMBER)
+    await repo.open("r-stopped", "apply", jobs=2)
+    await repo.open("r-done", "collector")
+    await repo.close("r-done", status="finished", summary={})
+    runtime = EngineRuntime(world.engine, members=_members)
+
+    assert await runtime.close_stale_runs() == 1
+
+    runs = {r["id"]: r for r in await repo.recent()}
+    assert runs["r-stopped"]["status"] == "interrupted"
+    assert runs["r-stopped"]["ended_at"] is not None
+    assert runs["r-stopped"]["summary"]["error"] == "the engine stopped before the run finished"
+    assert runs["r-done"]["status"] == "finished"
+    # a job workflow DBOS resumes still reports to its run, which then finishes
+    for n in range(2):
+        await repo.add_job("r-stopped", f"o-{n}", {"status": "submitted"}, {})
+    runs = {r["id"]: r for r in await repo.recent()}
+    assert runs["r-stopped"]["status"] == "finished"
+    assert runs["r-stopped"]["summary"]["applied"] == 2

@@ -21,6 +21,14 @@ Two kinds of park need no member:
   under the same engine, they wait for the next engine; if it went through, the next
   one is retried. So an engine that did not fix a portal costs one more failure
   there, not a burst of them that would pause apply (R4, H7).
+
+  Two engine-fault parks are not retried: one whose report says the browser refused
+  the site as outside the job's allowed hosts (a new engine opens the same site no
+  more than the old one; the member allows it or applies by hand), and, while less
+  than :data:`LINKEDIN_RESERVE` of the day's LinkedIn action budget is left, any job
+  that applies on LinkedIn: seen live, five installs in a day retried the same failing
+  LinkedIn jobs four or five times each, the budget ran out by noon and nine other
+  LinkedIn jobs failed on it.
 * **Dead postings**: a park whose detail says the job is gone ("this job has expired",
   "position has been filled", a 404...) closes the job (``screened_closed``) with an
   audit note instead of waiting in the member's queue (:mod:`.dead_posting`).
@@ -36,11 +44,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import re
 from datetime import date
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
+from snoozehire.browser.linkedin import is_linkedin_host
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.jobs import (
     LifecycleState,
@@ -49,7 +60,15 @@ from snoozehire.contracts.jobs import (
     PortalKind,
     can_transition,
 )
-from snoozehire.contracts.policy import AuditEvent
+from snoozehire.contracts.policy import (
+    AuditEvent,
+    BudgetCharge,
+    BudgetKind,
+    ModuleName,
+    PolicyRefusal,
+    SideEffectKind,
+    SideEffectRequest,
+)
 from snoozehire.engine_version import current_engine_version
 from snoozehire.profile.store import atomic_write, member_dir
 
@@ -58,6 +77,7 @@ from .services import JobServices
 
 __all__ = [
     "ENGINE_FAULT_REASONS",
+    "LINKEDIN_RESERVE",
     "MAX_ENGINE_RETRIES",
     "EngineRetries",
     "audit_dead_posting",
@@ -82,6 +102,19 @@ ENGINE_FAULT_REASONS = frozenset(
 
 MAX_ENGINE_RETRIES = 3
 """Engine-version retries per job and day (any number of days)."""
+
+LINKEDIN_RESERVE = 0.25
+"""The share of the day's ``linkedin_actions_per_day`` that must be left for a LinkedIn
+job to be retried here; below it the day's own runs keep what is left."""
+
+_REFUSED_SITE = re.compile(
+    r"allowed[_ ]?hosts?|not pinned|pinned hosts?|off[- ]domain"
+    r"|refused (?:the |a |this )?navigation|navigation (?:was |is )?refused",
+    re.IGNORECASE,
+)
+"""A park report that says the browser refused the site as outside the allowed hosts
+(seen live: "not in allowed_hosts. The browser refused the navigation", "not an
+allowed host"). The model's words, so only ever a reason *not* to retry."""
 
 _COLLECTOR_STEP = "collector"
 _HELD_FOR_APPROVAL = "ready to submit"
@@ -207,11 +240,17 @@ async def heal_parked(services: JobServices, member_id: MemberId) -> list[Opport
         and opp.parked.engine_version == version
     }
     settled: list[OpportunityId] = []
+    linkedin_low: bool | None = None  # checked once, when a LinkedIn job is due
     for opp in parked:
         try:
             if await _close_dead(services, member_id, opp):
                 settled.append(opp.id)
                 continue
+            if _on_linkedin(opp):
+                if linkedin_low is None:
+                    linkedin_low = await _linkedin_budget_low(services, member_id)
+                if linkedin_low:
+                    continue
             if await _retry_daily_budget(services, member_id, opp):
                 settled.append(opp.id)
                 continue
@@ -247,6 +286,35 @@ async def _retry_daily_budget(services: JobServices, member_id: MemberId, opp: O
     )
     _log.info("retrying %s: its daily site budget renewed", opp.id)
     return True
+
+
+def _on_linkedin(opp: Opportunity) -> bool:
+    """True for a job whose apply flow spends LinkedIn actions (S1)."""
+    route = opp.posting.apply_route
+    host = urlsplit(route.url or "").hostname or ""
+    return route.portal is PortalKind.LINKEDIN or is_linkedin_host(host)
+
+
+async def _linkedin_budget_low(services: JobServices, member_id: MemberId) -> bool:
+    """True when less than :data:`LINKEDIN_RESERVE` of today's LinkedIn action budget
+    is left (a dry check: nothing is charged), or when that cannot be told."""
+    cap = services.config.get(member_id).caps.linkedin_actions_per_day
+    reserve = BudgetCharge(
+        kind=BudgetKind.LINKEDIN_ACTIONS_PER_DAY, amount=max(1.0, math.ceil(cap * LINKEDIN_RESERVE))
+    )
+    request = SideEffectRequest(
+        kind=SideEffectKind.LINKEDIN_ACTION,
+        member_id=member_id,
+        module=ModuleName.APPLY,
+        charges=[reserve],
+        reason="self-heal: is enough LinkedIn budget left for a retry?",
+    )
+    try:
+        decision = await services.policy.check(request)
+    except Exception:
+        _log.warning("could not check the LinkedIn budget; no LinkedIn retries", exc_info=True)
+        return True
+    return decision.refusal is PolicyRefusal.CAP_REACHED
 
 
 def _portal_of(opp: Opportunity) -> str:
@@ -295,6 +363,8 @@ async def _retry(
         return False
     if info.reason not in ENGINE_FAULT_REASONS or info.engine_version == version:
         return False
+    if info.host or _REFUSED_SITE.search(info.detail):
+        return False  # the site is not allowed: a new engine does not change that
     today = services.clock().date()
     if not await asyncio.to_thread(retries.allows, member_id, opp.id, version, today):
         return False

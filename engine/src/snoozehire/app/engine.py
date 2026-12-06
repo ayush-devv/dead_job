@@ -90,6 +90,7 @@ from snoozehire.server.workers import load_workers
 from snoozehire.spine.apply import AdapterApplyExecutor, AgentApplyExecutor
 from snoozehire.spine.approvals import FileSiteApprovals
 from snoozehire.spine.ats_loop import AtsLoopParts
+from snoozehire.spine.attempts import FileAttemptLedger
 from snoozehire.spine.cooldown import SiteCooldowns
 from snoozehire.spine.lessons import FileLessonStore
 from snoozehire.spine.provenance import FileProvenanceStore
@@ -610,6 +611,9 @@ def build_engine(
         lessons=FileLessonStore(members_root),
         # X6: a playbook the member accepted in the console loads on that site's runs.
         site_playbook=ProposalBook(data_dir).installed_playbook,
+        # R1/BF2: page calls are bracketed in the attempt record, so an interrupted
+        # attempt that sent nothing is applied again instead of parked for a re-check.
+        attempts=FileAttemptLedger(members_root),
     )
     # One approvals store for the workflow and the executor (a job moved off LinkedIn
     # uses the new site's approvals on its first run).
@@ -621,6 +625,7 @@ def build_engine(
         policy,
         fallback=agent,
         approvals=approvals,
+        attempts=FileAttemptLedger(members_root),
     )
     services = JobServices(
         store=store,

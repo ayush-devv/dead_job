@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue
@@ -70,6 +70,7 @@ from snoozehire.contracts.errors import (
     GateRefusalCode,
     GateRefused,
     Parked,
+    SnoozeHireError,
 )
 from snoozehire.contracts.jobs import (
     ApplyRoute,
@@ -111,6 +112,7 @@ from snoozehire.mcp.runs import ChoiceFields, RunRecord
 from snoozehire.profile.derived import found_on
 
 from .approvals import FileSiteApprovals, approvable_domain, approval_site
+from .attempts import AttemptLedger
 from .lessons import (
     FileLessonStore,
     LessonReview,
@@ -349,11 +351,55 @@ class RecordingSession:
     A :class:`Parked` (or :class:`Blocked`) the gated session raises, such as a CAPTCHA,
     a bot wall or a stuck loop, is recorded before it propagates: inside a tier-2 run the
     tool server turns it into a tool error for the model, so the record is the only
-    place the engine's own finding survives (BF5, BF6, H9)."""
+    place the engine's own finding survives (BF5, BF6, H9).
 
-    def __init__(self, inner: ApplySession) -> None:
+    With ``attempts``, every call that can change the page (``goto``, ``act``, the
+    credential, code and Submit calls) is bracketed in the job's attempt record
+    (:attr:`~.attempts.AttemptRecord.page_call`): ``busy`` is written durably before it,
+    ``idle`` after it returned or raised an engine error (those surface between whole
+    gated actions, the BF2 backstop already run). Any other exception leaves ``busy``.
+    So an attempt that stopped with ``idle`` and no submit key sent nothing (R1, BF2)."""
+
+    def __init__(self, inner: ApplySession, attempts: AttemptLedger | None = None) -> None:
         self._inner = inner
         self.record = RunRecord()
+        self._attempts = attempts
+        self._in_flight = 0
+
+    async def mark_idle(self) -> None:
+        """Record that no page call is in flight (the session just opened)."""
+        await self._mark("idle")
+
+    async def _mark(self, state: Literal["idle", "busy"]) -> None:
+        ledger = self._attempts
+        if ledger is None:
+            return
+        member_id, opportunity_id = self._inner.member_id, self._inner.opportunity_id
+        record = await ledger.get(member_id, opportunity_id)
+        await ledger.save(record.model_copy(update={"page_call": state}))
+
+    async def _page_call[T](self, call: Awaitable[T], *, watch: bool = True) -> T:
+        """Run (and :meth:`_watch`) a call that can change the page, bracketed
+        busy/idle."""
+        if self._in_flight == 0:
+            try:
+                await self._mark("busy")
+            except BaseException:
+                if asyncio.iscoroutine(call):
+                    call.close()
+                raise
+        self._in_flight += 1
+        try:
+            result = await (self._watch(call) if watch else call)
+        except SnoozeHireError:
+            self._in_flight -= 1
+            if self._in_flight == 0:
+                await self._mark("idle")
+            raise
+        self._in_flight -= 1
+        if self._in_flight == 0:
+            await self._mark("idle")
+        return result
 
     @property
     def member_id(self) -> MemberId:
@@ -449,7 +495,7 @@ class RecordingSession:
 
     async def goto(self, url: str) -> None:
         """Delegate (domain pinning applies inside)."""
-        await self._watch(self._inner.goto(url))
+        await self._page_call(self._inner.goto(url))
 
     async def html(self) -> str:
         """Delegate."""
@@ -468,7 +514,7 @@ class RecordingSession:
 
     async def act(self, request: ActInput) -> ActOutput:
         """Delegate and record a BF2 backstop hit."""
-        output = await self._watch(self._inner.act(request))
+        output = await self._page_call(self._inner.act(request))
         if output.submitted_unplanned:
             self.record.unplanned.append(output)
         return output
@@ -479,15 +525,15 @@ class RecordingSession:
 
     async def fill_credential(self, request: FillCredentialInput) -> ToolOk:
         """Delegate (the secret is typed inside the engine)."""
-        return await self._watch(self._inner.fill_credential(request))
+        return await self._page_call(self._inner.fill_credential(request))
 
     async def fill_otp(self, request: FillOtpInput) -> FillOtpOutput:
         """Delegate (the code never comes back)."""
-        return await self._watch(self._inner.fill_otp(request))
+        return await self._page_call(self._inner.fill_otp(request))
 
     async def submit_application(self, request: SubmitApplicationInput) -> SubmitApplicationOutput:
         """Delegate and record the gate's answer."""
-        output = await self._watch(self._inner.submit_application(request))
+        output = await self._page_call(self._inner.submit_application(request))
         self.record.submits.append(output)
         return output
 
@@ -498,7 +544,7 @@ class RecordingSession:
         inner = self._inner
         if not isinstance(inner, HoldsSubmit):
             return await self.submit_application(request)
-        output = await self._watch(inner.begin_submit(request))
+        output = await self._page_call(inner.begin_submit(request))
         if not is_held(output):
             self.record.submits.append(output)
         return output
@@ -512,7 +558,7 @@ class RecordingSession:
                 status=SubmitStatus.REFUSED, refusal="unknown_target", detail="nothing is held"
             )
         try:
-            output = await inner.settle_submit(press=press)
+            output = await self._page_call(inner.settle_submit(press=press), watch=False)
         except Parked as exc:
             self.record.engine_parks.append(exc.info)
             raise
@@ -772,11 +818,13 @@ class AgentApplyExecutor:
         contact_for: Callable[[MemberId], Awaitable[ContactInfo | None]] | None = None,
         lessons: FileLessonStore | None = None,
         site_playbook: Callable[[MemberId, str], str | None] | None = None,
+        attempts: AttemptLedger | None = None,
     ) -> None:
         """``lessons``: the self-learning site lessons (:mod:`.lessons`); None turns the
         loop off. ``site_playbook``: the playbook the member accepted for a host (X6,
         :class:`~snoozehire.browser.proposal_book.ProposalBook`), loaded next to the
-        portal's own."""
+        portal's own. ``attempts``: where page calls are bracketed (see
+        :class:`RecordingSession`); None records nothing."""
         self._access = access
         self._sessions = sessions
         self._playbook_for = playbook_for
@@ -786,6 +834,7 @@ class AgentApplyExecutor:
         self._contact_for = contact_for
         self._lessons = lessons
         self._site_playbook = site_playbook
+        self._attempts = attempts
 
     @property
     def proposals(self) -> Callable[[MemberId], ProposalWriter] | None:
@@ -960,7 +1009,8 @@ class AgentApplyExecutor:
                     # QA1/S2: the model may only enter the member's contact details and
                     # the answers lookup_answer hands out during this run.
                     session.require_traced_answers(known)
-                recorder = RecordingSession(session)
+                recorder = RecordingSession(session, self._attempts)
+                await recorder.mark_idle()
                 with self._access.staged(
                     job.member_id,
                     job.opportunity_id,
@@ -1058,6 +1108,7 @@ class AdapterApplyExecutor:
         fallback: ApplyExecutor | None = None,
         min_confidence: float = 0.5,
         approvals: FileSiteApprovals | None = None,
+        attempts: AttemptLedger | None = None,
     ) -> None:
         self._adapters = list(adapters)
         self._sessions = sessions
@@ -1066,6 +1117,7 @@ class AdapterApplyExecutor:
         self._fallback = fallback
         self._min = min_confidence
         self._approvals = approvals
+        self._attempts = attempts
 
     @property
     def fallback(self) -> ApplyExecutor | None:
@@ -1191,7 +1243,8 @@ class AdapterApplyExecutor:
         recorder: RecordingSession | None = None
         try:
             async with self._sessions.open(job) as session:
-                recorder = RecordingSession(session)
+                recorder = RecordingSession(session, self._attempts)
+                await recorder.mark_idle()
                 ctx = ApplyContext(
                     job=job,
                     session=recorder,

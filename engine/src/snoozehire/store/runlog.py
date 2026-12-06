@@ -9,18 +9,24 @@ into the line both show.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from pydantic import JsonValue
 
+from snoozehire.contracts._base import utc_now
+
 from .db import Database
 from .repositories import RunLogRepository
 
-__all__ = ["SqlRunLog", "describe_run"]
+__all__ = ["STALE_RUN", "SqlRunLog", "describe_run"]
 
 _SCAN = 200
 """How many recent rows :meth:`SqlRunLog.recent_runs` picks from."""
+
+STALE_RUN = timedelta(hours=12)
+"""A run still ``running`` this long after it started is closed as ``interrupted`` when
+the next run of its module opens (a long apply run takes a few hours at most)."""
 
 
 class SqlRunLog:
@@ -35,8 +41,22 @@ class SqlRunLog:
     async def open_run(
         self, member_id: str, run_id: str, module: str, *, jobs: int | None = None
     ) -> None:
-        """Open a run (idempotent); ``jobs``: how many job workflows it started."""
-        await self._repo(member_id).open(run_id, module, jobs=jobs)
+        """Open a run (idempotent); ``jobs``: how many job workflows it started. The
+        module's runs still ``running`` after :data:`STALE_RUN` are closed as
+        ``interrupted``: seen live, apply runs whose jobs were already queued under an
+        earlier run never got their reports and stayed ``running`` for good."""
+        repo = self._repo(member_id)
+        await repo.open(run_id, module, jobs=jobs)
+        await repo.interrupt_running(
+            f"still running {STALE_RUN.total_seconds() / 3600:g} hours later",
+            module=module,
+            started_before=utc_now() - STALE_RUN,
+        )
+
+    async def interrupt_running(self, member_id: str, reason: str) -> int:
+        """Close every run of the member still ``running`` as ``interrupted`` (at engine
+        start, nothing of this process runs yet); returns how many."""
+        return await self._repo(member_id).interrupt_running(reason)
 
     async def close_run(
         self, member_id: str, run_id: str, *, status: str, summary: Mapping[str, JsonValue]

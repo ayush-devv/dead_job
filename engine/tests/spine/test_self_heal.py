@@ -11,10 +11,16 @@ import pytest
 
 from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.jobs import JobPosting, LifecycleState, ParkInfo, ParkReason, PortalKind
+from snoozehire.contracts.policy import BudgetKind
 from snoozehire.contracts.resume import FactBank, Profile
 from snoozehire.engine_version import current_engine_version
 from snoozehire.spine import self_heal
-from snoozehire.spine.self_heal import ENGINE_FAULT_REASONS, MAX_ENGINE_RETRIES, heal_parked
+from snoozehire.spine.self_heal import (
+    ENGINE_FAULT_REASONS,
+    LINKEDIN_RESERVE,
+    MAX_ENGINE_RETRIES,
+    heal_parked,
+)
 from tests.spine.harness import Harness
 
 _V1 = "0.1.0+aaaaaaaaaaaa"
@@ -334,3 +340,82 @@ async def test_other_bf9_parks_are_not_retried_as_budgets(
     )
     h.clock.now = h.clock.now + timedelta(days=1)
     assert await heal_parked(h.services(), "asha") == []
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        # seen live, written by the apply run (its own words)
+        "Unverified report from the apply run (page text, not checked): Apply link leads to "
+        "careers.example.org, which is not in allowed_hosts. The browser refused the navigation.",
+        "Unverified report from the apply run (page text, not checked): The link redirects to "
+        "www.example.com, which is not an allowed host.",
+        "link to jobs.example.net is not pinned",
+    ],
+)
+async def test_a_site_the_browser_refused_is_not_retried_on_a_new_engine(
+    h: Harness, sample_posting: JobPosting, engine: list[str], detail: str
+) -> None:
+    # Seen live: such parks were labelled low_confidence and retried on every install;
+    # a new engine opens the same site no more than the old one did.
+    job = await _park(h, sample_posting, ParkReason.LOW_CONFIDENCE, version=_V1, detail=detail)
+
+    assert await heal_parked(h.services(), "asha") == []
+    assert (await h.state(job)).parked is not None
+
+
+async def test_an_engine_fault_naming_a_refused_host_is_not_retried(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    opp = await h.eligible(sample_posting)
+    info = ParkInfo(
+        reason=ParkReason.STUCK, detail="x", engine_version=_V1, host="apply.example.org"
+    )
+    await h.store.park("asha", opp.id, info)
+
+    assert await heal_parked(h.services(), "asha") == []
+
+
+_LINKEDIN_USED = ("asha", BudgetKind.LINKEDIN_ACTIONS_PER_DAY, None)
+
+
+def _linkedin_used(h: Harness, share: float) -> float:
+    """Spend ``share`` of the member's daily LinkedIn action budget; returns it."""
+    cap = float(h.services().config.get("asha").caps.linkedin_actions_per_day)
+    h.policy.limits[BudgetKind.LINKEDIN_ACTIONS_PER_DAY] = cap
+    h.policy.used[_LINKEDIN_USED] = cap * share
+    return cap * share
+
+
+async def test_linkedin_jobs_wait_while_the_days_linkedin_budget_is_low(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    # Seen live: retries on every install used up 600 of 600 LinkedIn actions by noon.
+    linkedin = await _park(
+        h, _on(sample_posting, 1, PortalKind.LINKEDIN), ParkReason.STUCK, version=_V1
+    )
+    other = await _park(h, _on(sample_posting, 2, PortalKind.LEVER), ParkReason.STUCK, version=_V1)
+    used = _linkedin_used(h, 1 - LINKEDIN_RESERVE + 0.05)
+
+    assert await heal_parked(h.services(), "asha") == [other]
+    assert (await h.state(linkedin)).parked is not None
+    assert h.policy.used[_LINKEDIN_USED] == used  # a dry check: nothing charged
+
+    _linkedin_used(h, 0.5)  # enough left: the retry goes ahead
+    assert await heal_parked(h.services(), "asha") == [linkedin]
+
+
+async def test_a_daily_budget_park_waits_while_today_s_linkedin_budget_is_low(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    posting = _on(sample_posting, 1, PortalKind.LINKEDIN)
+    opp = await h.eligible(posting)
+    info = ParkInfo(reason=ParkReason.OTHER, detail=_BUDGET_PARK, step="apply")
+    await h.store.park("asha", opp.id, info.model_copy(update={"parked_at": h.clock.now}))
+    h.clock.now = h.clock.now + timedelta(days=1)
+    _linkedin_used(h, 0.9)
+
+    assert await heal_parked(h.services(), "asha") == []
+
+    _linkedin_used(h, 0.0)
+    assert await heal_parked(h.services(), "asha") == [opp.id]

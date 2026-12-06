@@ -54,6 +54,7 @@ __all__ = [
     "posted_at",
     "queue_priority",
     "report_summary",
+    "run_error",
     "run_id_for",
 ]
 
@@ -239,6 +240,19 @@ async def due_opportunities(
     return one_per_held_portal(ready, await held_portals(services))[:limit]
 
 
+_ERROR_LIMIT = 300
+
+
+def run_error(exc: BaseException) -> str:
+    """A failed run's ``error``: the type and the first line of the message, cut short.
+    The type alone ("Error" for every Playwright failure) said nothing; the first line
+    leaves out the call logs and page text that follow it (SEC1)."""
+    lines = str(exc).strip().splitlines()
+    first = lines[0].strip() if lines else ""
+    text = f"{type(exc).__name__}: {first}" if first else type(exc).__name__
+    return text[:_ERROR_LIMIT]
+
+
 def run_id_for(member_id: MemberId, module: ScheduledModule, scheduled_at: datetime) -> str:
     """The ID of one scheduled run, shared by every job it starts (T4 run budget)."""
     return f"{member_id}:{module.value}:{scheduled_at:%Y%m%dT%H%M%S}"
@@ -399,8 +413,7 @@ class Ticker:
                 member_id=member_id, module=module, status="skipped", detail=exc.code
             )
         except Exception as exc:
-            # Only the error type: a message can carry page or mail text (SEC1).
-            await self.log_close(member_id, run_id, "failed", {"error": type(exc).__name__})
+            await self.log_close(member_id, run_id, "failed", {"error": run_error(exc)})
             raise
         if result is None:
             # The module had nothing to do (no saved search of its kind, or the site it

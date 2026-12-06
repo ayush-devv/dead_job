@@ -5,7 +5,8 @@ H1, H3, H7, H10, PV3, TM7).
 
 1. the engine's MCP tool server (tier-2 runs connect to it with per-job tokens);
 2. the DBOS spine (:class:`DbosSpine`) on the engine's database, sharing the engine's
-   job-token service so a halt revokes the tokens of running jobs;
+   job-token service so a halt revokes the tokens of running jobs; first, the run log
+   rows a stopped engine left ``running`` are closed as ``interrupted`` (H5);
 3. every member's module schedules in their own time zone (H1);
 4. the maintenance timer (:class:`~snoozehire.app.maintenance.RuntimeMaintenance`):
    keep-awake while a run window is open (H10, laptop mode) and the daily retention
@@ -39,6 +40,7 @@ from snoozehire.spine.dbos_runtime import DbosSpine
 from snoozehire.spine.lanes import QueueLimits
 from snoozehire.spine.runtime import JobTicket, ModuleRunner, ScheduledModule
 from snoozehire.store.db import sync_url
+from snoozehire.store.runlog import SqlRunLog
 
 from .engine import Engine
 from .maintenance import MemberLister, RuntimeMaintenance
@@ -101,12 +103,29 @@ class EngineRuntime:
         every active member's schedules (H1), then the maintenance timer and the
         kill-switch watcher."""
         await self.engine.start()
+        await self.close_stale_runs()
         await self.spine.start()
         self.running = True
         configs = [self.engine.configs.get(member) for member in await self._members()]
         await self.spine.apply_schedules(configs)
         self.start_maintenance()
         await self.start_kill_switch_watch()
+
+    async def close_stale_runs(self) -> int:
+        """Close the runs a stopped engine left ``running`` as ``interrupted`` (H5),
+        before DBOS resumes anything: nothing of this process runs yet. Seen live,
+        restarts left apply runs ``running`` for good. A resumed job still reports to
+        its run. Never stops the start; returns how many were closed."""
+        log = SqlRunLog(self.engine.db)
+        closed = 0
+        for member in await self._members():
+            try:
+                closed += await log.interrupt_running(
+                    member, "the engine stopped before the run finished"
+                )
+            except Exception:
+                _log.warning("could not close the stale runs of %s", member, exc_info=True)
+        return closed
 
     def start_maintenance(self) -> None:
         """Start the maintenance timer: a tick now, then every interval (H10, PV3)."""

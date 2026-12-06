@@ -7,22 +7,31 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import BaseModel, Field
 
+from snoozehire.contracts._base import utc_now
 from snoozehire.contracts.adapters import ApplyOutcome, ApplyStatus
 from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.driver import StepKind, StepResult, Usage
 from snoozehire.contracts.jobs import JobPosting, ParkInfo, ParkReason, SourceKind, SourceRef
 from snoozehire.contracts.resume import FactBank, JdExtraction, Profile
-from snoozehire.spine.runtime import JobTicket, ScheduledModule, Ticker, report_summary, run_id_for
+from snoozehire.spine.runtime import (
+    JobTicket,
+    ScheduledModule,
+    Ticker,
+    report_summary,
+    run_error,
+    run_id_for,
+)
 from snoozehire.spine.workflow import JobRunReport, JobRunStatus, JobWorkflow
 from snoozehire.store.db import Database
+from snoozehire.store.models import RunLogRow
 from snoozehire.store.repositories import RunLogRepository, run_row_id
-from snoozehire.store.runlog import SqlRunLog, describe_run
+from snoozehire.store.runlog import STALE_RUN, SqlRunLog, describe_run
 from tests.spine.harness import Harness, submitted
 from tests.spine.resume_fakes import evaluation_result, resume_result
 from tests.spine.test_run_budget_and_ticks import RecordingSubmit
@@ -202,14 +211,16 @@ async def test_a_module_tick_writes_its_report_counts(h: Harness, db: Database) 
     assert "skip reasons: location 2, blocklist 1" in run["text"]
 
 
-async def test_a_failed_module_tick_is_reported_with_its_error_type_only(
+async def test_a_failed_module_tick_is_reported_with_its_error_and_first_line(
     h: Harness, db: Database
 ) -> None:
+    # Seen live: every Playwright failure was logged as just "Error". The first line of
+    # the message says what failed; the call log and page text after it stay out.
     log = SqlRunLog(db)
     services = dataclasses.replace(h.services(), run_log=log)
 
     async def broken(member_id: str, scheduled_at: datetime) -> None:
-        msg = "secret page text"
+        msg = "Target page, context or browser has been closed\nCall log:\n  secret page text"
         raise RuntimeError(msg)
 
     ticker = Ticker(services, RecordingSubmit(), {ScheduledModule.COLLECTOR: broken})
@@ -217,8 +228,16 @@ async def test_a_failed_module_tick_is_reported_with_its_error_type_only(
         await ticker.tick("asha", ScheduledModule.COLLECTOR, AT)
     [run] = await log.recent_runs("asha")
     assert run["status"] == "failed"
-    assert run["summary"]["error"] == "RuntimeError"
+    error = "RuntimeError: Target page, context or browser has been closed"
+    assert run["summary"]["error"] == error
     assert "secret page text" not in str(run)
+    assert run["text"].endswith(f"error: {error}")
+
+
+def test_a_run_error_is_cut_short() -> None:
+    assert run_error(ValueError("x" * 1000)) == ("ValueError: " + "x" * 1000)[:300]
+    assert run_error(TimeoutError()) == "TimeoutError"
+    assert run_error(OSError("  \n")) == "OSError"
 
 
 async def test_a_run_log_failure_never_stops_the_run(h: Harness) -> None:
@@ -286,3 +305,29 @@ async def test_recent_runs_keep_the_apply_run_visible_among_frequent_mail_checks
     runs = await log.recent_runs("asha", limit=3)
     assert [r["module"] for r in runs] == ["mail_monitor", "apply", "apply"]
     assert runs[1]["summary"]["run_id"] == "asha:apply:20261130T230000"
+
+
+async def test_a_new_run_closes_its_modules_runs_left_running(db: Database) -> None:
+    """Seen live: an apply run whose jobs were already queued under an earlier run never
+    got their reports and stayed ``running``. The module's next run closes it once it is
+    :data:`STALE_RUN` old; younger runs and other modules are left alone."""
+    log = SqlRunLog(db)
+    repo = RunLogRepository(db, "asha")
+    await repo.open("old-apply", "apply", jobs=3)
+    await repo.open("old-mail", "mail_monitor")
+    await repo.open("recent-apply", "apply", jobs=1)
+    async with db.transaction() as session:
+        for run_id in ("old-apply", "old-mail"):
+            row = await session.get(RunLogRow, run_id)
+            assert row is not None
+            row.started_at = utc_now() - STALE_RUN - timedelta(minutes=1)
+
+    await log.open_run("asha", "new-apply", "apply", jobs=2)
+
+    runs = {r["id"]: r for r in await repo.recent()}
+    assert runs["old-apply"]["status"] == "interrupted"
+    assert runs["old-apply"]["summary"]["error"] == "still running 12 hours later"
+    assert runs["old-mail"]["status"] == "running"  # another module
+    assert runs["recent-apply"]["status"] == "running"  # may still be working
+    assert runs["new-apply"]["status"] == "running"
+    assert "apply interrupted" in describe_run(runs["old-apply"])
