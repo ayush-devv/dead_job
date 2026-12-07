@@ -440,6 +440,23 @@ _REFUSES_HEADLESS = re.compile(r"net::ERR_HTTP2_PROTOCOL_ERROR")
 """How a site that drops headless browsers shows up (seen live on a careers site, 1 December
 2026: a plain client gets the page, the background browser this error)."""
 _SELECTOR_PREFIXES = ("css=", "role=", "text=")
+_NEW_TAB_JS = """e => {
+  const a = e.closest('a[href],area[href]');
+  const t = ((a && a.target) || '').toLowerCase();
+  return !!t && !['_self', '_parent', '_top'].includes(t);
+}"""
+"""True when a click on the element follows a link into a new tab (``target=_blank``)."""
+_MAINTENANCE_PAGES = (("community.workday.com", "/maintenance"),)
+"""(host, path prefix) of a hiring platform's own maintenance page. Seen live: a Workday
+tenant in its maintenance window sent the browser to Workday's community site, and the
+job asked the member to allow all of workday.com instead of saying the site was down."""
+
+
+def _maintenance_page(url: str) -> bool:
+    path = urlsplit(url).path
+    return any(host_of(url) == h and path.startswith(p) for h, p in _MAINTENANCE_PAGES)
+
+
 _CLICK_LIKE = frozenset({ActAction.CLICK, ActAction.CHECK, ActAction.UNCHECK})
 """Actions that can end in a click, so the submit gate classifies their target."""
 _TYPING = frozenset({ActAction.TYPE, ActAction.SELECT, ActAction.UPLOAD})
@@ -730,6 +747,10 @@ class GatedSession:
         self._lock = asyncio.Lock()
         self._pages: set[Page] = {page}
         self._popups: list[Page] = []
+        self._shown: list[Page] = [page]
+        """The job's page and each tab it followed since, oldest first."""
+        self._down: str | None = None
+        """The host that sent the browser to its platform's maintenance page."""
         self._refs: dict[str, _Ref] = {}
         self._choices: dict[str, tuple[str, list[str]]] = {}
         """Label and options of each choice field in the last ``observe``, by ref."""
@@ -1014,6 +1035,10 @@ class GatedSession:
             # "aborted" cancels a navigation without replacing the page by an error page.
             code = "aborted" if top else "blockedbyclient"
             if top and not self._pin.allows_url(url):
+                if _maintenance_page(url):  # the site is down, not a site to allow
+                    self._down = self._down or host_of(self._page.url) or host_of(url)
+                    await route.abort(code)
+                    return
                 self._blocked_navigations.append(url[:300])
                 _log.info("blocked off-domain navigation to %s", host_of(url))
                 await route.abort(code)
@@ -1170,6 +1195,7 @@ class GatedSession:
                 and popup.url != "about:blank"
             ):
                 self._page = popup
+                self._shown.append(popup)
                 popup.on("popup", self._on_popup)
                 popup.on("request", self._on_request)
                 popup.on("response", self._on_response)
@@ -1182,6 +1208,43 @@ class GatedSession:
                     await popup.close()
         return switched
 
+    async def _back_from_closed(self) -> None:
+        """When the page shown was closed (a followed tab that closed itself, or the member
+        closed it), go back to the newest page of this job still open. Seen live: a
+        sign-up tab went away and every later call failed as an engine error. Parks when
+        none is left."""
+        if not self._page.is_closed():
+            return
+        back = next((p for p in reversed(self._shown) if not p.is_closed()), None)
+        if back is not None:
+            self._page = back
+            return
+        info = Parked(
+            ParkReason.OTHER,
+            "the job's browser tab was closed before the application was finished",
+            action="run the job again, or apply by hand",
+            step="apply",
+        )
+        if self._deps.events is not None:
+            await self._deps.events.parked(self._job, info.info)
+        raise info
+
+    async def _check_down(self) -> None:
+        """Park a job whose site sent the browser to its platform's maintenance page
+        (see :data:`_MAINTENANCE_PAGES`): the site is down for now, nothing to allow."""
+        if self._down is None:
+            return
+        info = Parked(
+            ParkReason.OTHER,
+            f"{self._down} is down for maintenance (it sent the browser to its hiring "
+            "platform's maintenance page)",
+            action="try the job again later, or apply by hand",
+            step="apply",
+        )
+        if self._deps.events is not None:
+            await self._deps.events.parked(self._job, info.info)
+        raise info
+
     # ------------------------------------------------------------------ helpers
 
     async def _guard(self) -> None:
@@ -1191,6 +1254,7 @@ class GatedSession:
         reason = await policy.paused_reason(self.member_id, self._deps.module)
         if reason is not None:
             raise ModulePaused(self._deps.module.value, reason.value)
+        await self._back_from_closed()
 
     async def _state(self) -> PageState:
         """The main frame's state merged with every pinned child frame's (BF2, BF5). A
@@ -1499,6 +1563,7 @@ class GatedSession:
             try:
                 response = await self._page.goto(url, wait_until="domcontentloaded")
             except PlaywrightError as exc:
+                await self._check_down()
                 if len(self._blocked_navigations) > before:
                     raise DomainNotAllowed(host_of(self._blocked_navigations[-1])) from exc
                 if self._settings.headless and _REFUSES_HEADLESS.search(exc.message):
@@ -1522,10 +1587,16 @@ class GatedSession:
                 # so such a move counts as the redirect it is.
                 await self._settle()
             await self._leave_off_pin()  # a pinned URL that redirected elsewhere (S3)
+            await self._check_down()
             if len(self._blocked_navigations) > before:
                 raise DomainNotAllowed(host_of(self._blocked_navigations[-1]))
             status = response.status if response is not None else None
             state = await self._state()
+            if self._off_pin(state.url):
+                # Seen live: a Google Form moved on to Google's sign-in just after the
+                # check above, and the run sat on a blank page with no word why.
+                await self._leave_off_pin()
+                raise DomainNotAllowed(host_of(self._blocked_navigations[-1]))
             # A GET the engine chose cannot submit anything: whatever confirmation-like
             # text or URL the page shows now is known, so only a new one counts later.
             self._confirmations.absorb(self._trusted(state.documents))
@@ -1851,14 +1922,27 @@ class GatedSession:
         fields_before = (await self._form_probe())[0] if step_click else None
         self._write_window = self._window_for(request, facts)
         pickers_before = self._pickers_opened
+        new_tab = False
+        if request.action is ActAction.CLICK:
+            with contextlib.suppress(PlaywrightError):
+                new_tab = bool(await handle.evaluate(_NEW_TAB_JS))
         try:
             error = await self._perform(request, handle, facts, upload_path, review)
             if self._settings.post_act_grace_ms:
                 await asyncio.sleep(self._settings.post_act_grace_ms / 1000)
             await self._settle()
+            if new_tab and error is None and not self._popups:
+                # Seen live: the employer's ATS opened in a new tab only after the click
+                # had settled; the tab was never followed and the run saw no change.
+                with contextlib.suppress(PlaywrightError):
+                    await self._page.wait_for_event(
+                        "popup", timeout=self._settings.navigation_timeout_ms
+                    )
             switched = await self._adopt_popups()
         finally:
             self._write_window = None
+        await self._back_from_closed()
+        await self._check_down()
         after = await self._state()
         hint = (
             f"<typed {len(request.value or '')} chars>"
