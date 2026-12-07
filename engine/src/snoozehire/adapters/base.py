@@ -444,10 +444,11 @@ async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str)
     wanted = _norm(typed)
     opened = False
     for poll in range(_SUGGESTION_POLLS):
-        if poll == _SUGGESTION_POLLS // 2 and not opened:
+        if poll == _SUGGESTION_POLLS // 2 and ctx.job.portal is not PortalKind.LINKEDIN:
             # Seen live (Greenhouse's react-select): typing leaves the list shut and the
             # answer never picked, so required questions stayed empty; a click on the
-            # field opens its list (filtered by what was typed).
+            # field opens its list (filtered by what was typed). Never on LinkedIn,
+            # where every action is charged to the day's budget.
             opened = (
                 await act(ctx, ActInput(target=form_field.selector, action=ActAction.CLICK))
             ).ok

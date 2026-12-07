@@ -2223,9 +2223,11 @@ class GatedSession:
                 case ActAction.CLICK:
                     await self._click(handle, facts, review)
                 case ActAction.TYPE:
-                    value = fit_to_length(request.value or "", facts.max_length)
-                    if 0 < facts.max_length < len(value):
-                        return f"type failed: {value!r} does not fit this field ({facts.max_length} characters)"
+                    value = request.value or ""
+                    if _PLAIN_NUMBER.fullmatch(value.strip()):  # other text: as before
+                        value = fit_to_length(value, facts.max_length)
+                        if 0 < facts.max_length < len(value):
+                            return f"type failed: {value!r} does not fit this field"
                     return await self._type(handle, value, review)
                 case ActAction.SELECT if facts.tag == "select":
                     await self._select(handle, request.value or "")
