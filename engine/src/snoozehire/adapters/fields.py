@@ -69,15 +69,17 @@ _SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 _PAYMENT = re.compile(
-    r"\b(card number|cvv|cvc|card expiry|upi (id|pin)|application fee|processing fee)\b",
+    r"\b(card number|cvv|cvc|card expiry|upi (id|pin)|"
+    r"(application|processing|registration|training|joining|security|assessment|placement)"
+    r" (fee|deposit)|refundable deposit)\b",
     re.IGNORECASE,
 )
 """Payment data or a fee: always a hard stop."""
 _PAYMENT_TOPIC = re.compile(r"\b(credit card|debit card|payments?)\b", re.IGNORECASE)
 """Payment words that are also a field of work: a hard stop unless :data:`_EXPERIENCE`."""
 _EXPERIENCE = re.compile(
-    r"\b(experience[ds]?|worked (on|with)|familiar(ity)?|knowledge|exposure|expertise|"
-    r"proficien(t|cy)|skills?|built|building|develop(ed|ing)|integrat(e|ed|ing|ion))\b",
+    r"\b(experience[ds]?|worked (on|with)|familiar(ity)?|knowledge of|exposure|expertise|"
+    r"proficien(t|cy))\b",
     re.IGNORECASE,
 )
 """A question about the candidate's work (seen live: "Do you have backend engineering

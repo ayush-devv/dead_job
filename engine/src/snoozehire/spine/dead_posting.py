@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from snoozehire.adapters.base import MODEL_REPORT_LABEL
+from snoozehire.adapters.base import MODEL_REPORT_LABEL, QUESTION_SEPARATOR
 from snoozehire.contracts.jobs import ParkReason
 
 __all__ = ["CLOSABLE_PARKS", "closing_note", "dead_posting_phrase"]
@@ -105,7 +105,8 @@ _WRONG_JOB = tuple(
     )
 )
 """The apply link leads to another job than the one chosen: closed like a dead posting,
-with its own note."""
+with its own note. Read in a run's report only (never form text, which may ask about
+"a different role")."""
 
 _BF9_PARK = "retried "
 """Prefix of the BF9 park detail ("retried n times; last error: ..."): an error message."""
@@ -117,11 +118,17 @@ def dead_posting_phrase(text: str, *, page_report: bool = True) -> str | None:
     counts a 404; neither does a BF9 park's "last error"."""
     body = text.removeprefix(MODEL_REPORT_LABEL)
     status = page_report and not body.startswith(_BF9_PARK)
-    patterns = (*_PATTERNS, *_WRONG_JOB)
-    for pattern in (*patterns, *_STATUS_PATTERNS) if status else patterns:
+    for pattern in (*_PATTERNS, *_STATUS_PATTERNS) if status else _PATTERNS:
         match = pattern.search(body)
         if match:
             return match.group(0)
+    if text.startswith(MODEL_REPORT_LABEL):
+        # Only the run's own report, never a question it asks (form text).
+        report = body.split(QUESTION_SEPARATOR, 1)[0]
+        for pattern in _WRONG_JOB:
+            match = pattern.search(report)
+            if match:
+                return match.group(0)
     return None
 
 

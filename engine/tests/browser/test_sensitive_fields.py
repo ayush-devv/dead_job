@@ -36,6 +36,11 @@ def test_questions_about_work_with_payments_are_ordinary(label: str) -> None:
         "Debit card used for the payment",
         # Payment data stays a hard stop even when an experience word is nearby.
         "Card number (to verify your experience)",
+        # Scam forms dress a payment up as training or a kit: never an experience question.
+        "Payment for the skill development kit",
+        "Payment for profile building",
+        "Registration fee",
+        "Refundable deposit for the training (experienced candidates)",
     ],
 )
 def test_payment_data_and_fees_stay_a_hard_stop(label: str) -> None:

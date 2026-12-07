@@ -240,6 +240,9 @@ def test_an_apply_link_to_a_different_job_closes_with_its_own_note(text: str) ->
         "not sure how to answer: Have you applied for a different role with us before?",
         "not sure how to answer: Is this a different position from your current one?",
         "not sure how to answer: Would you consider another role at the company?",
+        "not sure how to answer: If this is a different role than your current one, explain",
+        # A question the run asks is form text, even after its report.
+        MODEL_REPORT_LABEL + "need an answer | question: If this is a different role, why?",
     ],
 )
 def test_form_questions_about_other_roles_do_not_close(text: str) -> None:
