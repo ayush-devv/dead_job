@@ -475,11 +475,25 @@ _INVALID_FIELDS_JS = """(e) => {
   const c = e.closest('button,input') || e;
   const f = c.form || e.closest('form');
   if (!f || c.formNoValidate || f.noValidate) return [];
+  const nameOf = (x) => {
+    if (x.labels && x.labels[0]) return x.labels[0].innerText;
+    if (x.getAttribute('aria-label')) return x.getAttribute('aria-label');
+    if (!x.name && !x.id) {
+      for (let p = x.parentElement, i = 0; p && i < 4; p = p.parentElement, i += 1) {
+        const l = p.querySelector('label');
+        if (l && l.innerText.trim()) return l.innerText;
+      }
+    }
+    return x.name || x.id || x.type;
+  };
   return [...f.elements].filter((x) => x.willValidate && !x.checkValidity())
-    .map((x) => (x.labels && x.labels[0] ? x.labels[0].innerText : (x.name || x.id || x.type))
-      .replace(/\\s+/g, ' ').trim().slice(0, 60));
+    .map((x) => nameOf(x).replace(/\\s+/g, ' ').trim().slice(0, 60));
 }"""
-"""Names of the fields that would make the browser block the submit (HTML5 validation)."""
+"""Names of the fields that would make the browser block the submit (HTML5 validation).
+A field with no name of its own is named by the label of the question it sits in: seen
+live (Greenhouse): four type-aheads typed into but never picked from left react-select's
+unnamed required stand-ins empty, and the job parked as "fill these fields first: text,
+text, text, text"."""
 
 _FIELD_ERRORS_JS = r"""() => {
   const pattern = /\b(this field is required|is required|required field|please (enter|select|fill|choose|provide)|invalid input|not valid|must be (a|an|at)\b)/i;

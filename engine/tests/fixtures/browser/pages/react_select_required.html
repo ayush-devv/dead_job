@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic Greenhouse-style form (seen live): a react-select type-ahead keeps its
+     required-ness on a hidden stand-in input with no name, id or label; the question's
+     label belongs to the type-ahead's own input. Nothing was picked, so the stand-in
+     blocks the submit. -->
+<head><meta charset="utf-8"><title>Apply - Initech Careers Testbed</title></head>
+<body>
+<form id="application" action="/submit" method="post">
+  <div class="field-wrapper"><div class="select"><div class="select__container">
+    <label class="label select__label" for="candidate-location" id="candidate-location-label">Location (City)<span aria-hidden="true">*</span></label>
+    <div class="select-shell">
+      <div class="select__control"><div class="select__input-container">
+        <input id="candidate-location" role="combobox" aria-autocomplete="list" aria-labelledby="candidate-location-label" aria-required="true" type="text" value="">
+      </div></div>
+      <input aria-hidden="true" tabindex="-1" required value="" style="opacity: 0; width: 100%; height: 0; position: absolute; pointer-events: none">
+    </div>
+  </div></div></div>
+  <button type="submit" id="submit">Submit application</button>
+</form>
+</body>
+</html>

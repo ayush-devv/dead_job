@@ -47,6 +47,17 @@ async def test_incomplete_form_is_refused_before_authorising(harness: Harness) -
     assert harness.site.state.posts("/submit") == []
 
 
+async def test_an_unnamed_required_stand_in_is_named_by_its_question(harness: Harness) -> None:
+    """Seen live (Greenhouse): react-select type-aheads left unpicked kept their hidden,
+    unnamed required stand-ins empty, and the job parked as "fill these fields first:
+    text, text, text, text". The stand-in is named by its question's label."""
+    session = await harness.open("pages/react_select_required.html")
+    out = await session.submit_application(SUBMIT)
+    assert out.refusal == GateRefusalCode.FORM_INCOMPLETE.value, out
+    assert out.detail.endswith("fill these fields first: Location (City)*"), out.detail
+    assert harness.site.state.posts("/submit") == []
+
+
 async def test_gated_submit_exactly_once(harness: Harness) -> None:
     session = await _open_filled(harness)
     out = await session.submit_application(SUBMIT)

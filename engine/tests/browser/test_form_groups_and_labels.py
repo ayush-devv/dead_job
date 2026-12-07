@@ -78,6 +78,33 @@ def test_a_lever_custom_question_is_asked_by_its_own_text() -> None:
     assert not any("cards[" in label or label == "Type your response" for label in labels)
 
 
+_EMPTY_LABELS = """
+<form id="f">
+ <label>Preferred name <input type="text" id="pref" name="pref"></label>
+ <label for="pref"></label>
+ <input type="text" id="city" name="city" placeholder="Current city">
+ <label for="city">  </label>
+ <p><span>Are you willing to relocate to the office's city?</span><span>*</span></p>
+ <input type="radio" name="rg-1" id="r1" value="1" aria-label="Are you willing to relocate
+   to the office's city?"><label for="r1"></label>
+ <input type="radio" name="rg-1" id="r2" value="2" aria-label="Are you willing to relocate
+   to the office's city?"><label for="r2"></label>
+</form>
+"""
+
+
+def test_an_empty_label_for_is_no_label_and_a_two_line_starred_question_is_required() -> None:
+    """An empty ``<label for>`` hid the field's wrapping label and placeholder, and a
+    question written over two lines never matched its starred text on the page, so a
+    required question read as optional (seen live on LinkedIn; worked around there)."""
+    fields = {f.name: f for f in parse_fields(_EMPTY_LABELS, scope="#f")}
+    assert fields["pref"].label == "Preferred name"
+    assert fields["city"].label == "Current city"
+    relocate = fields["rg-1"]
+    assert relocate.label == "Are you willing to relocate to the office's city?"
+    assert relocate.required
+
+
 def test_a_park_says_when_the_saved_answer_fits_no_option() -> None:
     question = ScreeningQuestion(
         text="What other areas have you previous employment experience in?",
