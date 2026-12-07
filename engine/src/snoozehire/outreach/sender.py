@@ -191,10 +191,11 @@ class OutreachSender:
         try:
             plan = await self._plan(request)
         except _Refusal as refusal:
-            # A concurrent send may have gone out meanwhile and moved the opportunity on
-            # (so "wrong state" here): that is a duplicate, not a refusal.
+            # The sent log still answers first: a concurrent send may have gone out
+            # meanwhile and moved the opportunity on (so "wrong state" here), which is a
+            # duplicate; a row left ``sending`` by a crash stays uncertain (R1).
             late = _sent_log_verdict(await self._store.get_message(member, key.value))
-            if late is not None and late[0] is SendStatus.DUPLICATE:
+            if late is not None:
                 return await self._finish(request, message_id, *late)
             return await self._finish(
                 request, None, SendStatus.REFUSED, refusal.code, refusal.detail
