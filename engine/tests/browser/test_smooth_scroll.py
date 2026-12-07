@@ -10,11 +10,6 @@ from tests.browser.conftest import Harness
 pytestmark = pytest.mark.slow
 
 
-@pytest.mark.xfail(
-    reason="CLICK_POINT_JS (snapshot.py) reads the box while a smooth scroll is still "
-    "moving; fixed by scrolling with scroll-behavior auto there (owned elsewhere)",
-    strict=False,
-)
 async def test_a_box_below_the_fold_of_a_smooth_scrolling_page_is_ticked(
     harness: Harness,
 ) -> None:

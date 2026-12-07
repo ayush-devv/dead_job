@@ -388,8 +388,12 @@ CLICK_POINT_JS = (
     "(e) => {"
     + _HELPERS
     + r"""
+  // At once, even on a page that scrolls smoothly: the box is read right after.
+  const root = document.documentElement; const sb = root.style.scrollBehavior;
+  root.style.scrollBehavior = 'auto';
   if (e.scrollIntoViewIfNeeded) e.scrollIntoViewIfNeeded(true);
   else e.scrollIntoView({ block: 'center', inline: 'center' });
+  root.style.scrollBehavior = sb;
   const inner = deepAll('button,input,a,label,[role],[onclick]', e).slice(0, 80).map(factsOf);
   const r = e.getBoundingClientRect();
   const left = Math.max(r.left, 0); const top = Math.max(r.top, 0);
