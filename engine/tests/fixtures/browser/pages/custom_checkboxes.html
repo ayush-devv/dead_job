@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<!-- Synthetic apply form with custom-styled checkboxes (seen live):
+     * a quick-apply card (HuntingCube): each input sits inside its <label>, transparent
+       and with no pointer events, a styled box drawn next to it, and the required
+       consent's text holds the "Terms & Conditions" and "Privacy Policy" links (a click
+       on the label's centre opens one); the first box is an opt-in;
+     * a Material UI box (TurboHire): a transparent input covering its icon, no <label>,
+       only a field name ("termsCondition1"), and the consent text in a sibling div. -->
+<head>
+<meta charset="utf-8">
+<title>Apply - Initech Careers Testbed</title>
+<style>
+  .hc-check { display: flex; align-items: center; gap: 9px; cursor: pointer; width: fit-content; position: relative; margin: 9px 0; font: 16px monospace; white-space: nowrap; }
+  .hc-check input { position: absolute; opacity: 0; pointer-events: none; }
+  .hc-check__box { width: 16px; height: 16px; border: 1.5px solid #cbd5e1; border-radius: 4px; flex: none; }
+  .hc-check input:checked + .hc-check__box { background: #1a73e8; }
+  .mui-row { display: flex; align-items: center; margin-top: 16px; }
+  .mui-root { display: inline-flex; padding: 9px; }
+  .mui-label { position: relative; display: inline-flex; }
+  .mui-input { position: absolute; opacity: 0; width: 100%; height: 100%; top: 0; left: 0; margin: 0; padding: 0; z-index: 1; cursor: inherit; }
+</style>
+</head>
+<body>
+<form id="apply" action="/apply" method="post">
+  <label class="hc-check">
+    <input type="checkbox" id="save">
+    <span class="hc-check__box"></span>
+    <span class="hc-check__label">Save this response &amp; Unlock 1-Click Apply</span>
+  </label>
+  <label class="hc-check">
+    <input type="checkbox" id="accept">
+    <span class="hc-check__box"></span>
+    <span class="hc-check__label">I accept the <a href="/terms-conditions" target="_blank">Terms &amp; Conditions</a> and <a href="/privacy-policy" target="_blank">Privacy Policy</a></span>
+  </label>
+  <div class="mui-row">
+    <span class="mui-root">
+      <span class="mui-label">
+        <input class="mui-input" name="termsCondition1" type="checkbox" value="">
+        <svg width="18" height="18" viewBox="0 0 18 18"><rect x="0.8" y="0.8" width="16.4" height="16.4" rx="4.2" fill="white" stroke="currentColor" stroke-width="1.6"></rect></svg>
+      </span>
+    </span>
+    <div><span>I have read and understood the Testbed <span style="cursor: pointer">Privacy Policy*</span></span></div>
+  </div>
+  <button type="submit">Apply</button>
+</form>
+<script>
+  window.linkOpened = [];
+  for (const a of document.querySelectorAll('a')) {
+    a.addEventListener('click', (e) => { e.preventDefault(); window.linkOpened.push(a.textContent); });
+  }
+</script>
+</body>
+</html>

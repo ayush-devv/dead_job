@@ -176,6 +176,7 @@ from .services import (
 )
 from .settings import BrowserMode, BrowserSettings
 from .snapshot import (
+    BOX_TARGETS_JS,
     CLICK_POINT_JS,
     COLLECT_JS,
     FACTS_JS,
@@ -287,6 +288,10 @@ own trigger also sets the page's upload mode and shows the step's Continue; file
 the input alone left the step hidden (one site) or posted "upload later" (another)."""
 _TRIGGER_CHOOSER_MS = 3_000
 """How long a trigger click may take to open the file picker."""
+_BOX_POLLS = 10
+_BOX_POLL_S = 0.1
+"""How long a clicked box may take to show its new state before the next way to click it
+is tried (a second's worth of looks)."""
 _RENDER_POLL_S = 0.5
 """How often observe looks again at a page that shows nothing yet."""
 
@@ -2178,26 +2183,54 @@ class GatedSession:
         await handle.set_input_files(path, timeout=self._settings.action_timeout_ms)
 
     async def _click(self, handle: ElementHandle, facts: ElementFacts, review: bool) -> None:
-        if not facts.visible:
-            await self._click_label(handle, review)
+        if facts.tag == "input" and facts.type in {"radio", "checkbox"}:
+            await self._click_box(handle, review)
             return
-        try:
-            await self._safe_click(handle, review)
-        except PlaywrightError:
-            if facts.tag == "input" and facts.type in {"radio", "checkbox"}:
-                await self._click_label(handle, review)
-            else:
-                raise
+        await self._safe_click(handle, review)
 
-    async def _click_label(self, handle: ElementHandle, review: bool) -> None:
-        label = (await handle.evaluate_handle("e => (e.labels && e.labels[0]) || e")).as_element()
-        if label is None:
-            msg = "element is not visible"
-            raise PlaywrightError(msg)
-        await self._safe_click(label, review)
+    async def _click_box(
+        self, handle: ElementHandle, review: bool, want: bool | None = None
+    ) -> None:
+        """Click a radio or checkbox input the way a person does (:data:`BOX_TARGETS_JS`):
+        the input when it is the element at its own centre, else the styled box drawn for
+        it, else its label, never on a link. Seen live (HuntingCube): the input takes no
+        pointer events, the click on it timed out, and the fallback click on its label's
+        centre opened the "Terms & Conditions" link there and lost the filled form. With
+        ``want``, the next candidate is clicked until the input shows that state."""
+        found = await handle.evaluate_handle(BOX_TARGETS_JS)
+        try:
+            props = await found.get_properties()
+            targets = [e for p in props.values() if (e := p.as_element()) is not None]
+        finally:
+            await found.dispose()
+        failure = "element is not visible"
+        for target in targets:
+            try:
+                await self._safe_click(target, review, links=False)
+            except PlaywrightError as exc:
+                failure = exc.message
+                continue
+            if want is None or await self._shows_checked(handle, want):
+                return
+            failure = "the box did not change"
+        raise PlaywrightError(failure)
+
+    @staticmethod
+    async def _is_checked(handle: ElementHandle) -> bool:
+        state: object = await handle.evaluate(
+            "e => e.checked === undefined ? e.getAttribute('aria-checked') === 'true' : e.checked"
+        )
+        return bool(state)
+
+    async def _shows_checked(self, handle: ElementHandle, want: bool) -> bool:
+        for _ in range(_BOX_POLLS):
+            if await self._is_checked(handle) == want:
+                return True
+            await asyncio.sleep(_BOX_POLL_S)
+        return False
 
     async def _safe_click(
-        self, handle: ElementHandle, review: bool, *, traced: bool = False
+        self, handle: ElementHandle, review: bool, *, traced: bool = False, links: bool = True
     ) -> None:
         """Click where the gate looked: the centre of the element's visible box.
 
@@ -2205,8 +2238,13 @@ class GatedSession:
         every control inside the element are classified first, so a click on a wrapper,
         a label or a small form can never land on a Submit control (ADR-0005).
         ``traced``: the value this click enters was already traced as a whole (a date
-        picker's day cell for a traced date), so the click is not a choice of its own."""
+        picker's day cell for a traced date), so the click is not a choice of its own.
+        ``links=False``: a click meant to tick a box fails instead of landing on a link
+        (a "Terms & Conditions" link inside the box's label)."""
         point = click_point_from_js(await handle.evaluate(CLICK_POINT_JS))
+        if not links and point.hit is not None and point.hit.href is not None:
+            msg = f"the click would open the link {point.hit.name[:80]!r}"
+            raise PlaywrightError(msg)
         checked = [point.hit] if point.hit is not None else []
         for facts in [*checked, *point.inner]:
             if self._classify(facts, review).submit_like:
@@ -2455,10 +2493,10 @@ class GatedSession:
     async def _set_checked(
         self, handle: ElementHandle, facts: ElementFacts, checked: bool, review: bool
     ) -> None:
-        state: object = await handle.evaluate(
-            "e => e.checked === undefined ? e.getAttribute('aria-checked') === 'true' : e.checked"
-        )
-        if bool(state) == checked:
+        if await self._is_checked(handle) == checked:
+            return
+        if facts.tag == "input" and facts.type in {"radio", "checkbox"}:
+            await self._click_box(handle, review, want=checked)
             return
         await self._click(handle, facts, review)
 
