@@ -40,6 +40,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qs, quote, quote_plus, urlsplit
@@ -190,7 +191,7 @@ from .values import KnownValues
 from .walls import WallKind, WallSignal, detect_wall, raise_for_wall
 from .window import show_window
 
-__all__ = ["GatedSession", "SessionDeps", "policy_refusal_code"]
+__all__ = ["GatedSession", "SessionDeps", "fit_to_length", "policy_refusal_code"]
 
 _log = logging.getLogger(__name__)
 
@@ -455,6 +456,27 @@ job asked the member to allow all of workday.com instead of saying the site was 
 def _maintenance_page(url: str) -> bool:
     path = urlsplit(url).path
     return any(host_of(url) == h and path.startswith(p) for h, p in _MAINTENANCE_PAGES)
+
+
+_PLAIN_NUMBER = re.compile(r"\d+(?:\.(\d+))?")
+
+
+def fit_to_length(value: str, max_length: int | None) -> str:
+    """``value`` as it fits a field that takes ``max_length`` characters. A decimal is
+    rounded to fewer places ("12.75" in 3 characters is "13", in 4 "12.8"), never cut
+    ("12."), and a number that cannot fit stays whole, so a field never gets another
+    amount; other text is cut to fit. Seen live: a CTC of 12.75 typed into a 3-character
+    "LPA" field read "12." and the page then showed 0."""
+    if not max_length or max_length <= 0 or len(value) <= max_length:
+        return value
+    number = _PLAIN_NUMBER.fullmatch(value.strip())
+    if number is None:
+        return value[:max_length]
+    for places in range(len(number.group(1) or ""), -1, -1):
+        rounded = str(Decimal(number.group(0)).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP))
+        if len(rounded) <= max_length:
+            return rounded
+    return value
 
 
 _CLICK_LIKE = frozenset({ActAction.CLICK, ActAction.CHECK, ActAction.UNCHECK})
@@ -2201,7 +2223,10 @@ class GatedSession:
                 case ActAction.CLICK:
                     await self._click(handle, facts, review)
                 case ActAction.TYPE:
-                    return await self._type(handle, request.value or "", review)
+                    value = fit_to_length(request.value or "", facts.max_length)
+                    if 0 < facts.max_length < len(value):
+                        return f"type failed: {value!r} does not fit this field ({facts.max_length} characters)"
+                    return await self._type(handle, value, review)
                 case ActAction.SELECT if facts.tag == "select":
                     await self._select(handle, request.value or "")
                 case ActAction.SELECT:

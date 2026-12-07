@@ -26,6 +26,7 @@ from bs4 import BeautifulSoup, Tag
 from snoozehire.browser.confirm import detect_confirmation
 from snoozehire.browser.hosts import host_matches, host_of
 from snoozehire.browser.services import ObservedSession
+from snoozehire.browser.session import fit_to_length
 from snoozehire.browser.values import is_consent_label
 from snoozehire.contracts.adapters import (
     CONTRACT_VERSION,
@@ -395,8 +396,7 @@ async def _apply(ctx: ApplyContext, form_field: FormField, answer: Answer) -> Ac
         action = ActAction.CHECK if wanted else ActAction.UNCHECK
         return await act(ctx, ActInput(target=target, action=action))
     text = answer_text(answer.value)
-    if form_field.max_length:
-        text = text[: form_field.max_length]
+    text = fit_to_length(text, form_field.max_length)
     if form_field.kind is not FieldKind.TEXTAREA:
         text = " ".join(text.split())
     output = await act(ctx, ActInput(target=target, action=ActAction.TYPE, value=text))
