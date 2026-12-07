@@ -474,21 +474,24 @@ _OPT_IN = re.compile(
 """Boxes that opt the member into something besides the application (following the
 company, saving the answers, marketing, alerts, being contacted about other openings)."""
 _BINDING = re.compile(
-    r"\b(terms|conditions|certif\w*|declar\w*|attest\w*|true|accurate|correct|waive\w*|"
+    r"\b(certif\w*|declar\w*|attest\w*|true|accurate|correct|waive\w*|"
     r"arbitration|background|drug|credit check|criminal|bond|non[- ]?compete|relocat\w*)\b",
     re.I,
 )
-"""Boxes that bind the member to more than a notice (terms and conditions, declaring the
-application true, waivers, checks): asked unless the member answered them (a terms box is
-never ticked on its own; a truth declaration only once the member opted in)."""
+"""Boxes that bind the member to more than a notice (declaring the application true,
+waivers, arbitration, checks, bonds, non-competes, relocation): asked unless the member
+answered them (a truth declaration is ticked only once the member opted in)."""
 
 
 def _required_consent(form_field: FormField) -> bool:
-    """A box the form requires that only consents or acknowledges ("I consent", "I agree
-    to the privacy policy"): ticked when the member has no answer of their own for it.
-    Seen live (LinkedIn): a required "I consent" under the employer's privacy statement
-    was never ticked and the job was set aside as stuck. Never an optional box, an opt-in
-    (:data:`_OPT_IN`) or a binding one (:data:`_BINDING`), whatever its consent wording."""
+    """A box the form requires that only consents or acknowledges ("I consent", "I accept
+    the Terms & Conditions and Privacy Policy", "I am 16 or older and have read the Privacy
+    Notice"): ticked when the member has no answer of their own for it. Seen live
+    (LinkedIn): a required "I consent" under the employer's privacy statement was never
+    ticked and the job was set aside as stuck. Terms and privacy boxes are plain consent
+    by the member's standing decision (2026-12-04): each new wording of one parked the job
+    to ask it again. Never an optional box, an opt-in (:data:`_OPT_IN`) or a binding one
+    (:data:`_BINDING`), whatever its consent wording."""
     return (
         form_field.kind is FieldKind.CHECKBOX
         and form_field.required

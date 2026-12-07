@@ -376,9 +376,10 @@ class WorkdayAdapter(MultiStepAdapter):
     async def _account_terms(self, ctx: ApplyContext, html: str) -> ParkInfo | None:
         """Answer the create-account form's own checkbox ("I accept the Terms and
         Conditions", "I am 16 or older and have read the Privacy Notice"; seen live)
-        from the member's answers, like any question: Workday will not create the
-        account without it, and it is never ticked on the member's behalf without an
-        answer. None when there is none or it is answered; else the park asking it."""
+        like any required box: Workday will not create the account without it. The
+        member's own answer wins; without one a plain terms or privacy consent is ticked
+        (the member's standing decision) and anything binding is asked. None when there
+        is none or it is answered; else the park asking it."""
         soup = soup_of(html)
         ids = {
             attr(tag, "id")
