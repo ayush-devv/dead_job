@@ -17,6 +17,7 @@ your application" never becomes a to-do or an alert.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from datetime import datetime, tzinfo
 
@@ -32,13 +33,25 @@ from snoozehire.contracts.connectors import (
 )
 from snoozehire.contracts.driver import Usage
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
-from snoozehire.contracts.jobs import LifecycleEvent, Opportunity, OpportunityStore
-from snoozehire.contracts.policy import ModuleName, PolicyService
+from snoozehire.contracts.jobs import (
+    LifecycleEvent,
+    LifecycleState,
+    Opportunity,
+    OpportunityStore,
+)
+from snoozehire.contracts.policy import AuditSink, ModuleName, PolicyService
 
 from .actions import extract_action_items
 from .classifier import Classified, MailClassifier
 from .filters import build_job_mail_filter, is_linkedin
-from .lifecycle import DEFAULT_RULES, LifecycleRules, apply_event, suggested_state
+from .lifecycle import (
+    DEFAULT_RULES,
+    LifecycleRules,
+    apply_event,
+    confirm_submit,
+    settle_confirmed_parks,
+    suggested_state,
+)
 from .matching import MATCHABLE_STATES, extract_companies, match_opportunity, relates_to
 from .otp import readable_snippet, scrub_text
 from .parse import address_domain
@@ -51,6 +64,8 @@ __all__ = [
     "JobMailMonitor",
     "MonitorReport",
 ]
+
+_log = logging.getLogger(__name__)
 
 SNIPPET_CHARS = 400
 """The start of a mail kept with its event and shown in the member's alert."""
@@ -126,7 +141,10 @@ class JobMailMonitor:
         rules: LifecycleRules = DEFAULT_RULES,
         zone: tzinfo | None = None,
         max_messages: int = 200,
+        audit: AuditSink | None = None,
     ) -> None:
+        self._audit = audit
+        """Where a submit confirmed by email is audited (BF2, R1)."""
         self._connector = connector
         self._store = store
         self._sink = sink
@@ -194,6 +212,10 @@ class JobMailMonitor:
             opportunity = match_opportunity(item.message, companies, candidates)
             mine = opportunity is not None or relates_to(item.message, companies, known)
             await self._record(member_id, item, opportunity, report, mine=mine)
+        try:
+            await settle_confirmed_parks(self._store, self._policy, known, audit=self._audit)
+        except Exception:
+            _log.warning("could not settle the submits mail already confirmed", exc_info=True)
         return report
 
     async def _record(
@@ -237,6 +259,19 @@ class JobMailMonitor:
         if opp_id is None:
             return
         current = await self._store.get(member_id, opp_id)  # an earlier mail may have moved it
+        if current is not None and current.state is LifecycleState.UNKNOWN:
+            # BF2, R1: an unconfirmed submit moves on only once this email confirms it.
+            try:
+                submitted = await confirm_submit(
+                    self._store, self._policy, stored, current, self._rules, audit=self._audit
+                )
+            except Exception:
+                _log.warning("could not confirm the submit of %s by email", opp_id, exc_info=True)
+                return
+            if submitted is None:
+                return
+            report.transitions.append(submitted)
+            current = await self._store.get(member_id, opp_id)
         moved = await apply_event(self._store, stored, current, self._rules)
         if moved is not None:
             report.transitions.append(moved)

@@ -44,6 +44,7 @@ from snoozehire.browser.services import (
     is_held,
 )
 from snoozehire.browser.values import KnownValues, TracesAnswers
+from snoozehire.browser.walls import is_bot_wall_host
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.adapters import (
     ApplyAdapter,
@@ -623,15 +624,23 @@ def _refused_site(observed: object, record: RunRecord) -> ApplyOutcome | None:
     the park, taken from the browser's record and never from the model's words (S3). It
     replaces only a park that says the run could not go on (sign-in, unsure, stuck);
     one that waits on the member (a question, a sensitive field, a check) comes first,
-    so a refused side link never hides the real reason."""
+    so a refused side link never hides the real reason. A refused bot-check host is the
+    engine's own bot wall (seen live: ``validate.perfdrive.com`` parked as a site to
+    allow), and it also replaces the model's word for a wall (S3), so the cool-down
+    tries the job again."""
     if not isinstance(observed, RefusedNavigations):
         return None
-    if any(
-        park.question is not None or park.reason not in _SITE_PARK_REPLACES for park in record.parks
+    reasons = {park.reason for park in record.parks}
+    if any(park.question is not None for park in record.parks) or not (
+        reasons <= _SITE_PARK_REPLACES | _WALLS
     ):
         return None
     for host in reversed(observed.refused_hosts):
-        if approvable_domain(host) is None:
+        if is_bot_wall_host(host):
+            return parked_outcome(
+                ParkReason.BOT_WALL, f"the apply flow went to {host}, a bot check"
+            )
+        if approvable_domain(host) is None or reasons & _WALLS:
             continue
         return ApplyOutcome(
             status=ApplyStatus.PARKED,
@@ -1269,6 +1278,17 @@ class AdapterApplyExecutor:
                     or recorder.submit_status is ApplyStatus.SUBMITTED_UNPLANNED
                 ):
                     return _unplanned(recorder.record)
+                if _closable(outcome) and job.portal is not PortalKind.LINKEDIN:
+                    # BF1, as in tier 2: the page says the posting is closed, so the job
+                    # closes instead of parking. Never on LinkedIn, whose page lists
+                    # other jobs; its adapter reads the job's own card for that.
+                    closed = await recorder.closed_notice(job.portal)
+                    if closed is not None:
+                        return ApplyOutcome(
+                            status=ApplyStatus.CLOSED,
+                            reason=f"the posting page says {closed!r} (BF1)",
+                            evidence=list(outcome.evidence),
+                        )
                 ready = _dry_run_ready(recorder) if job.dry_run else None
                 if ready is not None:
                     # H4/H6: the dry run stopped before sending a step (the adapter saw a

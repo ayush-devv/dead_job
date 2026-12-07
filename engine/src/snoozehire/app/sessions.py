@@ -36,10 +36,12 @@ from snoozehire.browser.services import (
 )
 from snoozehire.browser.session import GatedSession, SessionDeps
 from snoozehire.browser.settings import BrowserMode, BrowserSettings
+from snoozehire.browser.walls import is_bot_wall_host
 from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.errors import (
+    Blocked,
     DomainNotAllowed,
     HeadlessRefused,
     MemberScopeViolation,
@@ -77,8 +79,17 @@ def off_pin_park(host: str) -> Parked:
     approve-once may allow (the employer's tenant on a hiring platform, a domain of its
     own) parks ``site_not_allowed`` naming it, so the member can allow it with one click
     and the opt-in may allow it on its own (ADR-0005). Seen live: a link to the
-    employer's Workday tenant parked as "other" with only "apply by hand". Any other
-    host keeps that park."""
+    employer's Workday tenant parked as "other" with only "apply by hand". A bot-check
+    host is a bot wall (seen live: Radware's ``validate.perfdrive.com`` parked as a site
+    to allow), so the cool-down tries the job again later. Any other host keeps that
+    park."""
+    if is_bot_wall_host(host):
+        return Blocked(
+            ParkReason.BOT_WALL,
+            f"the apply link leads to {host}, a bot check",
+            action="apply by hand or retry later",
+            step="apply",
+        )
     if approvable_domain(host) is not None:
         return Parked(
             ParkReason.SITE_NOT_ALLOWED,

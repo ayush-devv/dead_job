@@ -69,10 +69,21 @@ _SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 _PAYMENT = re.compile(
-    r"\b(card number|credit card|debit card|cvv|cvc|card expiry|upi (id|pin)|payment|"
-    r"application fee|processing fee)\b",
+    r"\b(card number|cvv|cvc|card expiry|upi (id|pin)|"
+    r"(application|processing|registration|training|joining|security|assessment|placement)"
+    r" (fee|deposit)|refundable deposit)\b",
     re.IGNORECASE,
 )
+"""Payment data or a fee: always a hard stop."""
+_PAYMENT_TOPIC = re.compile(r"\b(credit card|debit card|payments?)\b", re.IGNORECASE)
+"""Payment words that are also a field of work: a hard stop unless :data:`_EXPERIENCE`."""
+_EXPERIENCE = re.compile(
+    r"\b(experience[ds]?|worked (on|with)|familiar(ity)?|knowledge of|exposure|expertise|"
+    r"proficien(t|cy))\b",
+    re.IGNORECASE,
+)
+"""A question about the candidate's work (seen live: "Do you have backend engineering
+experience building or integrating payment systems?" parked as a suspected scam)."""
 _ID_UPLOAD = re.compile(
     r"\b(passport|id proof|proof of identity|identity (proof|document)|aadhaa?r|pan card|"
     r"driver'?s? licen[cs]e|government[- ]issued id|photo id|national id|visa copy)\b",
@@ -105,7 +116,7 @@ def question_key(label: str) -> str:
 
 def sensitive_reason(label: str) -> ParkReason | None:
     """BF7/S4 hard stop for a field label, or None for an ordinary field."""
-    if _PAYMENT.search(label):
+    if _PAYMENT.search(label) or (_PAYMENT_TOPIC.search(label) and not _EXPERIENCE.search(label)):
         return ParkReason.SCAM_SUSPECTED
     if _SENSITIVE.search(label):
         return ParkReason.SENSITIVE_FIELD

@@ -37,7 +37,7 @@ from snoozehire.contracts.errors import (
     FailureKind,
     Parked,
 )
-from snoozehire.contracts.jobs import ApplyRouteKind, JobPosting, ParkReason, PortalKind
+from snoozehire.contracts.jobs import ApplyRouteKind, JobPosting, ParkInfo, ParkReason, PortalKind
 from snoozehire.contracts.policy import IdempotencyKey, ModuleName, PauseReason
 from snoozehire.contracts.resume import OutputFormat, ResumeArtifact, ScreeningQuestion
 from snoozehire.contracts.tools import (
@@ -849,6 +849,30 @@ async def test_a_page_that_says_the_job_is_closed_ends_the_run_closed(job: Apply
     outcome = await t2.executor.apply(job, driver=t2.driver(GET_JOB, OBSERVE, park))
     assert outcome.status is ApplyStatus.CLOSED
     assert "no longer accepting applications" in outcome.reason
+
+
+@pytest.mark.parametrize(
+    ("portal", "closed"), [(PortalKind.TESTBED, True), (PortalKind.LINKEDIN, False)]
+)
+async def test_tier1_a_page_that_says_the_job_is_closed_ends_the_run_closed(
+    job: ApplyJob, portal: PortalKind, closed: bool
+) -> None:
+    """BF1 in tier 1 as in tier 2: an adapter that could not go on, on a page that says
+    the job is closed, closes it. Never on LinkedIn, whose page lists other jobs (its
+    adapter reads the job's own card)."""
+    stuck = ParkInfo(reason=ParkReason.SELECTOR_BROKEN, detail="no Next or Submit control")
+    executor = AdapterApplyExecutor(
+        [FakeAdapter(fill=FillReport(park=stuck))],
+        FakeSessions(lambda j: _ClosedPage(j.member_id, j.opportunity_id)),
+        lambda member: StaticAnswerProvider({}),
+        InMemoryPolicy(),
+    )
+    outcome = await executor.apply(job.model_copy(update={"portal": portal}), driver=NO_DRIVER)
+    if closed:
+        assert outcome.status is ApplyStatus.CLOSED
+        assert "no longer accepting applications" in outcome.reason
+    else:
+        assert outcome.status is ApplyStatus.PARKED
 
 
 class _VisibleSessions(FakeSessions):

@@ -26,6 +26,8 @@ from snoozehire.contracts.connectors import MailMessage
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
 from snoozehire.contracts.jobs import (
     LifecycleState,
+    ParkInfo,
+    ParkReason,
     ScreenCode,
     ScreeningDecision,
     ScreeningReason,
@@ -476,3 +478,35 @@ async def test_a_job_the_member_skipped_or_a_scam_is_never_screened_again(
     assert scam.id not in seen
     assert report.rescreened == 0
     assert not any("/4000000003" in url for url in world.fetcher.calls)
+
+
+async def test_a_job_parked_as_location_unknown_is_screened_again_once(world: World) -> None:
+    """Seen live: jobs the screener parked as location unknown stayed parked after the
+    rule that decides them was fixed, since only a job a search shows again was screened
+    again. Each run screens them again on the stored posting; a decision that no longer
+    parks is recorded and the park cleared. A park an apply run made is never touched."""
+    await world.runner(InMemoryPolicy()).run(world.config, now=NOW)
+    opps = {o.posting.title: o for o in await world.store.list_for_member("asha", limit=1000)}
+    screener_park, run_park = opps["Backend Engineer II"], opps["Software Engineer, Python"]
+    for opp, step in ((screener_park, "screening"), (run_park, "apply")):
+        park = ParkInfo(reason=ParkReason.LOCATION_UNKNOWN, detail="location unknown", step=step)
+        await world.store.record_screening(
+            "asha",
+            opp.id,
+            ScreeningDecision(
+                eligible=False,
+                outcome=LifecycleState.SCREENED_SKIPPED,
+                reasons=[ScreeningReason(code=ScreenCode.LOCATION_UNKNOWN, detail="unknown")],
+                park=park,
+            ),
+        )
+    report = await world.runner(InMemoryPolicy()).run(world.config, now=NOW + timedelta(hours=1))
+    again = await world.store.get("asha", screener_park.id)
+    assert again is not None
+    assert again.state is LifecycleState.SCREENED_ELIGIBLE
+    assert not again.is_parked
+    assert report.rescreened >= 1
+    untouched = await world.store.get("asha", run_park.id)
+    assert untouched is not None
+    assert untouched.state is LifecycleState.SCREENED_SKIPPED
+    assert untouched.is_parked

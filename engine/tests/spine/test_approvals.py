@@ -390,3 +390,24 @@ def test_approving_a_platform_tenant_keeps_the_exact_host() -> None:
     assert approvable_domain("career2.sapsf.com") == "career2.sapsf.com"
     assert approvable_domain("acme.taleo.net") == "acme.taleo.net"
     assert approvable_domain("login.example.dev") == "example.dev"  # one owner's domain
+
+
+def test_a_refused_bot_check_host_is_the_engines_bot_wall() -> None:
+    """Seen live: a careers page redirected to Radware's validate.perfdrive.com and the
+    job parked as a site to allow. It is a bot wall the engine met, which also replaces
+    the model's (unverified) word for one, so the cool-down retries the job."""
+    for model_park in (ParkReason.STUCK, ParkReason.BOT_WALL):
+        record = RunRecord()
+        record.parks.append(ParkJobInput(reason=model_park, detail="a bot check page"))
+        outcome = _outcome([IDP_HOST, "validate.perfdrive.com"], record)
+        assert outcome.park is not None
+        assert outcome.park.reason is ParkReason.BOT_WALL
+        assert outcome.park.host is None
+        assert "validate.perfdrive.com" in outcome.park.detail
+    # A model's wall still outranks an ordinary site to allow (unchanged).
+    walled = RunRecord()
+    walled.parks.append(ParkJobInput(reason=ParkReason.BOT_WALL, detail="Cloudflare check"))
+    outcome = _outcome([IDP_HOST], walled)
+    assert outcome.park is not None
+    assert outcome.park.reason is ParkReason.BOT_WALL
+    assert outcome.park.host is None

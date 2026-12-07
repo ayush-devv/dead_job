@@ -419,3 +419,66 @@ async def test_a_daily_budget_park_waits_while_today_s_linkedin_budget_is_low(
 
     _linkedin_used(h, 0.0)
     assert await heal_parked(h.services(), "asha") == [opp.id]
+
+
+async def test_a_hard_stop_the_rules_no_longer_make_is_retried(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    """Seen live: an experience question about payment systems parked as a suspected
+    scam. The engine's own hard stop on a label the rules now pass is retried; one they
+    still stop on, and a model's report, stay."""
+    question = "Do you have experience building or integrating payment systems?"
+    cleared = await _park(
+        h,
+        _posting(sample_posting, 1),
+        ParkReason.SCAM_SUSPECTED,
+        version=_V2,
+        detail=f"sensitive field: {question}",
+    )
+    still = await _park(
+        h,
+        _posting(sample_posting, 2),
+        ParkReason.SCAM_SUSPECTED,
+        version=_V2,
+        detail="sensitive field: Card number",
+    )
+    reported = await _park(
+        h,
+        _posting(sample_posting, 3),
+        ParkReason.SENSITIVE_FIELD,
+        version=_V2,
+        detail=f"Unverified report from the apply run: sensitive field: {question}",
+    )
+
+    assert await heal_parked(h.services(), "asha") == [cleared]
+    assert (await h.state(cleared)).parked is None
+    assert (await h.state(still)).parked is not None
+    assert (await h.state(reported)).parked is not None
+
+
+async def test_a_bot_check_parked_as_a_site_to_allow_becomes_a_bot_wall(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    """Seen live: validate.perfdrive.com (a bot check) parked as site_not_allowed, which
+    nothing retries. It is re-parked as a bot wall for the cool-down; a real site to
+    allow stays."""
+    wall = await _posting_parked_on(h, _posting(sample_posting, 1), "validate.perfdrive.com")
+    site = await _posting_parked_on(h, _posting(sample_posting, 2), "login.example-idp.com")
+
+    assert await heal_parked(h.services(), "asha") == [wall]
+    after = await h.state(wall)
+    assert after.parked is not None
+    assert after.parked.reason is ParkReason.BOT_WALL
+    assert after.parked.host is None
+    kept = await h.state(site)
+    assert kept.parked is not None
+    assert kept.parked.reason is ParkReason.SITE_NOT_ALLOWED
+
+
+async def _posting_parked_on(h: Harness, posting: JobPosting, host: str) -> str:
+    opp = await h.eligible(posting)
+    info = ParkInfo(
+        reason=ParkReason.SITE_NOT_ALLOWED, detail=f"leads to {host}", step="apply", host=host
+    )
+    await h.store.park("asha", opp.id, info)
+    return opp.id

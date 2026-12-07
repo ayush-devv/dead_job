@@ -36,7 +36,9 @@ from snoozehire.contracts.jobs import (
     LifecycleState,
     Opportunity,
     OpportunityStore,
+    ParkReason,
     ScreenCode,
+    ScreeningDecision,
 )
 from snoozehire.contracts.policy import PolicyService
 from snoozehire.screening.history import ApplicationHistory
@@ -49,6 +51,9 @@ from .pages import build_queries
 from .registry import SourceRegistry
 
 __all__ = ["DiscoveryReport", "DiscoveryRunner", "SourceRun"]
+
+_SCREENING_STEP = "screening"
+"""The step of a park the screener made (never one an apply run made)."""
 
 
 class SourceRun(BaseModel):
@@ -164,6 +169,7 @@ class DiscoveryRunner:
         existing = await self._existing(member)
         index = ExistingIndex(existing)
         history = ApplicationHistory.from_opportunities(existing)
+        await self._rescreen_parked(existing, ctx, index, history, report)
         collected = await self._discover(queries or build_queries(config), ctx, report)
         batch = dedupe(collected)
         report.found, report.unique = len(collected), len(batch)
@@ -315,6 +321,57 @@ class DiscoveryRunner:
         )
         if decision.outcome is LifecycleState.SCREENED_SKIPPED and filled is None:
             return open_
+        await self._record_again(opp, decision, ctx, index, history, report, filled=filled)
+        return open_
+
+    async def _rescreen_parked(
+        self,
+        existing: Sequence[Opportunity],
+        ctx: SourceContext,
+        index: ExistingIndex,
+        history: ApplicationHistory,
+        report: DiscoveryReport,
+    ) -> None:
+        """Screen the jobs the screener parked as location unknown again, on their stored
+        posting (no page is opened): a fixed rule may decide them now (seen live: "Remote"
+        with no country and "Maharashtra, India" with no city stayed parked for good, since
+        only a job a search shows again was screened again). A job that would park the
+        same way is left as it is; any other decision is recorded and the park cleared."""
+        for opp in existing:
+            park = opp.parked
+            if (
+                opp.state is not LifecycleState.SCREENED_SKIPPED
+                or park is None
+                or park.reason is not ParkReason.LOCATION_UNKNOWN
+                or park.step != _SCREENING_STEP
+            ):
+                continue
+            decision = self._screener.screen(
+                opp.posting,
+                history=history,
+                observations=observe(opp.posting, now=ctx.now),
+                now=ctx.now,
+                exclude_id=opp.id,
+            )
+            if decision.park is not None:
+                continue
+            await self._store.unpark(
+                ctx.member_id, opp.id, resolution=f"screened again: {decision.outcome.value}"
+            )
+            await self._record_again(opp, decision, ctx, index, history, report)
+
+    async def _record_again(
+        self,
+        opp: Opportunity,
+        decision: ScreeningDecision,
+        ctx: SourceContext,
+        index: ExistingIndex,
+        history: ApplicationHistory,
+        report: DiscoveryReport,
+        *,
+        filled: JobPosting | None = None,
+    ) -> None:
+        """Record a decision for a job screened again, and count it."""
         opp = await self._store.record_screening(ctx.member_id, opp.id, decision, filled=filled)
         index.add(opp)
         history.add(opp)
@@ -325,7 +382,6 @@ class DiscoveryRunner:
                 self._on_new(ctx.member_id, opp.id)
         elif decision.outcome is LifecycleState.SCREENED_CLOSED:
             report.closed += 1
-        return open_
 
     async def _store_and_screen(
         self,

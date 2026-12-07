@@ -16,7 +16,7 @@ from snoozehire.contracts.tools import ParkJobInput
 from snoozehire.engine_version import current_engine_version
 from snoozehire.mcp.runs import RunRecord
 from snoozehire.spine.apply import MODEL_REPORT_LABEL, outcome_from_run
-from snoozehire.spine.dead_posting import dead_posting_phrase
+from snoozehire.spine.dead_posting import closing_note, dead_posting_phrase
 from snoozehire.spine.workflow import JobRunStatus, JobWorkflow
 from tests.spine.harness import Harness
 
@@ -38,6 +38,8 @@ from tests.spine.harness import Harness
         "Job not found",
         "The requisition has been closed",
         "This job is closed",
+        # The LinkedIn adapter's own park for a closed posting (closed at record time).
+        "LinkedIn shows the job as no longer accepting applications",
         MODEL_REPORT_LABEL + "the posting page says the job has expired",
         # Seen live in model reports, left parked as "other":
         MODEL_REPORT_LABEL + 'The apply URL returns a 404 ("The page you are looking for no '
@@ -208,3 +210,44 @@ async def test_form_text_and_member_parks_stay_parked(
     assert after.parked.reason is reason
     assert after.state is not LifecycleState.SCREENED_CLOSED
     assert after.parked.engine_version == current_engine_version()  # BF6: retried on a change
+
+
+_WRONG_JOB_REPORT = (
+    MODEL_REPORT_LABEL + 'The Apply link on the Example Bank page for "Full stack Engineer" '
+    '(job 70001) led to Workday requisition R0000001, "Data Engineer" in Pune. That is a '
+    "different role from the one the member chose, so I stopped before filling anything."
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _WRONG_JOB_REPORT,
+        MODEL_REPORT_LABEL + "The apply button leads to a different position at the company",
+        MODEL_REPORT_LABEL + "The application URL redirects to another job",
+    ],
+)
+def test_an_apply_link_to_a_different_job_closes_with_its_own_note(text: str) -> None:
+    phrase = dead_posting_phrase(text)
+    assert phrase is not None
+    note = closing_note(text, phrase)
+    assert note.startswith("the apply link leads to a different job: the apply run reported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not sure how to answer: Have you applied for a different role with us before?",
+        "not sure how to answer: Is this a different position from your current one?",
+        "not sure how to answer: Would you consider another role at the company?",
+        "not sure how to answer: If this is a different role than your current one, explain",
+        # A question the run asks is form text, even after its report.
+        MODEL_REPORT_LABEL + "need an answer | question: If this is a different role, why?",
+    ],
+)
+def test_form_questions_about_other_roles_do_not_close(text: str) -> None:
+    assert dead_posting_phrase(text) is None
+
+
+def test_a_dead_posting_keeps_its_note() -> None:
+    assert closing_note("This job has expired", "job has expired").startswith("dead posting")

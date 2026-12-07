@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
@@ -526,6 +526,16 @@ class LocationResolver:
                 keys.add(fold(name))
         return frozenset(keys)
 
+    def regions_of(self, names: Iterable[str]) -> frozenset[str]:
+        """Folded states or provinces the given target cities lie in ("Pune" ->
+        "maharashtra"), metros expanded."""
+        return frozenset(
+            fold(entry.region)
+            for key in self.target_cities(names)
+            for entry in self.table.cities(key)
+            if entry.region
+        )
+
     def countries_of(self, names: Iterable[str]) -> frozenset[str]:
         """Countries of the given city names (LOC4 default: remote within these)."""
         codes: set[str] = set()
@@ -646,17 +656,41 @@ def _evaluate(loc: Location, targets: _Targets) -> tuple[LocationStatus, ScreenC
 
 
 def _describe(loc: Location) -> str:
-    parts = [p for p in (loc.city, loc.country) if p]
+    parts = [p for p in (loc.city or loc.region, loc.country) if p]
     text = ", ".join(parts) if parts else (loc.raw or "unknown")
     return f"{text} (remote)" if loc.remote else text
 
 
-def _judge(locations: Sequence[Location], targets: _Targets) -> LocationCheck:
+def _settle(
+    loc: Location, targets: _Targets, regions: frozenset[str]
+) -> tuple[LocationStatus, ScreenCode]:
+    """:func:`_evaluate`, deciding the last unknowns once the JD said nothing either
+    (LOC5). Seen live: "Remote" with no country, and "Maharashtra, India" with no city,
+    sat parked as location unknown. A remote job that names no country does not rule the
+    member's country out; a state with one of the member's cities in it matches, one
+    without any does not."""
+    status, code = _evaluate(loc, targets)
+    if status is not LocationStatus.UNKNOWN:
+        return status, code
+    if loc.remote and loc.country is None:
+        return LocationStatus.MATCH, ScreenCode.OK
+    if not loc.remote and loc.city is None and loc.region and targets.cities:
+        if fold(loc.region) in regions:
+            return LocationStatus.MATCH, ScreenCode.OK
+        return LocationStatus.MISMATCH, ScreenCode.LOCATION
+    return status, code
+
+
+def _judge(
+    locations: Sequence[Location],
+    targets: _Targets,
+    evaluate: Callable[[Location, _Targets], tuple[LocationStatus, ScreenCode]] = _evaluate,
+) -> LocationCheck:
     matched: list[Location] = []
     unknown: list[Location] = []
     mismatched: list[tuple[Location, ScreenCode]] = []
     for loc in locations:
-        status, code = _evaluate(loc, targets)
+        status, code = evaluate(loc, targets)
         if status is LocationStatus.MATCH:
             matched.append(loc)
         elif status is LocationStatus.UNKNOWN:
@@ -708,8 +742,10 @@ def check_location(
     * Remote locations follow ``config.remote`` (LOC4): ``none`` never matches,
       ``anywhere`` always matches, ``in_country`` matches inside the configured countries,
       or the countries of the configured cities when no countries are given.
-    * When nothing can be decided, the JD ``text`` is read for locations (LOC5); if it
-      is still unknown the result is ``unknown`` and the caller parks or skips.
+    * When nothing can be decided, the JD ``text`` is read for locations (LOC5). If it
+      says nothing either, a remote job naming no country matches and a state with no
+      city matches when one of the member's cities lies in it (:func:`_settle`); what is
+      still unknown is ``unknown`` and the caller parks or skips.
     """
     countries = frozenset(config.countries) or resolver.countries_of(config.cities)
     targets = _Targets(resolver.target_cities(config.cities), countries, config.remote)
@@ -722,20 +758,27 @@ def check_location(
         ]
     known = [loc for loc in normalized if loc.city or loc.country or loc.remote]
     first = _judge(known, targets)
-    if first.status is not LocationStatus.UNKNOWN or not text.strip():
+    if first.status is not LocationStatus.UNKNOWN:
         return first
-    inferred = _infer_from_text(known, text, resolver)
-    if not inferred:
-        return first
-    second = _judge(inferred, targets)
-    if second.status is LocationStatus.UNKNOWN:
+    inferred = _infer_from_text(known, text, resolver) if text.strip() else []
+    second = _judge(inferred, targets) if inferred else first
+    if second.status is not LocationStatus.UNKNOWN:
+        return LocationCheck(
+            second.status,
+            second.matched,
+            second.code,
+            f"{second.detail} (read from the description, LOC5)",
+            inferred=True,
+        )
+    regions = resolver.regions_of(config.cities)
+    third = _judge(known, targets, lambda loc, t: _settle(loc, t, regions))
+    if third.status is LocationStatus.UNKNOWN:
         return first
     return LocationCheck(
-        second.status,
-        second.matched,
-        second.code,
-        f"{second.detail} (read from the description, LOC5)",
-        inferred=True,
+        third.status,
+        third.matched,
+        third.code,
+        f"{third.detail} (nothing narrower in the posting, LOC5)",
     )
 
 
