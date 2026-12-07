@@ -33,10 +33,15 @@ Two kinds of park need no member:
   "position has been filled", a 404...) closes the job (``screened_closed``) with an
   audit note instead of waiting in the member's queue (:mod:`.dead_posting`).
 
+* **Hard stops the engine no longer makes**: a ``scam_suspected`` or ``sensitive_field``
+  park the engine made on a field label (``sensitive field: <label>``) is retried when
+  the current rules no longer stop on that label (seen live: "Do you have experience
+  building payment systems?" was taken for a request for payment data).
+
 Never retried here: ``unconfirmed_submit`` (BF2: the member checks first), CAPTCHA and
 bot walls (the cool-down in :mod:`.cooldown` handles them), sign-ins, codes, a site
-outside the allowed hosts, budgets, suspected scams, questions (:mod:`.revive`), and
-parks the collector made (``step="collector"``: a screening judgment, not a run).
+outside the allowed hosts, budgets, other suspected scams, questions (:mod:`.revive`),
+and parks the collector made (``step="collector"``: a screening judgment, not a run).
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
+from snoozehire.adapters.fields import sensitive_reason
 from snoozehire.browser.linkedin import is_linkedin_host
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.jobs import (
@@ -243,7 +249,9 @@ async def heal_parked(services: JobServices, member_id: MemberId) -> list[Opport
     linkedin_low: bool | None = None  # checked once, when a LinkedIn job is due
     for opp in parked:
         try:
-            if await _close_dead(services, member_id, opp):
+            if await _close_dead(services, member_id, opp) or await _retry_cleared_stop(
+                services, member_id, opp
+            ):
                 settled.append(opp.id)
                 continue
             if _on_linkedin(opp):
@@ -347,6 +355,30 @@ async def _close_dead(services: JobServices, member_id: MemberId, opp: Opportuni
     await services.store.unpark(member_id, opp.id, resolution=f"closed: {note}"[:500])
     await audit_dead_posting(services, member_id, opp.id, phrase, note)
     _log.info("closed %s: dead posting (%s)", opp.id, phrase)
+    return True
+
+
+_HARD_STOPS = frozenset({ParkReason.SCAM_SUSPECTED, ParkReason.SENSITIVE_FIELD})
+_HARD_STOP_PREFIX = "sensitive field: "
+"""The detail of the engine's own BF7 hard stop on a field (``adapters.base``)."""
+
+
+async def _retry_cleared_stop(services: JobServices, member_id: MemberId, opp: Opportunity) -> bool:
+    """Unpark a BF7 hard stop the engine made on a field label that the current rules
+    no longer stop on (the label is the engine's own text, never a model's words)."""
+    info = opp.parked
+    if info is None or not _settleable(opp) or info.reason not in _HARD_STOPS:
+        return False
+    if info.step != "fill" or not info.detail.startswith(_HARD_STOP_PREFIX):
+        return False
+    if sensitive_reason(info.detail.removeprefix(_HARD_STOP_PREFIX)) is not None:
+        return False
+    await services.store.unpark(
+        member_id,
+        opp.id,
+        resolution=f"the field is not a {info.reason.value} under the current rules; retrying",
+    )
+    _log.info("retrying %s: its field is no longer a hard stop", opp.id)
     return True
 
 

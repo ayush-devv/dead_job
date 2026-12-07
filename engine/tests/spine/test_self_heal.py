@@ -419,3 +419,38 @@ async def test_a_daily_budget_park_waits_while_today_s_linkedin_budget_is_low(
 
     _linkedin_used(h, 0.0)
     assert await heal_parked(h.services(), "asha") == [opp.id]
+
+
+async def test_a_hard_stop_the_rules_no_longer_make_is_retried(
+    h: Harness, sample_posting: JobPosting, engine: list[str]
+) -> None:
+    """Seen live: an experience question about payment systems parked as a suspected
+    scam. The engine's own hard stop on a label the rules now pass is retried; one they
+    still stop on, and a model's report, stay."""
+    question = "Do you have experience building or integrating payment systems?"
+    cleared = await _park(
+        h,
+        _posting(sample_posting, 1),
+        ParkReason.SCAM_SUSPECTED,
+        version=_V2,
+        detail=f"sensitive field: {question}",
+    )
+    still = await _park(
+        h,
+        _posting(sample_posting, 2),
+        ParkReason.SCAM_SUSPECTED,
+        version=_V2,
+        detail="sensitive field: Card number",
+    )
+    reported = await _park(
+        h,
+        _posting(sample_posting, 3),
+        ParkReason.SENSITIVE_FIELD,
+        version=_V2,
+        detail=f"Unverified report from the apply run: sensitive field: {question}",
+    )
+
+    assert await heal_parked(h.services(), "asha") == [cleared]
+    assert (await h.state(cleared)).parked is None
+    assert (await h.state(still)).parked is not None
+    assert (await h.state(reported)).parked is not None
