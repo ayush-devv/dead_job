@@ -175,8 +175,12 @@ class EngineRuntime:
 
     async def _on_engage(self, state: KillSwitchState) -> None:
         """An engage in this process: the engine's own listener already revoked the
-        tokens and killed the model runs; cancel the job workflows too."""
-        self._halted[state.member_id or _GLOBAL] = state.changed_at
+        tokens and killed the model runs; cancel the job workflows too. The watcher may
+        have read the stored engage first and halted it already: once is enough."""
+        key = state.member_id or _GLOBAL
+        if self._halted.get(key) == state.changed_at:
+            return
+        self._halted[key] = state.changed_at
         self._last_cancelled = await self._cancel_workflows(state)
 
     async def _cancel_workflows(self, state: KillSwitchState) -> int:

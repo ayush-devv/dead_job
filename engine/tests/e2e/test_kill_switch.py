@@ -212,3 +212,36 @@ async def test_every_engage_cancels_the_members_job_workflows(
         await runtime.stop_kill_switch_watch()
         await runtime.stop_maintenance()
         await runtime.spine.stop()  # the fixture closes the engine
+
+
+@pytest.mark.slow
+async def test_an_engage_the_watcher_halted_first_is_not_halted_again(
+    engine: tuple[Engine, BlockingClaude], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen under load: the watcher read a stored engage before this process's listener
+    ran, and the listener then halted the same engage a second time."""
+    built, _ = engine
+    runtime = EngineRuntime(built, members=_members, kill_switch_poll_s=3600)
+    halts: list[tuple[MemberId | None, str]] = []
+    real_halt = runtime.spine.halt
+
+    async def spy(member_id: MemberId | None, reason: str) -> int:
+        halts.append((member_id, reason))
+        return await real_halt(member_id, reason)
+
+    monkeypatch.setattr(runtime.spine, "halt", spy)
+    await runtime.start()
+    try:
+        other = Database.for_sqlite_file(tmp_path / "data" / "snoozehire.db")
+        try:
+            await SqlKillSwitch(other).engage(member_id=MEMBER, reason="console", actor="x")
+        finally:
+            await other.dispose()
+        [acted] = await runtime.check_kill_switch()  # the watcher's poll comes first
+        await runtime._on_engage(acted)  # pyright: ignore[reportPrivateUsage]  # then the listener
+
+        assert halts == [(MEMBER, "console")]
+    finally:
+        await runtime.stop_kill_switch_watch()
+        await runtime.stop_maintenance()
+        await runtime.spine.stop()
