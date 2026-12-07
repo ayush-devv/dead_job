@@ -186,7 +186,9 @@ def _label_by_ids(soup: BeautifulSoup, ids: str) -> str:
 
 
 def _own_label(soup: BeautifulSoup, tag: Tag, *, hints: bool = True) -> str:
-    """A field's own label; with ``hints``, its placeholder or title when it has none."""
+    """A field's own label; with ``hints``, its placeholder or title when it has none.
+    An empty ``<label for>`` (LinkedIn's late-2026 boxes, seen live) is no label: the
+    wrapping label or the hints are read instead."""
     labelled = attr(tag, "aria-labelledby")
     if labelled:
         text = _label_by_ids(soup, labelled)
@@ -197,7 +199,7 @@ def _own_label(soup: BeautifulSoup, tag: Tag, *, hints: bool = True) -> str:
     tag_id = attr(tag, "id")
     if tag_id:
         label = soup.find("label", attrs={"for": tag_id})
-        if isinstance(label, Tag):
+        if isinstance(label, Tag) and text_of(label):
             return text_of(label)
     wrapper = tag.find_parent("label")
     if isinstance(wrapper, Tag):
@@ -426,10 +428,13 @@ def _option_label(soup: BeautifulSoup, radio: Tag, question: str) -> str:
 
 
 def _starred(soup: BeautifulSoup, label: str) -> bool:
-    """True when the page shows ``label`` followed by an asterisk (a required question)."""
+    """True when the page shows ``label`` followed by an asterisk (a required question).
+    Spacing is compared collapsed: a question written over two lines (an aria-label with
+    a line break) still matches the page text."""
+    label = _SPACE.sub(" ", label).strip()
     if not label:
         return False
-    page = text_of(soup.body) if isinstance(soup.body, Tag) else soup.get_text(" ")
+    page = text_of(soup.body) if isinstance(soup.body, Tag) else _SPACE.sub(" ", soup.get_text(" "))
     return re.search(re.escape(label) + r"\s*\*", page) is not None
 
 

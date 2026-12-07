@@ -589,3 +589,33 @@ async def test_an_unlabelled_checkbox_is_named_by_the_text_beside_it(harness: Ha
     licence = await session.act(ActInput(target="css=#cb181", action=ActAction.CHECK))
     assert licence.refused is GateRefusalCode.UNTRACED_ANSWER, licence
     assert session.untraced_fields == ["I hold a valid driving licence for this country"]
+
+
+async def test_custom_styled_checkboxes_are_in_the_snapshot_and_ticked(harness: Harness) -> None:
+    """Seen live: TurboHire's required privacy box (a transparent MUI input with only a
+    field name, "termsCondition1", and its text in a sibling div) was missing from the
+    snapshot and refused as untraced when clicked at its place. HuntingCube's terms box
+    (an input with no pointer events inside its label) was ticked by a click on the
+    label's centre, which opened the "Terms & Conditions" link and lost the form. Both
+    are checkbox nodes named by their text and are ticked through the box drawn for them;
+    the opt-in beside them stays refused (QA1)."""
+    session = await harness.open("pages/custom_checkboxes.html")
+    session.require_traced_answers(KnownValues())
+    nodes = {n.name: n for n in (await session.observe(ObserveInput())).nodes}
+    terms = nodes["I accept the Terms & Conditions and Privacy Policy"]
+    privacy = nodes["I have read and understood the Testbed Privacy Policy*"]
+    assert (terms.role, privacy.role) == ("checkbox", "checkbox")
+    for node in (terms, privacy):
+        out = await session.act(ActInput(target=node.ref, action=ActAction.CHECK))
+        assert out.ok, out
+    assert await session.page.is_checked("#accept")
+    assert await session.page.is_checked("input[name=termsCondition1]")
+    assert await session.page.evaluate("window.linkOpened") == []
+    assert session.page.url.endswith("/pages/custom_checkboxes.html")
+    save = nodes["Save this response & Unlock 1-Click Apply"]
+    refused = await session.act(ActInput(target=save.ref, action=ActAction.CHECK))
+    assert refused.refused is GateRefusalCode.UNTRACED_ANSWER, refused
+    assert not await session.page.is_checked("#save")
+    unticked = await session.act(ActInput(target=terms.ref, action=ActAction.UNCHECK))
+    assert unticked.ok, unticked
+    assert not await session.page.is_checked("#accept")

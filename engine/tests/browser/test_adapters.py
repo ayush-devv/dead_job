@@ -248,16 +248,15 @@ async def test_workday_chooser_without_an_account_asks_to_sign_in(harness: Harne
     assert await session.page.evaluate("window.ssoPressed") == []
 
 
-async def test_workday_account_terms_box_is_asked_not_ticked(harness: Harness) -> None:
-    """Seen live: Create Account also needs its own terms box. Without the member's
-    answer the job asks the question; the box is never ticked on its own."""
+async def test_workday_account_terms_box_is_ticked_without_an_answer(harness: Harness) -> None:
+    """Seen live: Create Account also needs its own terms box, and each new wording of it
+    parked the job to ask again. By the member's standing decision (2026-12-04) a required
+    terms box is plain consent: ticked on its own, and the account is made."""
     status, outcome, session = await _workday_with_account(
         harness, "signin=1&create=1&terms=1&overlay=1"
     )
-    assert status is ApplyStatus.PARKED
-    assert outcome.park.reason is ParkReason.NEEDS_ANSWER, outcome
-    assert "terms and conditions" in outcome.park.detail.lower()
-    assert not await session.page.is_checked("#wd-terms")
+    assert status is ApplyStatus.SUBMITTED, outcome
+    assert await session.page.is_checked("#wd-terms")
 
 
 async def test_workday_account_terms_box_uses_the_members_answer(harness: Harness) -> None:

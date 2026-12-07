@@ -14,6 +14,7 @@ from .classify import ElementFacts
 from .walls import PageMarkers
 
 __all__ = [
+    "BOX_TARGETS_JS",
     "CLICK_POINT_JS",
     "COLLECT_JS",
     "FACTS_JS",
@@ -70,6 +71,21 @@ const byIds = (el, ids) => {
 };
 const typeOf = (el) => (el.getAttribute('type') || '').toLowerCase();
 const tagOf = (el) => el.tagName.toLowerCase();
+// A custom-styled checkbox or radio (seen live: MUI on TurboHire, HuntingCube): the input
+// is transparent or takes no pointer events, and a styled box drawn next to it or around
+// it is what a person sees and clicks: its next sibling, else a wrapper (two levels, never
+// past its label), holding no other control and no link.
+const boxOf = (el) => {
+  const lone = (n) => !!n && isVisible(n) && !n.matches('a[href],button') &&
+    !n.querySelector('a[href],button,select,textarea') &&
+    [...n.querySelectorAll('input')].every((i) => i === el);
+  if (lone(el.nextElementSibling)) return el.nextElementSibling;
+  let p = el.parentElement;
+  for (let i = 0; p && i < 2 && tagOf(p) !== 'label'; i++, p = p.parentElement) {
+    if (lone(p)) return p;
+  }
+  return null;
+};
 const accName = (el) => {
   const lb = el.getAttribute('aria-labelledby');
   if (lb) { const t = byIds(el, lb); if (t) return norm(t); }
@@ -86,13 +102,16 @@ const accName = (el) => {
     }
     const wrap = el.closest('label'); if (wrap) return textOf(wrap);
     const host = hostLabel(el); if (host) return host;
-    const own = norm(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '');
-    // A checkbox with no label and a bare id for a name ("172", seen live on Avature):
-    // the text beside it says what it is ("I accept the Candidate Privacy Policy").
-    // Checkboxes only: a radio's own value ("1" on a rating scale) is its name.
-    if (type === 'checkbox' && !/[a-z]/i.test(own)) {
+    const hint = norm(el.getAttribute('placeholder') || el.getAttribute('title') || '');
+    const own = hint || norm(el.getAttribute('name') || '');
+    // A checkbox with no label and only an id for a name ("172" on Avature,
+    // "termsCondition1" on TurboHire, seen live): the text beside it says what it is
+    // ("I accept the Candidate Privacy Policy"), from the nearest wrapper that holds no
+    // other field. Checkboxes only: a radio's own value ("1" on a rating scale) is its name.
+    if (type === 'checkbox' && !/[a-z]/i.test(hint)) {
       let p = el.parentElement;
       for (let i = 0; p && i < 3; i++, p = p.parentElement) {
+        if ([...p.querySelectorAll('input:not([type=hidden]),select,textarea')].some((f) => f !== el)) break;
         const t = textOf(p);
         if (/[a-z]/i.test(t)) return t.length <= 300 ? t : own;
       }
@@ -281,7 +300,11 @@ COLLECT_JS = (
     const tag = tagOf(el); const type = typeOf(el);
     let shown = isVisible(el);
     if (!shown && (type === 'file')) shown = true;
-    if (!shown && ['radio', 'checkbox'].includes(type) && el.labels) shown = [...el.labels].some(isVisible);
+    if (!shown && ['radio', 'checkbox'].includes(type)) {
+      const st = getComputedStyle(el);
+      shown = [...(el.labels || [])].some(isVisible) ||
+        (st.display !== 'none' && st.visibility !== 'hidden' && !!boxOf(el));
+    }
     if (!shown && CONTAINERS.has(role)) shown = el.getClientRects().length > 0;
     if (!shown) continue;
     if (role === 'group' && !el.querySelector('input,select,textarea,button')) continue;
@@ -390,6 +413,34 @@ CLICK_POINT_JS = (
 """Where a click on one element lands: the centre of its visible box (relative to its
 padding box, as Playwright's ``position`` wants it), the gate facts of the element at
 that point (``elementFromPoint``) and of every control inside the element."""
+
+BOX_TARGETS_JS = (
+    "(e) => {"
+    + _HELPERS
+    + r"""
+  if (e.scrollIntoViewIfNeeded) e.scrollIntoViewIfNeeded(true);
+  else e.scrollIntoView({ block: 'center', inline: 'center' });
+  const out = [];
+  const r = e.getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) {
+    const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot) {
+      const d = hit.shadowRoot.elementFromPoint(x, y);
+      if (!d || d === hit) break;
+      hit = d;
+    }
+    if (hit === e) out.push(e);
+  }
+  const box = boxOf(e);
+  if (box) out.push(box);
+  for (const l of (e.labels || [])) if (isVisible(l) && !out.includes(l)) out.push(l);
+  return out;
+}"""
+)
+"""What to click to tick one radio or checkbox input, in order: the input itself when it
+is the element at its own centre, the styled box that stands for it (see ``boxOf``),
+then its visible labels."""
 
 
 @dataclass(frozen=True, slots=True)

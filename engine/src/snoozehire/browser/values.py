@@ -47,9 +47,10 @@ _MIN_TRUNCATION = 20
 _MIN_PHONE_DIGITS = 7
 _MIN_QUESTION_WORDS = 3
 _CONSENT = re.compile(
-    r"\b(i agree|i consent|i accept|i acknowledge|i have read|i certify|i confirm that|"
+    r"\b(i agree|i consent|i accept|i acknowledge|i(?: have|['\u2019]ve) read|i certify|"
+    r"i confirm that|"
     r"i understand|agree to (the|your)|consent to (the|my)|accept (the|your)|"
-    r"privacy (policy|notice|statement)|terms (of|and) (use|service|conditions)|"
+    r"privacy (policy|notice|statement)|terms ?(of|and|&) ?(use|service|conditions)|"
     r"data (protection|processing))\b",
     re.IGNORECASE,
 )

@@ -143,8 +143,13 @@ def _box(label: str, *, required: bool) -> FormField:
         ("Follow Acme Careers Testbed to stay up to date with their page", True),
         ("Save this response for future applications", True),
         ("I have a valid driving licence", True),  # not a consent at all
-        ("I accept the Terms and Conditions", True),  # binding: the member decides
         ("I certify that the information given is true", True),  # opted into, or asked
+        # Terms with more than a notice in them stay the member's to decide.
+        ("I accept the Terms & Conditions and certify my answers are true", True),
+        ("I agree to the Terms of Service, including binding arbitration", True),
+        ("I accept the Terms and Conditions and consent to a background check", True),
+        ("I accept the Terms & Conditions and agree to receive marketing emails", True),
+        ("I accept the Terms & Conditions", False),  # not required: left alone
     ],
 )
 async def test_only_a_required_plain_consent_is_ticked_without_an_answer(
@@ -159,7 +164,19 @@ async def test_only_a_required_plain_consent_is_ticked_without_an_answer(
 
 @pytest.mark.parametrize(
     "label",
-    ["I consent", "I agree to the Privacy Policy", "I acknowledge the data processing notice"],
+    [
+        "I consent",
+        "I agree to the Privacy Policy",
+        "I acknowledge the data processing notice",
+        # The member's standing decision (2026-12-04): terms and privacy boxes are ticked.
+        "I accept the Terms and Conditions",
+        "I accept the Terms & Conditions and Privacy Policy",
+        "I have read and agree to the Terms of Service",
+        "I am 16 or older and have read the Privacy Notice",
+        "I've read the Privacy Statement",
+        "Terms & Conditions",
+        "I willingly accept the Terms and Conditions for submitting an application with Acme.",
+    ],
 )
 async def test_a_required_plain_consent_is_ticked(job: ApplyJob, label: str) -> None:
     session = Pages(["<form></form>"])
