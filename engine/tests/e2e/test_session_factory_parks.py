@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from snoozehire.app.sessions import off_pin_park
+from snoozehire.contracts.errors import Blocked
 from snoozehire.contracts.jobs import ParkReason
 
 
@@ -24,3 +25,11 @@ def test_a_redirect_to_a_host_that_may_never_be_allowed_keeps_the_old_park(host:
     park = off_pin_park(host).info
     assert park.reason is ParkReason.OTHER
     assert park.host is None
+
+
+def test_a_redirect_to_a_bot_check_is_a_bot_wall() -> None:
+    """Seen live: Radware's validate.perfdrive.com parked as a site to allow."""
+    error = off_pin_park("validate.perfdrive.com")
+    assert isinstance(error, Blocked)
+    assert error.info.reason is ParkReason.BOT_WALL
+    assert error.info.host is None

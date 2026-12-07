@@ -37,6 +37,9 @@ Two kinds of park need no member:
   park the engine made on a field label (``sensitive field: <label>``) is retried when
   the current rules no longer stop on that label (seen live: "Do you have experience
   building payment systems?" was taken for a request for payment data).
+* **Bot checks taken for a site to allow**: a ``site_not_allowed`` park whose refused
+  host is a bot check (``validate.perfdrive.com``) is re-parked as a bot wall, so the
+  cool-down retries it.
 
 Never retried here: ``unconfirmed_submit`` (BF2: the member checks first), CAPTCHA and
 bot walls (the cool-down in :mod:`.cooldown` handles them), sign-ins, codes, a site
@@ -58,10 +61,12 @@ from urllib.parse import urlsplit
 
 from snoozehire.adapters.fields import sensitive_reason
 from snoozehire.browser.linkedin import is_linkedin_host
+from snoozehire.browser.walls import is_bot_wall_host
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.jobs import (
     LifecycleState,
     Opportunity,
+    ParkInfo,
     ParkReason,
     PortalKind,
     can_transition,
@@ -249,8 +254,10 @@ async def heal_parked(services: JobServices, member_id: MemberId) -> list[Opport
     linkedin_low: bool | None = None  # checked once, when a LinkedIn job is due
     for opp in parked:
         try:
-            if await _close_dead(services, member_id, opp) or await _retry_cleared_stop(
-                services, member_id, opp
+            if (
+                await _close_dead(services, member_id, opp)
+                or await _retry_cleared_stop(services, member_id, opp)
+                or await _rewall(services, member_id, opp)
             ):
                 settled.append(opp.id)
                 continue
@@ -355,6 +362,29 @@ async def _close_dead(services: JobServices, member_id: MemberId, opp: Opportuni
     await services.store.unpark(member_id, opp.id, resolution=f"closed: {note}"[:500])
     await audit_dead_posting(services, member_id, opp.id, phrase, note)
     _log.info("closed %s: dead posting (%s)", opp.id, phrase)
+    return True
+
+
+async def _rewall(services: JobServices, member_id: MemberId, opp: Opportunity) -> bool:
+    """Re-park as a bot wall a ``site_not_allowed`` park whose refused host (the
+    browser's record, never the model's words) is a bot check, so the cool-down in
+    :mod:`.cooldown` tries the job again (seen live: ``validate.perfdrive.com``)."""
+    info = opp.parked
+    if info is None or not _settleable(opp) or info.reason is not ParkReason.SITE_NOT_ALLOWED:
+        return False
+    if info.host is None or not is_bot_wall_host(info.host):
+        return False
+    await services.store.park(
+        member_id,
+        opp.id,
+        ParkInfo(
+            reason=ParkReason.BOT_WALL,
+            detail=f"the apply link leads to {info.host}, a bot check",
+            action="apply by hand or retry later",
+            step=info.step,
+        ),
+    )
+    _log.info("re-parked %s as a bot wall (%s)", opp.id, info.host)
     return True
 
 

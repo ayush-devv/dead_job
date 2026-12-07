@@ -136,6 +136,17 @@ def detect_wall(
     return None
 
 
+BOT_WALL_HOSTS = ("perfdrive.com",)
+"""Domains that only serve a bot check (Radware's ``validate.perfdrive.com``, seen live):
+an apply link that lands there met a bot wall, not another employer's site."""
+
+
+def is_bot_wall_host(host: str) -> bool:
+    """True when ``host`` is (a subdomain of) one of :data:`BOT_WALL_HOSTS`."""
+    host = host.lower().rstrip(".")
+    return any(host == wall or host.endswith(f".{wall}") for wall in BOT_WALL_HOSTS)
+
+
 def raise_for_wall(signal: WallSignal | None, *, source: str) -> None:
     """Raise the matching park/pause error for ``signal`` (no-op for None)."""
     if signal is None:
