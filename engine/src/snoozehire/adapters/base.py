@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, Protocol, runtime_checkable
 
-from bs4 import Tag
+from bs4 import BeautifulSoup, Tag
 
 from snoozehire.browser.confirm import detect_confirmation
 from snoozehire.browser.hosts import host_matches, host_of
@@ -54,6 +54,7 @@ from .forms import (
     Choice,
     FieldKind,
     FormField,
+    attr,
     css_for,
     find_button,
     is_hidden,
@@ -441,7 +442,15 @@ async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str)
     only once open, so the list is found through the field on every look. False when no
     suggestion matched (the field stays as typed)."""
     wanted = _norm(typed)
-    for _ in range(_SUGGESTION_POLLS):
+    opened = False
+    for poll in range(_SUGGESTION_POLLS):
+        if poll == _SUGGESTION_POLLS // 2 and not opened:
+            # Seen live (Greenhouse's react-select): typing leaves the list shut and the
+            # answer never picked, so required questions stayed empty; a click on the
+            # field opens its list (filtered by what was typed).
+            opened = (
+                await act(ctx, ActInput(target=form_field.selector, action=ActAction.CLICK))
+            ).ok
         soup = soup_of(await ctx.session.html())
         box = owned_list(soup, form_field.selector, form_field.suggestions)
         options = (
@@ -460,8 +469,24 @@ async def _pick_suggestion(ctx: ApplyContext, form_field: FormField, typed: str)
             if chosen is None or not css_for(chosen):
                 return False
             output = await act(ctx, ActInput(target=css_for(chosen), action=ActAction.CLICK))
-            return output.ok
+            if not output.ok or not opened:
+                return output.ok
+            return _shows(soup_of(await ctx.session.html()), form_field.selector, text_of(chosen))
         await asyncio.sleep(_SUGGESTION_WAIT_S)
+    return False
+
+
+def _shows(soup: BeautifulSoup, selector: str, picked: str) -> bool:
+    """True when the field at ``selector`` shows ``picked`` as its value: its own, or the
+    chosen value its control draws next to it (react-select's ``single-value``)."""
+    node = soup.select_one(selector.removeprefix("css="))
+    wanted = _norm(picked)
+    for _ in range(4):
+        if not isinstance(node, Tag):
+            return False
+        if wanted and wanted in _norm(f"{attr(node, 'value')} {text_of(node)}"):
+            return True
+        node = node.parent
     return False
 
 
