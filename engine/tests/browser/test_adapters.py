@@ -86,6 +86,25 @@ async def test_greenhouse_parks_on_unknown_required_question(harness: Harness) -
     assert harness.site.state.posts("/portals/greenhouse/applications") == []
 
 
+async def test_greenhouse_picks_react_select_options(harness: Harness) -> None:
+    """Seen live (Bloomreach on job-boards.greenhouse.io): the answers were typed into
+    react-select questions whose lists stay shut while typing, no option was ever
+    picked, and Submit was refused with the required questions empty."""
+    session = await harness.open(
+        "portals/greenhouse/react_select.html", portal=PortalKind.GREENHOUSE
+    )
+    ctx = ApplyContext(
+        job=session.job,
+        session=session,
+        answers=StaticAnswerProvider(ASHA_ANSWERS),
+        policy=harness.policy,
+    )
+    report = await GreenhouseAdapter().fill(ctx)
+    assert report.ready_to_submit, report
+    assert await session.page.input_value("input[name=location]") == "Pune, Maharashtra, India"
+    assert await session.page.input_value("input[name=question_9001]") == "No"
+
+
 async def test_sensitive_field_is_a_hard_stop(harness: Harness) -> None:
     status, outcome, session = await _run(
         harness,
