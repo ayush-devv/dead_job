@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acme Careers Testbed - Questions</title>
+<!-- The shape of a Greenhouse job board (synthetic): the page scrolls smoothly, and a
+     checkbox question sits far below the fold. -->
+<style>html { scroll-behavior: smooth; } .spacer { height: 3000px; }</style>
+</head>
+<body>
+<form id="application-form">
+<label for="first_name">First Name</label><input id="first_name" name="first_name">
+<div class="spacer"></div>
+<fieldset class="checkbox" id="question_1[]" aria-required="true">
+<legend>How many years of experience you have in total? <span>*</span></legend>
+<div><input type="checkbox" id="question_1[]_1" name="question_1[]" value="1"><label for="question_1[]_1">0-4 years</label></div>
+<div><input type="checkbox" id="question_1[]_2" name="question_1[]" value="2"><label for="question_1[]_2">4-8 years</label></div>
+</fieldset>
+</form>
+</body>
+</html>
