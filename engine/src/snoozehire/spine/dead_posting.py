@@ -11,7 +11,9 @@ Conservative on purpose: a phrase counts only when it is about the job or the pa
 closes a job. A 404 counts only in what a run saw on the page (a park's detail) and
 only next to "error", "HTTP", "status" or "not found": an error message (a failed run,
 the BF9 "last error") may carry a 404 from an API or upload endpoint, not the posting.
-BF1 already closes a posting whose own URL answers 404.
+BF1 already closes a posting whose own URL answers 404. An apply link that leads to a
+different job ("that is a different role") closes the same way, with its own note:
+there is nothing to apply to through it.
 """
 
 from __future__ import annotations
@@ -90,6 +92,21 @@ _STATUS_PATTERNS = tuple(
 )
 """A 404, only as an error: trusted in a park's page report only."""
 
+_WRONG_JOB = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        # Seen live (model report): 'The Apply link ... led to Workday requisition
+        # R0435301, "GCP Data - AI Engineer, AS" in Pune. That is a different role from
+        # the one the member chose'. Nothing to apply to: the posting's link is wrong.
+        rf"\b(?:that|this|it)\s+is\s+(?:a\s+|an\s+)?(?:different|another|unrelated)\s+{_JOB}\b",
+        rf"\b(?:apply|application)\s+(?:link|button|url)\b{_gap(120)}\b(?:led|leads|redirect\w*"
+        rf"|went|goes|points?)\s+to\s+(?:a\s+|an\s+|the\s+)?(?:different|another|unrelated"
+        rf"|wrong)\s+{_JOB}\b",
+    )
+)
+"""The apply link leads to another job than the one chosen: closed like a dead posting,
+with its own note."""
+
 _BF9_PARK = "retried "
 """Prefix of the BF9 park detail ("retried n times; last error: ..."): an error message."""
 
@@ -100,7 +117,8 @@ def dead_posting_phrase(text: str, *, page_report: bool = True) -> str | None:
     counts a 404; neither does a BF9 park's "last error"."""
     body = text.removeprefix(MODEL_REPORT_LABEL)
     status = page_report and not body.startswith(_BF9_PARK)
-    for pattern in (*_PATTERNS, *_STATUS_PATTERNS) if status else _PATTERNS:
+    patterns = (*_PATTERNS, *_WRONG_JOB)
+    for pattern in (*patterns, *_STATUS_PATTERNS) if status else patterns:
         match = pattern.search(body)
         if match:
             return match.group(0)
@@ -110,6 +128,11 @@ def dead_posting_phrase(text: str, *, page_report: bool = True) -> str | None:
 def closing_note(text: str, phrase: str) -> str:
     """The lifecycle note for closing on ``phrase`` found in ``text``: a model's report
     stays labelled as unverified (S3), never shown as the engine's own finding."""
+    what = (
+        "the apply link leads to a different job"
+        if any(p.fullmatch(phrase) for p in _WRONG_JOB)
+        else "dead posting"
+    )
     if text.startswith(MODEL_REPORT_LABEL):
-        return f"dead posting: the apply run reported (unverified): {phrase}"[:500]
-    return f"dead posting, closed by the engine: {phrase}"[:500]
+        return f"{what}: the apply run reported (unverified): {phrase}"[:500]
+    return f"{what}, closed by the engine: {phrase}"[:500]
