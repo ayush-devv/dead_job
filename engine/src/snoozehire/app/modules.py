@@ -96,6 +96,7 @@ from snoozehire.screening.history import ApplicationHistory
 from snoozehire.screening.screener import Screener
 from snoozehire.spine.runtime import ModuleRunner, ScheduledModule
 from snoozehire.spine.todo import DailyTodo
+from snoozehire.store.audit import SqlAuditSink
 from snoozehire.store.db import Database
 from snoozehire.store.repositories import InboxRepository
 
@@ -482,6 +483,7 @@ class EngineModules:
             self._policy,
             MailClassifier(self._driver),
             zone=ZoneInfo(config.timezone or "UTC"),
+            audit=SqlAuditSink(self._db),
         )
         report = await monitor.run(member_id, since=since)
         self._mail_since[member_id] = started - timedelta(hours=1)

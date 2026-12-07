@@ -11,11 +11,17 @@ invitation -> ``interview``, ...). The opportunity moves only when:
 
 :func:`mark_ghosted` moves applications with no signal for ``ghosted_after_days``
 (default 21, E2) to ``ghosted``.
+
+An unconfirmed submit (``unknown``, BF2) that a job email about it shows went out (an
+acknowledgement, a rejection, an interview...) is confirmed first by
+:func:`confirm_submit`, as the member's "it went out" does: the submit key is finished
+as done (R1), the job moves to ``submitted`` and its re-check park is cleared.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -27,7 +33,20 @@ from snoozehire.contracts.jobs import (
     LifecycleState,
     Opportunity,
     OpportunityStore,
+    ParkReason,
     can_transition,
+)
+from snoozehire.contracts.policy import (
+    AuditEvent,
+    AuditSink,
+    BudgetCharge,
+    BudgetKind,
+    IdempotencyKey,
+    ModuleName,
+    PolicyService,
+    SideEffectKind,
+    SideEffectOutcome,
+    SideEffectRequest,
 )
 
 __all__ = [
@@ -35,10 +54,15 @@ __all__ = [
     "GHOSTABLE_STATES",
     "LifecycleRules",
     "apply_event",
+    "confirm_submit",
+    "finish_submit_key",
     "mark_ghosted",
+    "settle_confirmed_parks",
     "should_transition",
     "suggested_state",
 ]
+
+_log = logging.getLogger(__name__)
 
 _S = LifecycleState
 _SUGGESTED: dict[MessageClass, LifecycleState] = {
@@ -122,6 +146,142 @@ async def apply_event(
         )
     except InvalidTransition:
         return None  # the state changed under us; the store refused, nothing to do
+
+
+async def finish_submit_key(
+    policy: PolicyService, opportunity: Opportunity, *, reason: str
+) -> None:
+    """The application went out: finish its grant as ``done`` (R1), or consume the key
+    when none holds it (e.g. a crash before the BF2 backstop recorded the submit)."""
+    member = opportunity.member_id
+    key = IdempotencyKey.for_submit(member, opportunity.id)
+    status = await policy.key_status(member, key)
+    if status == "done":
+        return
+    if status is None:
+        await policy.record_performed(
+            SideEffectRequest(
+                kind=SideEffectKind.SUBMIT_APPLICATION,
+                member_id=member,
+                module=ModuleName.APPLY,
+                opportunity_id=opportunity.id,
+                idempotency_key=key,
+                charges=[BudgetCharge(kind=BudgetKind.APPLICATIONS_PER_DAY)],
+                reason=reason,
+            )
+        )
+        return
+    grant = await policy.authorization_for_key(member, key)
+    if grant is not None:
+        await policy.complete(grant, SideEffectOutcome.DONE)
+
+
+_SUBMIT_GRACE = timedelta(minutes=15)
+"""How long before the move to ``unknown`` a confirming email may have been received:
+the move is recorded after the press and the wait for a confirmation page."""
+
+
+async def _audit(audit: AuditSink | None, event: AuditEvent) -> None:
+    if audit is None:
+        return
+    try:
+        await audit.record(event)
+    except Exception:
+        _log.warning("could not audit %s for %s", event.action, event.target, exc_info=True)
+
+
+async def confirm_submit(
+    store: OpportunityStore,
+    policy: PolicyService,
+    event: InboxEvent,
+    opportunity: Opportunity | None,
+    rules: LifecycleRules = DEFAULT_RULES,
+    *,
+    audit: AuditSink | None = None,
+) -> LifecycleEvent | None:
+    """BF2: an ``unknown`` submit whose job email (acknowledgement, rejection, interview,
+    ...) shows it went out, as confident as :func:`should_transition` asks for that
+    move, is confirmed: its submit key finished as done (R1), the job moved to
+    ``submitted`` (``applied_at`` set) and its re-check park cleared, audited. Only an
+    email received after the submit (within :data:`_SUBMIT_GRACE`): an older one is
+    about an earlier application, not this press. Returns the move, or None."""
+    target = event.suggested_state
+    if (
+        opportunity is None
+        or target is None
+        or opportunity.state is not LifecycleState.UNKNOWN
+        or event.opportunity_id != opportunity.id
+        or not should_transition(opportunity.state, target, event.confidence or 0.0, rules)
+    ):
+        return None
+    history = await store.history(opportunity.member_id, opportunity.id)
+    since = max((e.at for e in history if e.to_state is LifecycleState.UNKNOWN), default=None)
+    if since is not None and event.received_at < since - _SUBMIT_GRACE:
+        return None
+    label = event.classification.value if event.classification else "email"
+    reason = f"a {label} email shows the application went out: {event.subject[:120]}"
+    member = opportunity.member_id
+    await finish_submit_key(policy, opportunity, reason=reason)
+    try:
+        moved = await store.transition(
+            member, opportunity.id, LifecycleState.SUBMITTED, reason=reason, actor=ACTOR
+        )
+    except InvalidTransition:
+        return None
+    if opportunity.is_parked:
+        await store.unpark(member, opportunity.id, resolution="submit confirmed by email")
+    await _audit(
+        audit,
+        AuditEvent(
+            member_id=member,
+            actor=ACTOR,
+            action="mail.submit_confirmed",
+            target=opportunity.id,
+            outcome=LifecycleState.SUBMITTED.value,
+            reason=reason[:500],
+            details={"inbox_event": event.external_id[:200], "classification": label},
+        ),
+    )
+    return moved
+
+
+_MAIL_STATES = frozenset(_SUGGESTED.values())
+
+
+async def settle_confirmed_parks(
+    store: OpportunityStore,
+    policy: PolicyService,
+    opportunities: Sequence[Opportunity],
+    *,
+    audit: AuditSink | None = None,
+) -> list[OpportunityId]:
+    """Clear the BF2 re-check park of jobs a job email already moved past ``unknown``
+    (seen live: an acknowledgement moved an unconfirmed submit to ``acknowledged`` but
+    left it parked for a re-check and its submit key uncertain): the key is finished as
+    done (R1) and the park cleared, audited. Returns the jobs settled."""
+    settled: list[OpportunityId] = []
+    for opp in opportunities:
+        info = opp.parked
+        if opp.state not in _MAIL_STATES or info is None:
+            continue
+        if info.reason is not ParkReason.UNCONFIRMED_SUBMIT:
+            continue
+        reason = f"a job email already moved it to {opp.state.value}: the submit went out"
+        await finish_submit_key(policy, opp, reason=reason)
+        await store.unpark(opp.member_id, opp.id, resolution="submit confirmed by email")
+        await _audit(
+            audit,
+            AuditEvent(
+                member_id=opp.member_id,
+                actor=ACTOR,
+                action="mail.submit_confirmed",
+                target=opp.id,
+                outcome=opp.state.value,
+                reason=reason,
+            ),
+        )
+        settled.append(opp.id)
+    return settled
 
 
 async def mark_ghosted(

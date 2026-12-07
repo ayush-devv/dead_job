@@ -30,16 +30,8 @@ from fastapi.responses import Response
 from snoozehire.adapters.base import needs_answer_question
 from snoozehire.contracts.errors import InvalidTransition, NotFound
 from snoozehire.contracts.jobs import LifecycleState, Opportunity, ParkReason, can_transition
-from snoozehire.contracts.policy import (
-    BudgetCharge,
-    BudgetKind,
-    IdempotencyKey,
-    ModuleName,
-    PolicyService,
-    SideEffectKind,
-    SideEffectOutcome,
-    SideEffectRequest,
-)
+from snoozehire.contracts.policy import IdempotencyKey, PolicyService, SideEffectOutcome
+from snoozehire.mail.lifecycle import finish_submit_key
 from snoozehire.notify.log import CONSOLE_CHANNEL
 from snoozehire.spine.approvals import approvable_domain, approval_site
 from snoozehire.spine.todo import build_todo
@@ -367,7 +359,9 @@ async def _settle(
             await deps.store.unpark(member, opportunity.id, resolution="not submitted")
         await audit(request, principal, "console.attention.not_submitted", target=opportunity.id)
         return f"Released {label}: the next run applies again."
-    await _finish_submit_key(deps.policy, opportunity)
+    await finish_submit_key(
+        deps.policy, opportunity, reason="the member confirmed the application went out"
+    )
     await deps.store.transition(
         member,
         opportunity.id,
@@ -379,32 +373,6 @@ async def _settle(
         await deps.store.unpark(member, opportunity.id, resolution="submit confirmed")
     await audit(request, principal, "console.attention.confirm_submitted", target=opportunity.id)
     return f"Marked {label} as submitted."
-
-
-async def _finish_submit_key(policy: PolicyService, opportunity: Opportunity) -> None:
-    """The application went out: finish its grant as ``done`` (R1), or consume the key
-    when none holds it (e.g. a crash before the BF2 backstop recorded the submit)."""
-    member = opportunity.member_id
-    key = IdempotencyKey.for_submit(member, opportunity.id)
-    status = await policy.key_status(member, key)
-    if status == "done":
-        return
-    if status is None:
-        await policy.record_performed(
-            SideEffectRequest(
-                kind=SideEffectKind.SUBMIT_APPLICATION,
-                member_id=member,
-                module=ModuleName.APPLY,
-                opportunity_id=opportunity.id,
-                idempotency_key=key,
-                charges=[BudgetCharge(kind=BudgetKind.APPLICATIONS_PER_DAY)],
-                reason="the member confirmed the application went out",
-            )
-        )
-        return
-    grant = await policy.authorization_for_key(member, key)
-    if grant is not None:
-        await policy.complete(grant, SideEffectOutcome.DONE)
 
 
 async def _release_submit_key(policy: PolicyService, opportunity: Opportunity) -> None:

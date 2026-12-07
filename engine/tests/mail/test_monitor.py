@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from pydantic import JsonValue
@@ -11,11 +11,24 @@ from pydantic import JsonValue
 from snoozehire.contracts.connectors import ActionItemKind, InboxChannel, MessageClass
 from snoozehire.contracts.driver import FakeDriver, StepKind, StepResult
 from snoozehire.contracts.errors import KillSwitchEngaged, ModulePaused
-from snoozehire.contracts.jobs import LifecycleState, PortalKind
-from snoozehire.contracts.policy import ModuleName, PauseReason
+from snoozehire.contracts.jobs import (
+    LifecycleState,
+    Opportunity,
+    ParkInfo,
+    ParkReason,
+    PortalKind,
+)
+from snoozehire.contracts.policy import (
+    IdempotencyKey,
+    ModuleName,
+    PauseReason,
+    SideEffectKind,
+    SideEffectOutcome,
+    SideEffectRequest,
+)
 from snoozehire.mail.classifier import MailClassifier
 from snoozehire.mail.monitor import InMemoryInboxEventSink, JobMailMonitor
-from tests.contracts.fakes import InMemoryOpportunityStore, InMemoryPolicy
+from tests.contracts.fakes import InMemoryAuditSink, InMemoryOpportunityStore, InMemoryPolicy
 from tests.mail.conftest import NOW, ConnectorFactory
 from tests.mail.fakes import FakeGmail, make_email
 from tests.mail.helpers import posting, submitted
@@ -412,3 +425,115 @@ async def test_action_needed_for_no_job_of_mine_is_not_a_to_do(
         MessageClass.ACTION_NEEDED,  # an ATS writes on a company's behalf: kept
     ]
     assert report.events[0].action_items == []
+
+
+async def _unconfirmed(
+    store: InMemoryOpportunityStore, policy: InMemoryPolicy, company: str, *, at: datetime
+) -> Opportunity:
+    """A job whose Submit was pressed at ``at`` with no confirmation seen (BF2)."""
+    opp = await submitted(store, "asha", posting(company), until=LifecycleState.PREPARED)
+    key = IdempotencyKey.for_submit("asha", opp.id)
+    grant = await policy.authorize(
+        SideEffectRequest(
+            kind=SideEffectKind.SUBMIT_APPLICATION,
+            member_id="asha",
+            module=ModuleName.APPLY,
+            opportunity_id=opp.id,
+            idempotency_key=key,
+        )
+    )
+    await policy.complete(grant, SideEffectOutcome.UNCERTAIN)
+    await store.transition(
+        "asha", opp.id, LifecycleState.UNKNOWN, reason="no confirmation", actor="browser", at=at
+    )
+    info = ParkInfo(reason=ParkReason.UNCONFIRMED_SUBMIT, detail="re-check", step="apply")
+    return await store.park("asha", opp.id, info)
+
+
+async def test_an_email_confirms_an_unconfirmed_submit(
+    gmail: FakeGmail,
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    """Seen live: an acknowledgement moved an unconfirmed submit (``unknown``) straight
+    to ``acknowledged`` but left it parked for a re-check with its submit key uncertain.
+    The email shows it went out: the key is finished as done (R1), the job moves to
+    ``submitted`` and on, the park is cleared, and it is audited."""
+    opp = await _unconfirmed(store, policy, "Globex Labs", at=NOW - timedelta(minutes=30))
+    _deliver(
+        gmail,
+        20,
+        sender="no-reply@greenhouse-mail.io",
+        subject="Thanks for applying to Globex Labs",
+        text="We received your application.",
+    )
+    audit = InMemoryAuditSink()
+    monitor = JobMailMonitor(make_connector(), store, sink, policy, MailClassifier(), audit=audit)
+
+    report = await monitor.run("asha", since=SINCE)
+
+    after = await store.get("asha", opp.id)
+    assert after is not None
+    assert after.state is LifecycleState.ACKNOWLEDGED
+    assert after.parked is None
+    assert after.applied_at is not None
+    assert [t.to_state for t in report.transitions] == [
+        LifecycleState.SUBMITTED,
+        LifecycleState.ACKNOWLEDGED,
+    ]
+    assert await policy.key_status("asha", IdempotencyKey.for_submit("asha", opp.id)) == "done"
+    assert [e.action for e in audit.events] == ["mail.submit_confirmed"]
+
+
+async def test_an_email_from_before_the_submit_does_not_confirm_it(
+    gmail: FakeGmail,
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    """Seen live: an acknowledgement arrived hours before the engine pressed Submit (an
+    earlier application). It says nothing about this press: the job stays unknown for
+    the member to check, and its key stays uncertain."""
+    opp = await _unconfirmed(store, policy, "Globex Labs", at=NOW - timedelta(minutes=5))
+    _deliver(
+        gmail,
+        50,
+        sender="no-reply@greenhouse-mail.io",
+        subject="Thanks for applying to Globex Labs",
+        text="We received your application.",
+    )
+
+    report = await _monitor(make_connector, store, sink, policy).run("asha", since=SINCE)
+
+    after = await store.get("asha", opp.id)
+    assert after is not None
+    assert after.state is LifecycleState.UNKNOWN
+    assert after.parked is not None
+    assert report.transitions == []
+    key = IdempotencyKey.for_submit("asha", opp.id)
+    assert await policy.key_status("asha", key) == "uncertain"
+
+
+async def test_a_job_mail_already_moved_on_is_unparked_and_its_key_finished(
+    make_connector: ConnectorFactory,
+    store: InMemoryOpportunityStore,
+    sink: InMemoryInboxEventSink,
+    policy: InMemoryPolicy,
+) -> None:
+    """The live job an acknowledgement moved before this fix: acknowledged, still
+    parked for a re-check, key uncertain. The next pass settles it."""
+    opp = await _unconfirmed(store, policy, "Initech", at=NOW - timedelta(days=1))
+    await store.transition(
+        "asha", opp.id, LifecycleState.ACKNOWLEDGED, reason="acknowledgement email", actor="mail"
+    )
+
+    await _monitor(make_connector, store, sink, policy).run("asha", since=SINCE)
+
+    after = await store.get("asha", opp.id)
+    assert after is not None
+    assert after.state is LifecycleState.ACKNOWLEDGED
+    assert after.parked is None
+    assert await policy.key_status("asha", IdempotencyKey.for_submit("asha", opp.id)) == "done"
