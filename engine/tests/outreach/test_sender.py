@@ -39,6 +39,7 @@ from snoozehire.outreach.models import (
     Contact,
     MessageClass,
     MessageStatus,
+    OutreachMessage,
     Suppression,
     SuppressionReason,
     VerificationStatus,
@@ -172,6 +173,73 @@ async def test_concurrent_sends_to_one_contact_send_once(
 
     statuses = sorted(r.status.value for r in results)
     assert statuses == ["duplicate"] * 4 + ["sent"]
+    assert len(mail.delivered) == 1
+
+
+class _GatedMail(FakeMailConnector):
+    """Holds each send until ``gate`` opens, so a second send starts mid-delivery."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        super().__init__(clock=clock)
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+
+    async def send(self, message: OutgoingEmail) -> SendResult:
+        self.attempts.append(message)
+        self.started.set()
+        await self.gate.wait()
+        return self.deliver(message)
+
+
+async def test_a_send_started_while_another_is_delivering_is_a_duplicate(
+    make_sender: SenderFactory, setup_contact: Setup, clock: FakeClock
+) -> None:
+    """Seen under load: the second send read the first's ``sending`` row before the lock
+    and was refused as "may have gone out" instead of waiting for it (R1 holds either
+    way; the verdict was wrong)."""
+    opp, contact = await setup_contact()
+    mail = _GatedMail(clock)
+    sender = make_sender(mail=mail)
+
+    first = asyncio.create_task(sender.send(request_for(opp.id, contact)))
+    await mail.started.wait()  # the first send has saved its row as sending
+    second = asyncio.create_task(sender.send(request_for(opp.id, contact)))
+    for _ in range(50):  # let the second reach the send lock
+        await asyncio.sleep(0)
+    mail.gate.set()
+
+    assert (await first).status is SendStatus.SENT
+    assert (await second).status is SendStatus.DUPLICATE
+    assert len(mail.delivered) == 1
+
+
+async def test_a_send_that_read_the_log_before_another_went_out_is_a_duplicate(
+    make_sender: SenderFactory,
+    setup_contact: Setup,
+    outreach_store: OutreachStore,
+    mail: FakeMailConnector,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seen under load: a send read an empty sent log, then a concurrent one went out and
+    moved the opportunity on, so the first's state check refused it ("cannot email in
+    state ...") though the email it was asked to send had gone out: a duplicate."""
+    opp, contact = await setup_contact()
+    sender = make_sender()
+    assert (await sender.send(request_for(opp.id, contact))).status is SendStatus.SENT
+
+    real = outreach_store.get_message
+    stale = [True]
+
+    async def get_message(member_id: str, key: str) -> OutreachMessage | None:
+        if stale:
+            stale.pop()
+            return None  # read before the other send went out
+        return await real(member_id, key)
+
+    monkeypatch.setattr(outreach_store, "get_message", get_message)
+    out = await sender.send(request_for(opp.id, contact))
+
+    assert out.status is SendStatus.DUPLICATE, out
     assert len(mail.delivered) == 1
 
 

@@ -181,13 +181,21 @@ class OutreachSender:
         key = self.key_for(member, request.contact_id, 1 if request.follow_up else 0)
         message_id = self.message_id_for(key)
         # The sent log answers first: an email that already went out is a duplicate,
-        # whatever else changed since (R1).
-        blocked = _sent_log_verdict(await self._store.get_message(member, key.value))
+        # whatever else changed since (R1). A row still ``sending`` may be a concurrent
+        # send in flight, so the re-check under the send lock decides it.
+        existing = await self._store.get_message(member, key.value)
+        in_flight = existing is not None and existing.status is MessageStatus.SENDING
+        blocked = None if in_flight else _sent_log_verdict(existing)
         if blocked is not None:
             return await self._finish(request, message_id, *blocked)
         try:
             plan = await self._plan(request)
         except _Refusal as refusal:
+            # A concurrent send may have gone out meanwhile and moved the opportunity on
+            # (so "wrong state" here): that is a duplicate, not a refusal.
+            late = _sent_log_verdict(await self._store.get_message(member, key.value))
+            if late is not None and late[0] is SendStatus.DUPLICATE:
+                return await self._finish(request, message_id, *late)
             return await self._finish(
                 request, None, SendStatus.REFUSED, refusal.code, refusal.detail
             )
