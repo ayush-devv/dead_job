@@ -1269,6 +1269,17 @@ class AdapterApplyExecutor:
                     or recorder.submit_status is ApplyStatus.SUBMITTED_UNPLANNED
                 ):
                     return _unplanned(recorder.record)
+                if _closable(outcome) and job.portal is not PortalKind.LINKEDIN:
+                    # BF1, as in tier 2: the page says the posting is closed, so the job
+                    # closes instead of parking. Never on LinkedIn, whose page lists
+                    # other jobs; its adapter reads the job's own card for that.
+                    closed = await recorder.closed_notice(job.portal)
+                    if closed is not None:
+                        return ApplyOutcome(
+                            status=ApplyStatus.CLOSED,
+                            reason=f"the posting page says {closed!r} (BF1)",
+                            evidence=list(outcome.evidence),
+                        )
                 ready = _dry_run_ready(recorder) if job.dry_run else None
                 if ready is not None:
                     # H4/H6: the dry run stopped before sending a step (the adapter saw a

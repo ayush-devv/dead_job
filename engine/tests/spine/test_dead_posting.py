@@ -38,6 +38,8 @@ from tests.spine.harness import Harness
         "Job not found",
         "The requisition has been closed",
         "This job is closed",
+        # The LinkedIn adapter's own park for a closed posting (closed at record time).
+        "LinkedIn shows the job as no longer accepting applications",
         MODEL_REPORT_LABEL + "the posting page says the job has expired",
         # Seen live in model reports, left parked as "other":
         MODEL_REPORT_LABEL + 'The apply URL returns a 404 ("The page you are looking for no '
