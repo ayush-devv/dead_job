@@ -243,7 +243,41 @@ def test_countries_only_targets() -> None:
 def test_loc5_unknown_location_is_unknown() -> None:
     assert _check([], PUNE_HYD) == (LocationStatus.UNKNOWN, ScreenCode.LOCATION_UNKNOWN)
     assert _check(["India"], PUNE_HYD)[0] is LocationStatus.UNKNOWN
-    assert _check(["Remote"], PUNE_HYD)[0] is LocationStatus.UNKNOWN
+
+
+def test_loc5_remote_without_a_country_matches() -> None:
+    """Seen live: a "Remote" job naming no country sat parked as location unknown."""
+    assert _check(["Remote"], PUNE_HYD) == (LocationStatus.MATCH, ScreenCode.OK)
+    assert _check([], PUNE_HYD, work_mode=WorkMode.REMOTE)[0] is LocationStatus.MATCH
+    # The description still decides first: a remote job in another country does not.
+    assert _check(["Remote"], PUNE_HYD, text="This role is remote within the United States.") == (
+        LocationStatus.MISMATCH,
+        ScreenCode.REMOTE,
+    )
+    none = LocationConfig(cities=["Pune"], remote=RemoteMode.NONE)
+    assert _check(["Remote"], none) == (LocationStatus.MISMATCH, ScreenCode.REMOTE)
+
+
+def test_loc5_state_without_a_city_matches_when_a_target_city_is_in_it() -> None:
+    """Seen live: "Maharashtra, India (On-site)" (no city) parked though Pune is in it."""
+    result = check_location(
+        [Location(raw="Maharashtra, India (On-site)", region="Maharashtra", country="IN")],
+        work_mode=WorkMode.UNKNOWN,
+        config=PUNE_HYD,
+        resolver=LocationResolver(),
+        text="Location: Onsite/Remote",
+    )
+    assert result.status is LocationStatus.MATCH
+    assert "Maharashtra" in result.detail
+    assert _check(["Maharashtra, India"], PUNE_HYD)[0] is LocationStatus.MATCH
+    assert _check(["Tamil Nadu, India"], PUNE_HYD) == (
+        LocationStatus.MISMATCH,
+        ScreenCode.LOCATION,
+    )
+    # A city named in the description still decides first (LOC5).
+    assert _check(["Maharashtra, India"], PUNE_HYD, text="Join our Mumbai team.")[0] is (
+        LocationStatus.MISMATCH
+    )
 
 
 def test_loc5_location_is_read_from_the_description() -> None:
