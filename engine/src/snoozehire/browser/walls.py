@@ -3,6 +3,12 @@
 Nothing here tries to get around a wall (requirements §5.3): a CAPTCHA or bot wall
 parks the job, an expired session parks it with "sign in again", and a LinkedIn
 warning or restriction page pauses every module that uses the account.
+
+A CAPTCHA on a sign-in or create-account form (the page has a password field, or the
+widget is named for a login or sign-up) is told apart: its park detail starts with
+:data:`FORM_CAPTCHA_PREFIX`. Such a site shows the check to every visitor who signs
+in, so resting never clears it; the engine skips the job instead of retrying it
+(requirements §12, 20 December 2026).
 """
 
 from __future__ import annotations
@@ -16,7 +22,36 @@ from snoozehire.contracts.errors import AccountHealthWarning, Blocked, BudgetExc
 from snoozehire.contracts.jobs import ParkReason
 from snoozehire.contracts.policy import BudgetKind
 
-__all__ = ["PageMarkers", "WallKind", "WallSignal", "detect_wall", "raise_for_wall"]
+__all__ = [
+    "FORM_CAPTCHA_PREFIX",
+    "PageMarkers",
+    "WallKind",
+    "WallSignal",
+    "detect_wall",
+    "is_form_captcha_detail",
+    "raise_for_wall",
+]
+
+FORM_CAPTCHA_PREFIX = "sign-in form: "
+"""Starts the park detail of a CAPTCHA met on a sign-in or create-account form (the
+engine's own text, never a model's: a model's report starts with its own label)."""
+
+_FORM_WIDGET = re.compile(r"log_?in|sign_?(in|up)|regist", re.IGNORECASE)
+"""A CAPTCHA widget named for a login or sign-up form (seen live on ADP:
+``recruitment_login_recaptcha``)."""
+
+_WIDGET_DETAIL = "visible challenge: "
+
+
+def is_form_captcha_detail(detail: str) -> bool:
+    """True for the park detail of a CAPTCHA on a sign-in or create-account form,
+    including one parked before :data:`FORM_CAPTCHA_PREFIX` existed whose widget is
+    named for a login or sign-up (``visible challenge: recruitment_login_recaptcha``)."""
+    if detail.startswith(FORM_CAPTCHA_PREFIX):
+        return True
+    return detail.startswith(_WIDGET_DETAIL) and bool(
+        _FORM_WIDGET.search(detail.removeprefix(_WIDGET_DETAIL))
+    )
 
 
 class WallKind(StrEnum):
@@ -46,6 +81,8 @@ class WallSignal:
 
     kind: WallKind
     detail: str
+    on_form: bool = False
+    """A CAPTCHA on a sign-in or create-account form (see the module docstring)."""
 
 
 _CAPTCHA_TEXT = re.compile(
@@ -120,13 +157,14 @@ def detect_wall(
             return WallSignal(WallKind.SIGN_IN, f"sign-in page {path}")
         if short and markers.password_field and _LINKEDIN_SIGN_IN_TEXT.search(flat):
             return WallSignal(WallKind.SIGN_IN, "LinkedIn sign-in form")
+    on_form = markers.password_field or any(_FORM_WIDGET.search(w) for w in markers.widgets)
     if markers.captcha_widget:
         widget = ", ".join(markers.widgets) or "captcha"
-        return WallSignal(WallKind.CAPTCHA, f"visible challenge: {widget}")
+        return WallSignal(WallKind.CAPTCHA, f"{_WIDGET_DETAIL}{widget}", on_form=on_form)
     if short:
         match = _CAPTCHA_TEXT.search(flat)
         if match:
-            return WallSignal(WallKind.CAPTCHA, match.group(0))
+            return WallSignal(WallKind.CAPTCHA, match.group(0), on_form=on_form)
     if status in {403, 429}:
         return WallSignal(WallKind.BOT_WALL, f"HTTP {status}")
     if short:
@@ -151,10 +189,24 @@ def raise_for_wall(signal: WallSignal | None, *, source: str) -> None:
     """Raise the matching park/pause error for ``signal`` (no-op for None)."""
     if signal is None:
         return
+    if signal.kind is WallKind.CAPTCHA and signal.on_form:
+        raise Blocked(
+            ParkReason.CAPTCHA,
+            f"{FORM_CAPTCHA_PREFIX}{signal.detail}",
+            action="none: the engine skips the job (the site asks every visitor at sign-in)",
+        )
     if signal.kind is WallKind.CAPTCHA:
-        raise Blocked(ParkReason.CAPTCHA, signal.detail, action="solve the CAPTCHA and resume")
+        raise Blocked(
+            ParkReason.CAPTCHA,
+            signal.detail,
+            action="none: the engine retries after a rest, then skips the job",
+        )
     if signal.kind is WallKind.BOT_WALL:
-        raise Blocked(ParkReason.BOT_WALL, signal.detail, action="apply by hand or retry later")
+        raise Blocked(
+            ParkReason.BOT_WALL,
+            signal.detail,
+            action="none: the engine retries after a rest, then skips the job",
+        )
     if signal.kind is WallKind.SIGN_IN:
         raise Parked(ParkReason.SIGN_IN_REQUIRED, signal.detail, action="sign in again")
     if signal.kind is WallKind.DAILY_LIMIT:

@@ -437,8 +437,10 @@ def _strings(value: object) -> list[str]:
     return [str(item) for item in cast("list[object]", value)]
 
 
-_HANDOFF_WALLS = frozenset({WallKind.CAPTCHA, WallKind.BOT_WALL, WallKind.SIGN_IN})
-"""Walls the member can clear in a visible window (never an account warning, S7)."""
+_HANDOFF_WALLS = frozenset({WallKind.SIGN_IN})
+"""Walls the member can clear in a visible window (never an account warning, S7). Never
+a CAPTCHA or bot check (requirements §12, 20 December 2026): the member is not called
+in for one; the job parks at once and the engine retries it later or skips it."""
 _NAUKRI_PAUSES = frozenset({WallKind.CAPTCHA, WallKind.BOT_WALL, WallKind.ACCOUNT_WARNING})
 """Walls on Naukri that pause applying there until the member releases it (S7)."""
 _HANDOFF_POLL_S = 3.0

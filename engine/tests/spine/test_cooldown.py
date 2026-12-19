@@ -3,17 +3,21 @@ engine never solves one (requirements §5.3). Synthetic sites only."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from snoozehire.adapters.base import MODEL_REPORT_LABEL
+from snoozehire.browser.walls import FORM_CAPTCHA_PREFIX
 from snoozehire.contracts.config import CapsConfig, SnoozeHireConfig
 from snoozehire.contracts.jobs import (
     ApplyRoute,
     ApplyRouteKind,
     JobPosting,
+    LifecycleState,
     Opportunity,
     ParkInfo,
     ParkReason,
@@ -21,7 +25,16 @@ from snoozehire.contracts.jobs import (
     SourceRef,
 )
 from snoozehire.contracts.resume import FactBank, Profile
-from snoozehire.spine.cooldown import SiteCooldowns, paced, revive_cooled, site_of
+from snoozehire.spine.cooldown import (
+    SiteCooldowns,
+    engine_handles,
+    paced,
+    revive_cooled,
+    site_of,
+    skip_note,
+    to_skip,
+)
+from snoozehire.spine.runtime import Ticker
 from tests.spine.harness import Harness
 
 T0 = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -37,6 +50,10 @@ def h(
     asha_profile: Profile,
 ) -> Harness:
     return Harness(tmp_path, asha_config, asha_fact_bank, asha_profile)
+
+
+async def _no_submit(member_id: str, opportunity_id: str, *, run_id: str | None = None) -> NoReturn:
+    raise AssertionError("selecting due jobs submits nothing")
 
 
 def _posting(base: JobPosting, url: str, title: str = "Backend Engineer") -> JobPosting:
@@ -187,3 +204,130 @@ async def test_a_rested_site_revives_one_job_a_day_not_one_per_run(
     await paced(book, ready, "asha", CAPS, T0 + timedelta(hours=25))  # it is started
     later = await revive_cooled(book, [two], "asha", CAPS, T0 + timedelta(hours=25, minutes=30))
     assert later == []  # the second waits a day, though apply runs again
+
+
+async def test_a_captcha_on_a_sign_in_form_is_skipped_never_retried(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    """Seen live (m2p, 5 Dec): a sign-in CAPTCHA rested 6 h, was retried and met the same
+    CAPTCHA. A sign-in form shows it to every visitor: the job is skipped, not retried,
+    and it still counts as a strike so the site's other jobs wait."""
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    form = await _parked(
+        h,
+        _posting(sample_posting, f"https://{SITE}/jobs/1"),
+        T0,
+        detail=f"{FORM_CAPTCHA_PREFIX}visible challenge: recruitment_login_recaptcha",
+    )
+    plain = await _parked(
+        h, _posting(sample_posting, "https://jobs.initech.example/jobs/1", "SDE II"), T0
+    )
+    later = T0 + timedelta(days=2)
+    assert await revive_cooled(book, [form, plain], "asha", CAPS, later) == [plain]
+    assert await to_skip(book, [form, plain], "asha", CAPS, later) == [form]
+    assert book.status("asha", SITE, T0 + timedelta(hours=1), CAPS).strikes == 1
+    assert "sign-in" in skip_note(form)
+
+
+async def test_a_site_the_engine_gave_up_on_has_its_jobs_skipped(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    """More checks than rests: the engine gives up on the site and skips its parked
+    CAPTCHA and bot-wall jobs instead of leaving them for the member."""
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    jobs = [
+        await _parked(h, _posting(sample_posting, f"https://{SITE}/jobs/{n}", f"SDE {n}"), T0)
+        for n in range(1, 3)
+    ]
+    wall = await _parked(
+        h,
+        _posting(sample_posting, f"https://{SITE}/jobs/9", "SRE"),
+        T0,
+        reason=ParkReason.BOT_WALL,
+        detail="just a moment",
+    )
+    parked = [*jobs, wall]
+    # Three strikes against two rests (6 h, 24 h): the engine gave up on the site.
+    assert await revive_cooled(book, parked, "asha", CAPS, T0 + timedelta(hours=1)) == []
+    skipped = await to_skip(book, parked, "asha", CAPS, T0 + timedelta(hours=1))
+    assert {o.id for o in skipped} == {o.id for o in parked}
+    assert "after every rest" in skip_note(wall)
+
+
+async def test_an_apply_run_skips_a_sign_in_captcha_job_and_audits_it(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    """End to end through the apply run's job selection: the sign-in CAPTCHA job leaves
+    the member's queue as skipped (unparked, audited); nobody is notified."""
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    form = await _parked(
+        h,
+        _posting(sample_posting, f"https://{SITE}/jobs/1"),
+        T0,
+        detail=f"{FORM_CAPTCHA_PREFIX}Captcha",
+    )
+    h.clock.now = T0 + timedelta(hours=1)
+    services = replace(h.services(), cooldowns=book)
+    due = await Ticker(services, _no_submit).select_due("asha", h.config)
+    assert form.id not in {o.id for o in due}
+    stored = await h.state(form.id)
+    assert stored.state is LifecycleState.SCREENED_SKIPPED
+    assert stored.parked is None
+    (event,) = [e for e in h.audit.events if e.action == "apply.captcha.skipped"]
+    assert event.target == form.id
+    assert h.notifier.sent == []
+
+
+async def test_nothing_is_skipped_while_the_site_still_has_rests_left(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    one = await _parked(h, _posting(sample_posting, f"https://{SITE}/jobs/1"), T0)
+    assert await to_skip(book, [one], "asha", CAPS, T0 + timedelta(hours=1)) == []
+
+
+async def test_a_wall_only_the_model_reported_is_skipped_without_a_strike(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    """Seen live (NatWest, CGI): bot walls only the apply run's model reported were
+    never retried and sat in Needs attention for good. Their own job is skipped; the
+    model's word is never a strike, so the site's other jobs run as before (S3)."""
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    reported = await _parked(
+        h,
+        _posting(sample_posting, f"https://{SITE}/jobs/1"),
+        T0,
+        reason=ParkReason.BOT_WALL,
+        detail=f"{MODEL_REPORT_LABEL}Cloudflare challenge did not clear",
+    )
+    assert await to_skip(book, [reported], "asha", CAPS, T0 + timedelta(hours=1)) == [reported]
+    assert book.status("asha", SITE, T0 + timedelta(hours=1), CAPS).strikes == 0
+    assert "unverified" in skip_note(reported)
+
+
+async def test_an_old_login_widget_park_counts_as_a_sign_in_captcha(
+    h: Harness, sample_posting: JobPosting, tmp_path: Path
+) -> None:
+    """Parks made before the sign-in prefix existed (ADP, 5 Dec) are told apart by the
+    widget's name, so they are skipped, not revived once more."""
+    book = SiteCooldowns(tmp_path / "cooldowns")
+    old = await _parked(
+        h,
+        _posting(sample_posting, f"https://{SITE}/jobs/1"),
+        T0,
+        detail="visible challenge: recruitment_login_recaptcha",
+    )
+    later = T0 + timedelta(days=9)  # its strike has dropped off the window
+    assert await revive_cooled(book, [old], "asha", CAPS, later) == []
+    assert await to_skip(book, [old], "asha", CAPS, later) == [old]
+
+
+async def test_linkedin_and_naukri_checks_still_reach_the_member(
+    h: Harness, sample_posting: JobPosting
+) -> None:
+    linkedin = await _parked(
+        h, _posting(sample_posting, "https://www.linkedin.com/jobs/view/1/"), T0
+    )
+    careers = await _parked(h, _posting(sample_posting, f"https://{SITE}/jobs/1", "SRE"), T0)
+    assert not engine_handles(linkedin)  # S7: the account pause is the member's
+    assert engine_handles(careers)

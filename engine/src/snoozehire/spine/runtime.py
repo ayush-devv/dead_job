@@ -31,10 +31,10 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from snoozehire.contracts._base import MemberId, OpportunityId
 from snoozehire.contracts.config import SnoozeHireConfig
 from snoozehire.contracts.errors import ServiceUnreachable
-from snoozehire.contracts.jobs import LifecycleState, Opportunity
-from snoozehire.contracts.policy import ModuleName
+from snoozehire.contracts.jobs import LifecycleState, Opportunity, can_transition
+from snoozehire.contracts.policy import AuditEvent, ModuleName
 
-from .cooldown import paced, revive_cooled
+from .cooldown import paced, revive_cooled, skip_note, to_skip
 from .lanes import Lane
 from .revive import revive_answerable
 from .self_heal import heal_parked
@@ -517,6 +517,46 @@ class Ticker:
                 )
             except Exception:
                 _log.warning("could not unpark %s after its site rested", opp.id, exc_info=True)
+        try:
+            skipped = await to_skip(cooldowns, parked, member_id, config.caps, self._s.clock())
+        except Exception:
+            _log.warning("could not check the CAPTCHA jobs to skip", exc_info=True)
+            return
+        for opp in skipped:
+            await self._skip_captcha_job(member_id, opp)
+
+    async def _skip_captcha_job(self, member_id: MemberId, opp: Opportunity) -> None:
+        """Skip a CAPTCHA job the member is not called in for (:func:`to_skip`); never
+        raises: a failure leaves it parked."""
+        note = skip_note(opp)
+        try:
+            if not can_transition(opp.state, LifecycleState.SCREENED_SKIPPED):
+                return
+            await self._s.store.transition(
+                member_id, opp.id, LifecycleState.SCREENED_SKIPPED, reason=note, actor="engine"
+            )
+            await self._s.store.unpark(member_id, opp.id, resolution=note)
+        except Exception:
+            _log.warning("could not skip the CAPTCHA job %s", opp.id, exc_info=True)
+            return
+        _log.info("skipped %s: %s", opp.id, note)
+        audit = self._s.audit
+        if audit is None:
+            return
+        try:
+            await audit.record(
+                AuditEvent(
+                    member_id=member_id,
+                    actor="engine",
+                    action="apply.captcha.skipped",
+                    target=opp.id,
+                    outcome=LifecycleState.SCREENED_SKIPPED.value,
+                    reason=note,
+                    details={"park_detail": opp.parked.detail[:200] if opp.parked else ""},
+                )
+            )
+        except Exception:
+            _log.warning("could not audit the skipped CAPTCHA job %s", opp.id, exc_info=True)
 
     async def log_open(
         self, member_id: MemberId, run_id: str, module: ScheduledModule, *, jobs: int | None = None

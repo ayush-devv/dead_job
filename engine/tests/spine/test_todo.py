@@ -47,6 +47,16 @@ async def _seed_all(store: InMemoryOpportunityStore) -> None:
         url="https://careers.globex.example/jobs/1",
         parked=ParkInfo(reason=ParkReason.CAPTCHA, detail="a CAPTCHA"),
     )
+    # LinkedIn's checks pause the member's own account (S7): only those reach the to-do.
+    await seed_async(
+        store,
+        "asha",
+        "SDE IV",
+        "Wayne",
+        state=prepared,
+        url="https://www.linkedin.com/jobs/view/42/",
+        parked=ParkInfo(reason=ParkReason.CAPTCHA, detail="a CAPTCHA"),
+    )
     for title in ("SDE II", "SDE III"):
         await seed_async(
             store,
@@ -86,8 +96,9 @@ async def test_the_todo_groups_only_human_work() -> None:
     store = InMemoryOpportunityStore()
     await _seed_all(store)
     todo = await DailyTodo(store, None).build("asha")
-    assert [i.jobs for i in todo.walls] == [["Globex: SDE I"]]
-    assert todo.walls[0].link == "https://careers.globex.example/jobs/1"
+    # A careers site's CAPTCHA is retried or skipped by the engine: never on the to-do.
+    assert [i.jobs for i in todo.walls] == [["Wayne: SDE IV"]]
+    assert todo.walls[0].link == "https://www.linkedin.com/jobs/view/42/"
     assert len(todo.sign_ins) == 1  # one line per site, both jobs on it
     sign_in = todo.sign_ins[0]
     assert sign_in.site == "initech.wd5.myworkdayjobs.example"
@@ -103,7 +114,8 @@ async def test_the_todo_groups_only_human_work() -> None:
     assert todo.count == 4
     text = todo_text(todo)
     assert "Stark" not in text
-    assert "https://careers.globex.example/jobs/1" in text
+    assert "Globex" not in text
+    assert "https://www.linkedin.com/jobs/view/42/" in text
     assert "snoozehire vault account add initech.wd5.myworkdayjobs.example" in text
 
 

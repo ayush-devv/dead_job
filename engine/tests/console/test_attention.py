@@ -406,15 +406,16 @@ def test_a_question_skipped_on_naukri_is_answered_once_for_next_time(
 
 
 def test_the_daily_todo_is_shown_first(env: Env, laptop: TestClient) -> None:
-    """The morning to-do (spine/todo.py) heads Needs attention: CAPTCHA with its link,
-    sign-in with the exact command."""
+    """The morning to-do (spine/todo.py) heads Needs attention: a LinkedIn CAPTCHA with
+    its link (a careers site's is the engine's to retry or skip), sign-in with the exact
+    command."""
     seed(
         env.store,
         "asha",
         "SDE I",
         "Globex",
         state=LifecycleState.PREPARED,
-        url="https://careers.globex.example/jobs/1",
+        url="https://www.linkedin.com/jobs/view/1/",
         parked=ParkInfo(reason=ParkReason.CAPTCHA, detail="a CAPTCHA"),
     )
     seed(
@@ -429,7 +430,7 @@ def test_the_daily_todo_is_shown_first(env: Env, laptop: TestClient) -> None:
     page = laptop.get("/attention").text
     assert "Your 5-minute to-do" in page
     assert page.index("Your 5-minute to-do") < page.index("Globex · SDE I")
-    assert 'href="https://careers.globex.example/jobs/1"' in page
+    assert 'href="https://www.linkedin.com/jobs/view/1/"' in page
     assert "snoozehire vault account add initech.example --email &lt;your sign-in email&gt;" in page
 
 

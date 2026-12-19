@@ -105,6 +105,7 @@ from .apply import adapter_health, allowed_hosts
 from .approvals import approval_site, auto_allowable
 from .ats_loop import AtsLoop, AtsLoopFailed, AtsLoopInput
 from .attempts import AttemptRecord, RetryPolicy
+from .cooldown import COOLED_REASONS, engine_handles
 from .dead_posting import CLOSABLE_PARKS, closing_note, dead_posting_phrase
 from .self_heal import audit_dead_posting
 from .services import JobServices
@@ -1301,6 +1302,11 @@ class JobWorkflow:
         if info.reason is ParkReason.TOKEN_INVALID:
             await self._s.policy.pause(member_id, None, PauseReason.TOKEN_INVALID, info.detail)
         notifier = self._s.notifier
+        if notifier is not None and info.reason in COOLED_REASONS:
+            # The engine retries or skips a CAPTCHA by itself: no alert for it (§12, 20 Dec)
+            opp = await self._s.store.get(member_id, opportunity_id)
+            if opp is not None and engine_handles(opp):
+                notifier = None
         if notifier is not None:
             await notifier.notify(
                 Notification(

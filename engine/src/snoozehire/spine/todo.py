@@ -1,7 +1,8 @@
 """The member's daily 5-minute to-do: the human-only work, batched (plan item 7).
 
-Some parks only the member can clear: CAPTCHAs and bot walls (never solved by the
-engine, S-series), sign-ins the engine has no account for, submits the engine could not
+Some parks only the member can clear: CAPTCHAs and bot walls on LinkedIn and Naukri
+(never solved by the engine; elsewhere the engine retries or skips them itself and the
+member is not called in, :func:`~.cooldown.engine_handles`), sign-ins the engine has no account for, submits the engine could not
 confirm, and sites outside a job's pinned hosts waiting for approval. Instead of one alert
 per park, the ``human_todo`` schedule (every morning by default) sends **one**
 notification listing them, grouped, and nothing when the list is empty. The console's
@@ -20,6 +21,8 @@ from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.connectors import Notification, NotificationKind, Notifier, Priority
 from snoozehire.contracts.jobs import LifecycleState, Opportunity, OpportunityStore, ParkReason
 from snoozehire.vault.accounts import account_host
+
+from .cooldown import engine_handles
 
 __all__ = ["DailyTodo", "HumanTodo", "TodoItem", "build_todo", "sign_in_command", "todo_text"]
 
@@ -47,7 +50,7 @@ class HumanTodo(BaseModel):
     """The member's human-only work, grouped."""
 
     walls: list[TodoItem] = Field(default_factory=list[TodoItem])
-    """CAPTCHA or bot wall: open the link and apply by hand (one per job)."""
+    """CAPTCHA or bot wall on LinkedIn or Naukri: open the link (one per job)."""
     sign_ins: list[TodoItem] = Field(default_factory=list[TodoItem])
     """A site needs the member's account: one per site, with the command to add it."""
     unconfirmed: list[TodoItem] = Field(default_factory=list[TodoItem])
@@ -114,6 +117,8 @@ def build_todo(
             continue
         host = _host(opp)
         if info.reason in _WALLS:
+            if engine_handles(opp):
+                continue  # retried after a rest or skipped: nothing for the member
             todo.walls.append(TodoItem(site=host, jobs=[_label(opp)], link=_link(opp)))
         elif info.reason in _SIGN_IN and host:
             # Only a missing account has a command; a two-factor stop needs the member

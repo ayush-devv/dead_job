@@ -391,20 +391,39 @@ async def test_parked_outcome_is_stored_and_notified(
 ) -> None:
     opp = await h.eligible(sample_posting)
     h.script_good_run()
-    h.executor.queue(parked_outcome(ParkReason.CAPTCHA, "captcha on the form"))
+    h.executor.queue(parked_outcome(ParkReason.STUCK, "the form did not move on"))
 
     report = await JobWorkflow(h.services()).run("asha", opp.id)
 
     assert report.status is JobRunStatus.PARKED
-    assert report.park_reason is ParkReason.CAPTCHA
+    assert report.park_reason is ParkReason.STUCK
     stored = await h.state(opp.id)
     assert stored.state is LifecycleState.PREPARED
     assert stored.parked is not None
-    assert stored.parked.reason is ParkReason.CAPTCHA
+    assert stored.parked.reason is ParkReason.STUCK
     assert stored.parked.step == "apply"
     (note,) = h.notifier.sent
     assert note.kind is NotificationKind.PARKED
-    assert note.park_reason is ParkReason.CAPTCHA
+    assert note.park_reason is ParkReason.STUCK
+
+
+@pytest.mark.parametrize("reason", [ParkReason.CAPTCHA, ParkReason.BOT_WALL])
+async def test_a_captcha_park_is_stored_but_never_alerted(
+    h: Harness, sample_posting: JobPosting, reason: ParkReason
+) -> None:
+    """The member is not called in for a CAPTCHA (§12, 20 Dec 2026): the park is kept
+    for the cool-down to retry or skip, and no alert goes out."""
+    opp = await h.eligible(sample_posting)
+    h.script_good_run()
+    h.executor.queue(parked_outcome(reason, "captcha on the form"))
+
+    report = await JobWorkflow(h.services()).run("asha", opp.id)
+
+    assert report.park_reason is reason
+    stored = await h.state(opp.id)
+    assert stored.parked is not None
+    assert stored.parked.reason is reason
+    assert h.notifier.sent == []
 
 
 async def test_unknown_outcome_moves_to_unknown_and_parks(
