@@ -8,16 +8,31 @@ site. The engine never solves or gets around one (requirements §5.3); it backs 
 * strike *n* within ``caps.captcha_strike_window_days`` pauses the site for
   ``caps.captcha_cooldown_hours[n-1]`` hours. When the list runs out, the engine stops
   retrying that site: its jobs wait in Needs attention for the member;
-* after the pause, before an apply run, the set-aside job is unparked and runs again,
-  in the visible browser (where the member can solve a check if they happen to be
-  there);
+* after the pause, before an apply run, the set-aside job is unparked and runs again
+  (the member is never called in to solve the check, requirements §12, 20 December
+  2026);
 * while a site has strikes, the engine starts **at most one** of its jobs per
   :data:`STRUCK_SITE_GAP` (a day); while it rests, none. Strikes older than the window
   drop off, and the pace is normal again. The gap is kept by time, not per apply run:
   apply now runs many times a day (after every search that finds jobs).
 
-LinkedIn and Naukri are never cooled down here: a check there pauses applying for the
-member's own account (S7), and only the member releases it.
+Jobs the engine skips instead (:func:`to_skip`, the member's choice of 20 December
+2026: never call them in for a CAPTCHA):
+
+* a CAPTCHA on a sign-in or create-account form (its detail starts with
+  :data:`~snoozehire.browser.walls.FORM_CAPTCHA_PREFIX`): the site shows it to every
+  visitor who signs in, so a rest never clears it. It still counts as a strike, so the
+  site's other jobs wait too;
+* a CAPTCHA or bot-wall job on a site the engine gave up on (more strikes than rests);
+* a CAPTCHA or bot wall only the apply run's model reported. It is never a strike (a
+  model's word does not slow a site, S3), but nothing would ever retry it, so its own
+  job is skipped rather than left for the member.
+
+None of these parks is shown to the member (:func:`engine_handles`): no park alert, no
+line in the daily to-do.
+
+LinkedIn and Naukri are never cooled down or skipped here: a check there pauses
+applying for the member's own account (S7), and only the member releases it.
 
 Kept per member in ``<members root>/<member>/site_cooldowns.json``.
 """
@@ -35,6 +50,7 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from snoozehire.adapters.base import MODEL_REPORT_LABEL
+from snoozehire.browser.walls import is_form_captcha_detail
 from snoozehire.contracts._base import MemberId
 from snoozehire.contracts.config import CapsConfig
 from snoozehire.contracts.jobs import JobPosting, LifecycleState, Opportunity, ParkReason
@@ -45,9 +61,12 @@ __all__ = [
     "STRUCK_SITE_GAP",
     "SiteCooldowns",
     "SiteStatus",
+    "engine_handles",
     "paced",
     "revive_cooled",
     "site_of",
+    "skip_note",
+    "to_skip",
 ]
 
 _log = logging.getLogger(__name__)
@@ -205,25 +224,53 @@ class SiteCooldowns:
         return {host for host, site in self._load(member_id)[0].items() if site.visible}
 
 
-async def revive_cooled(
+def _on_form(opp: Opportunity) -> bool:
+    """A park for a CAPTCHA on a sign-in or create-account form."""
+    info = opp.parked
+    return (
+        info is not None
+        and info.reason is ParkReason.CAPTCHA
+        and is_form_captcha_detail(info.detail)
+    )
+
+
+def _model_reported(opp: Opportunity) -> bool:
+    """A CAPTCHA or bot-wall park only the apply run's model reported."""
+    info = opp.parked
+    return (
+        info is not None
+        and info.reason in COOLED_REASONS
+        and info.detail.startswith(MODEL_REPORT_LABEL)
+    )
+
+
+_SKIPPABLE_STATES = frozenset({LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED})
+
+
+def engine_handles(opp: Opportunity) -> bool:
+    """True for a CAPTCHA or bot-wall park the engine retries or skips by itself (any
+    site but LinkedIn and Naukri, S7): the member is not told about it."""
+    info = opp.parked
+    return info is not None and info.reason in COOLED_REASONS and site_of(opp.posting) is not None
+
+
+async def _struck(
     cooldowns: SiteCooldowns,
     parked: Sequence[Opportunity],
     member_id: MemberId,
     caps: CapsConfig,
     now: datetime,
-) -> list[Opportunity]:
-    """Count new CAPTCHA and bot-wall parks as strikes, and return the parked jobs whose
-    site has rested long enough to try again: one per site (the slower pace). Jobs on a
-    site the engine gave up on stay parked for the member."""
-    ready: list[Opportunity] = []
-    sites_taken: set[str] = set()
+) -> list[tuple[Opportunity, str, SiteStatus]]:
+    """The engine's own CAPTCHA and bot-wall parks on a cooled site, each counted as a
+    strike (once per park), with its site and the site's status now."""
+    struck: list[tuple[Opportunity, str, SiteStatus]] = []
     for opp in parked:
         info = opp.parked
         if info is None or info.reason not in COOLED_REASONS:
             continue
         if info.detail.startswith(MODEL_REPORT_LABEL):
             continue  # only a check the engine itself met (never a model's word, S3)
-        if opp.state not in {LifecycleState.SCREENED_ELIGIBLE, LifecycleState.PREPARED}:
+        if opp.state not in _SKIPPABLE_STATES:
             continue
         site = site_of(opp.posting)
         if site is None:
@@ -232,11 +279,64 @@ async def revive_cooled(
         key = f"{opp.id}@{at.isoformat()}"
         await asyncio.to_thread(cooldowns.strike, member_id, site, at, key)
         status = await asyncio.to_thread(cooldowns.status, member_id, site, now, caps)
+        struck.append((opp, site, status))
+    return struck
+
+
+async def revive_cooled(
+    cooldowns: SiteCooldowns,
+    parked: Sequence[Opportunity],
+    member_id: MemberId,
+    caps: CapsConfig,
+    now: datetime,
+) -> list[Opportunity]:
+    """Count new CAPTCHA and bot-wall parks as strikes, and return the parked jobs whose
+    site has rested long enough to try again: one per site (the slower pace). Never a
+    CAPTCHA on a sign-in form (a rest does not clear it) or a job on a site the engine
+    gave up on: :func:`to_skip` returns those."""
+    ready: list[Opportunity] = []
+    sites_taken: set[str] = set()
+    for opp, site, status in await _struck(cooldowns, parked, member_id, caps, now):
+        if _on_form(opp):
+            continue
         if status.resting(now) or status.waiting_its_turn(now) or site in sites_taken:
             continue
         sites_taken.add(site)
         ready.append(opp)
     return ready
+
+
+async def to_skip(
+    cooldowns: SiteCooldowns,
+    parked: Sequence[Opportunity],
+    member_id: MemberId,
+    caps: CapsConfig,
+    now: datetime,
+) -> list[Opportunity]:
+    """The parked CAPTCHA and bot-wall jobs the engine skips rather than leave for the
+    member: a CAPTCHA on a sign-in form, any on a site the engine gave up on, and one
+    only a model reported. Each engine-met park still counts as a strike first, so the
+    site's other jobs wait."""
+    skip = [
+        opp
+        for opp, _site, status in await _struck(cooldowns, parked, member_id, caps, now)
+        if _on_form(opp) or status.gave_up
+    ]
+    skip += [
+        opp
+        for opp in parked
+        if _model_reported(opp) and opp.state in _SKIPPABLE_STATES and engine_handles(opp)
+    ]
+    return skip
+
+
+def skip_note(opp: Opportunity) -> str:
+    """Why :func:`to_skip` skipped ``opp`` (the lifecycle reason and audit note)."""
+    if _on_form(opp):
+        return "skipped: the site shows a CAPTCHA at sign-in, which the engine never solves"
+    if _model_reported(opp):
+        return "skipped: the apply run reported a CAPTCHA or bot check (unverified)"
+    return "skipped: the site kept showing a CAPTCHA or bot check after every rest"
 
 
 async def paced(

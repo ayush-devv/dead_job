@@ -158,7 +158,7 @@ These are requirements. Each one adds to the FR it lists. We borrow **ideas only
 **Answered (Q2, 28 November 2026): no phased releases.** The whole system in §5.1 is designed and built as one scope: requirements, then architecture, then build.
 
 ### 5.3 Non-goals (confirmed by the user in Q13, 28 November 2026; they protect users and the project)
-- CAPTCHA solving or third-party solver services. A CAPTCHA parks the job for the user.
+- CAPTCHA solving or third-party solver services. A CAPTCHA parks the job; the engine retries it after a rest or skips it, and never asks the user to solve it (change log 20 Dec 2026).
 - Bot-detection evasion: fingerprint spoofing, stealth plugins, proxy rotation, multiple accounts.
 - Bulk scraping of LinkedIn profiles, or importing bought or third-party email lists.
 - Fabricating or "enhancing" resume content.
@@ -217,7 +217,7 @@ These would turn a personal assistant into an abuse tool, put users' accounts at
 | B3 | Create a portal account when needed (on by default since 30 Nov 2026; can be turned off). The password is generated and stored in the OS keychain |
 | B4 | **Email OTP / verification link.** Fetch it only from the expected sender domain, only in a short window after the request, only for the portal open right now, and enter it. `[A]` The OTP goes from the mail connector to the browser without entering the model's context where technically possible |
 | B5 | Sign in to existing portal accounts using credentials from the keychain (on by default since 30 Nov 2026; can be turned off) |
-| B6 | On a CAPTCHA, a 2FA push, or an upload the network blocks: park the job with its reason and prepared materials |
+| B6 | On a CAPTCHA, a 2FA push, or an upload the network blocks: park the job with its reason and prepared materials. A CAPTCHA or bot check never calls the user in: one on a sign-in or create-account form skips the job at once; any other rests and is retried, and once the site runs out of rests its jobs are skipped (change log 20 Dec 2026) |
 
 ### C: Tailor and screen loop
 | ID | Requirement |
@@ -509,5 +509,6 @@ Pre-lock review added these, all consistent with the plan:
 | 29 Nov 2026 | **PV6 added:** evidence retention. Keep confirmation and error screenshots (compressed), gzip saved pages, expire step traces after `[A]` 30 days | PV6 | Sizing §5: about 16 GB a year raw vs about 3 GB with the policy |
 | 30 Nov 2026 | **B3, B5 and H6 changed:** portal sign-in and account creation are **on by default** (they were opt-in). Each can still be turned off; `caps.account_creations_per_day` (default 3) still applies, and account creation verifies through the B4 mailbox flow | B3, B5, H6 | The owner wants careers-portal sign-in and account creation to run automatically after setup |
 | 4 Dec 2026 | **H7 and R4 changed:** when an adapter whose portal is known fails `caps.adapter_failures_before_pause` times in a row, it is marked degraded and only that portal's jobs are held, with a notification; other portals keep applying. One held job is tried per apply run, and its success lifts the hold. An adapter whose portal is unknown still pauses all of apply | H7, R4 | Found live: three Workday failures paused all of apply and left 49 non-Workday jobs waiting |
+| 20 Dec 2026 | **B6, BF5 and §5.3 changed:** the user is never called in for a CAPTCHA or bot check. The BF5 visible-window handoff (alert, then wait for the user to solve it) no longer applies to CAPTCHAs or bot walls. A CAPTCHA on a sign-in or create-account form (a password field on the page, or a widget named for login or sign-up) skips the job at once, since the site shows it to every visitor and a rest never clears it. Any other CAPTCHA or bot wall keeps the cool-down (`caps.captcha_cooldown_hours`); when the site has more strikes than rests, its parked CAPTCHA and bot-wall jobs are skipped instead of waiting for the user. A CAPTCHA or bot wall only the apply run's model reported skips its own job (never a strike). None of these parks sends a park alert or appears in the daily to-do; LinkedIn and Naukri checks are unchanged (S7: they pause the account and reach the user). Solving or getting around a CAPTCHA stays a non-goal | B6, BF5, §5.3 | The owner does not want to be pulled in for CAPTCHAs. Found live: a sign-in CAPTCHA on m2p.darwinbox.in rested 6 h, was retried and met the same CAPTCHA |
 
 **Already settled by the user's plan (28 November 2026):** the product *can* auto-submit, auto-fill email OTPs, auto-email posters who ask for email, let the collector trigger applies, use a configurable persistent page count, and run a max-3 tailor/scan loop with a 90 target.

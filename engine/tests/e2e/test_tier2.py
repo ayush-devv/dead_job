@@ -296,7 +296,7 @@ async def test_tier2_captcha_inside_observe_keeps_the_engine_park_reason(
     assert stored.parked is not None
     assert stored.parked.reason is ParkReason.CAPTCHA  # not low_confidence (BF5, H9)
     # The engine's own finding is kept whole: what to do and where to resume (H9).
-    assert stored.parked.action == "solve the CAPTCHA and resume"
+    assert stored.parked.action == "none: the engine retries after a rest, then skips the job"
     assert stored.parked.step == "apply"
     assert world.accepted() == 0
     key = IdempotencyKey.for_submit(MEMBER, opp.id)

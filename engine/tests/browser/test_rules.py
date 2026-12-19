@@ -37,7 +37,13 @@ from snoozehire.browser.hosts import (
 )
 from snoozehire.browser.interception import is_submission_request
 from snoozehire.browser.services import PASSWORD_LENGTH, new_portal_password
-from snoozehire.browser.walls import PageMarkers, WallKind, detect_wall, raise_for_wall
+from snoozehire.browser.walls import (
+    FORM_CAPTCHA_PREFIX,
+    PageMarkers,
+    WallKind,
+    detect_wall,
+    raise_for_wall,
+)
 from snoozehire.contracts.errors import AccountHealthWarning, Blocked, DomainNotAllowed, Parked
 from snoozehire.contracts.jobs import ParkReason, PortalKind
 
@@ -581,6 +587,37 @@ def test_walls() -> None:
     with pytest.raises(AccountHealthWarning):
         raise_for_wall(li, source="linkedin")
     raise_for_wall(None, source="x")
+
+
+def test_a_captcha_on_a_sign_in_form_is_told_apart() -> None:
+    """A CAPTCHA on a sign-in or create-account form shows to every visitor, so the
+    engine skips the job rather than rest and retry (requirements §12, 20 Dec 2026)."""
+    login_widget = PageMarkers(captcha_widget=True, widgets=("recruitment_login_recaptcha",))
+    password_page = PageMarkers(captcha_widget=True, widgets=("recaptcha",), password_field=True)
+    text_only = PageMarkers(password_field=True)
+    for markers, text in (
+        (login_widget, "Sign in"),
+        (password_page, "Sign in"),
+        (text_only, "Captcha"),
+    ):
+        signal = detect_wall("https://x.test/login", text, markers=markers)
+        assert signal is not None
+        assert signal.kind is WallKind.CAPTCHA
+        assert signal.on_form
+        with pytest.raises(Blocked) as info:
+            raise_for_wall(signal, source="x")
+        assert info.value.reason is ParkReason.CAPTCHA
+        assert info.value.detail.startswith(FORM_CAPTCHA_PREFIX)
+        assert "solve" not in (info.value.action or "")
+    # A challenge on an ordinary page (no password field, no sign-in widget) is not.
+    mid_form = PageMarkers(captcha_widget=True, widgets=("iCIMS_chrome", "hCaptcha-attribution"))
+    signal = detect_wall("https://x.test/apply", "Apply", markers=mid_form)
+    assert signal is not None
+    assert not signal.on_form
+    with pytest.raises(Blocked) as info:
+        raise_for_wall(signal, source="x")
+    assert not info.value.detail.startswith(FORM_CAPTCHA_PREFIX)
+    assert "solve" not in (info.value.action or "")
 
 
 def test_submission_interception_patterns() -> None:
