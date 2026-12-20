@@ -59,7 +59,7 @@ dependencies = [
     # http, browser (ADR-0005, BF1)
     "httpx>=0.28",
     # <1.66: Chrome 161 (Playwright 1.66) is blocked by some managed Macs; 1.65 runs (20 Dec 2026)
-    "playwright>=1.49,<1.66",
+    "playwright>=1.49,<1.67",
     "beautifulsoup4>=4.12",
     "lxml>=5.3",
     "pillow>=11.0",
