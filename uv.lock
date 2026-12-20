@@ -2790,7 +2790,7 @@ requires-dist = [
     { name = "pdfminer-six", specifier = ">=20240706" },
     { name = "pillow", specifier = ">=11.0" },
     { name = "platformdirs", specifier = ">=4.3" },
-    { name = "playwright", specifier = ">=1.49" },
+    { name = "playwright", specifier = ">=1.49,<1.66" },
     { name = "publicsuffixlist", specifier = ">=1.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
