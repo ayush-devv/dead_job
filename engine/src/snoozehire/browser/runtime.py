@@ -114,6 +114,12 @@ class BrowserRuntime:
         window, or it crashed): every new tab would fail, so start a new runtime."""
         return self._closed
 
+    def mark_closed(self) -> None:
+        """Record that the browser is gone though its ``close`` event never came (seen
+        live: Chrome quit and every later tab failed with "Target page, context or
+        browser has been closed"), so the next caller starts a new runtime."""
+        self._closed = True
+
     @property
     def headless(self) -> bool:
         """True when this runtime's browser runs with no window."""

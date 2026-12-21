@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from snoozehire.app import sessions as sessions_module
 from snoozehire.app.sessions import BrowserSessionFactory, SessionServices
 from snoozehire.browser.session import SessionDeps
 from snoozehire.browser.settings import BrowserMode, BrowserSettings
 from snoozehire.contracts.adapters import ApplyJob
-from snoozehire.contracts.errors import HeadlessRefused
+from snoozehire.contracts.errors import AdapterError, FailureKind, HeadlessRefused
 from snoozehire.contracts.jobs import ParkReason
 from tests.browser.helpers import make_job
 from tests.contracts.fakes import InMemoryOpportunityStore, InMemoryPolicy
@@ -43,6 +44,9 @@ class FakeSession:
 class FakeRuntime:
     started: ClassVar[list[FakeRuntime]] = []
     no_display: ClassVar[bool] = False
+    open_errors: ClassVar[list[Exception]] = []
+    """Raised by the next ``open_session`` calls, in order (any runtime)."""
+    start_error: ClassVar[Exception | None] = None
 
     def __init__(self, settings: BrowserSettings, **kwargs: Any) -> None:
         self.settings = settings
@@ -55,6 +59,9 @@ class FakeRuntime:
     def closed(self) -> bool:
         return self.gone
 
+    def mark_closed(self) -> None:
+        self.gone = True
+
     @property
     def headless(self) -> bool:
         return self.settings.headless
@@ -63,6 +70,8 @@ class FakeRuntime:
         return not self.busy
 
     async def start(self) -> None:
+        if FakeRuntime.start_error is not None:
+            raise FakeRuntime.start_error
         if FakeRuntime.no_display and not self.headless:
             msg = "Missing X server or $DISPLAY"
             raise RuntimeError(msg)
@@ -72,6 +81,8 @@ class FakeRuntime:
         self.stopped = True
 
     async def open_session(self, job: ApplyJob, deps: object) -> FakeSession:
+        if FakeRuntime.open_errors:
+            raise FakeRuntime.open_errors.pop(0)
         return FakeSession(self, job, deps)
 
 
@@ -79,6 +90,8 @@ class FakeRuntime:
 def factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BrowserSessionFactory:
     FakeRuntime.started = []
     FakeRuntime.no_display = False
+    FakeRuntime.open_errors = []
+    FakeRuntime.start_error = None
     monkeypatch.setattr(sessions_module, "BrowserRuntime", FakeRuntime)
     settings = BrowserSettings(mode=BrowserMode.EPHEMERAL, headless=True, live=True)
     services = SessionServices(
@@ -283,3 +296,54 @@ async def test_a_member_who_runs_the_visible_browser_gets_an_ordinary_window(
     (runtime,) = FakeRuntime.started
     assert not runtime.headless
     assert not runtime.offscreen
+
+
+GONE = "BrowserContext.new_page: Target page, context or browser has been closed"
+
+
+async def test_a_browser_gone_without_a_close_event_is_started_again_for_the_same_job(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    """Seen live (20 Dec 2026): Chrome quit, its close event never came, and every later
+    job failed opening a tab. The job's tab now opens in a fresh browser."""
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-1")):
+        pass
+    (first,) = FakeRuntime.started
+    FakeRuntime.open_errors = [PlaywrightError(GONE)]
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-2")) as session:
+        assert isinstance(session, FakeSession)
+        assert session.runtime is not first
+    assert first.stopped
+    assert len(FakeRuntime.started) == 2
+
+
+async def test_a_browser_that_keeps_closing_is_a_retriable_failure(
+    factory: BrowserSessionFactory, tmp_path: Path
+) -> None:
+    FakeRuntime.open_errors = [PlaywrightError(GONE), PlaywrightError(GONE)]
+    with pytest.raises(AdapterError) as info:
+        async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-1")):
+            pass
+    assert info.value.kind is FailureKind.RETRIABLE
+    assert "kept closing" in info.value.detail
+
+
+@pytest.mark.parametrize("where", ["start", "tab"])
+async def test_a_browser_failure_before_any_page_is_retriable_not_a_crash(
+    factory: BrowserSessionFactory, tmp_path: Path, where: str
+) -> None:
+    """No page call ran, so nothing can have been submitted: the job is retried later
+    (BF9) instead of being parked as an unconfirmed submit (seen live, 21 Dec 2026)."""
+    timeout = PlaywrightError("BrowserType.launch_persistent_context: Timeout 180000ms exceeded.")
+    if where == "start":
+        FakeRuntime.start_error = timeout
+    else:
+        FakeRuntime.open_errors = [timeout]
+    with pytest.raises(AdapterError) as info:
+        async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-1")):
+            pass
+    assert info.value.kind is FailureKind.RETRIABLE
+    # The failed open is not counted as an open session: the next job is not held back.
+    FakeRuntime.start_error = None
+    async with factory.open(_job(tmp_path, "jobs.initech.example", "opp-2")) as session:
+        assert isinstance(session, FakeSession)

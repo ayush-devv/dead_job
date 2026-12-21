@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from playwright.async_api import Error as PlaywrightError
+
 from snoozehire.browser.evidence import EvidenceStore
 from snoozehire.browser.linkedin import LinkedInMeter, is_linkedin_host
 from snoozehire.browser.naukri import NaukriMeter
@@ -41,11 +43,14 @@ from snoozehire.contracts._base import MemberId, utc_now
 from snoozehire.contracts.adapters import ApplyJob, ApplySession
 from snoozehire.contracts.connectors import MailConnector, Notifier, SecretStore
 from snoozehire.contracts.errors import (
+    AdapterError,
     Blocked,
     DomainNotAllowed,
+    FailureKind,
     HeadlessRefused,
     MemberScopeViolation,
     Parked,
+    SnoozeHireError,
 )
 from snoozehire.contracts.jobs import OpportunityStore, ParkInfo, ParkReason
 from snoozehire.contracts.policy import PolicyService
@@ -62,6 +67,24 @@ _log = logging.getLogger(__name__)
 
 _VISIBLE_POLL_S = 2.0
 """How often a job waiting for the visible window checks whether the browser is free."""
+
+_OPEN_TRIES = 2
+"""Tries to open a job's tab: the second on a fresh browser when the first was gone."""
+
+_BROWSER_GONE = "has been closed"
+"""Playwright's words for a page, context or browser that went away (TargetClosedError:
+"Target page, context or browser has been closed")."""
+
+
+def _browser_gone(exc: BaseException) -> bool:
+    """True when ``exc`` says the browser (or its context) went away."""
+    return isinstance(exc, PlaywrightError) and _BROWSER_GONE in str(exc)
+
+
+def _browser_unavailable(what: str, exc: BaseException) -> AdapterError:
+    """A retriable failure for a browser that could not give the job a tab (BF9)."""
+    detail = f"{what}: {type(exc).__name__}: {str(exc)[:200]}"
+    return AdapterError("browser", FailureKind.RETRIABLE, detail)
 
 
 def _no_mail(member_id: MemberId) -> MailConnector | None:
@@ -414,15 +437,43 @@ class BrowserSessionFactory:
     async def _open_reserved(
         self, job: ApplyJob, *, visible: bool
     ) -> tuple[BrowserRuntime, GatedSession]:
-        """A runtime in the wanted mode and a session on it, counted as open."""
+        """A runtime in the wanted mode and a session on it, counted as open.
+
+        A browser that is gone though it never said so (its tab fails with "has been
+        closed") is marked closed and a fresh one is started for one more try. Any other
+        failure before the session exists (the browser would not start, a tab would not
+        open) is a retriable :class:`AdapterError`, not a crash: no page call has run, so
+        nothing can have been submitted, and the job is retried later instead of being
+        parked as an unconfirmed submit (seen live, 21 Dec 2026: 25 jobs whose browser
+        had quit were parked for a portal re-check)."""
         member = job.member_id
-        runtime = await self._runtime_for(member, visible=visible, reserve=True)
-        try:
-            session = await runtime.open_session(job, self._deps_for(job, runtime))
-        except BaseException:
-            self._release(member)
-            raise
-        return runtime, session
+        for attempt in range(1, _OPEN_TRIES + 1):
+            try:
+                runtime = await self._runtime_for(member, visible=visible, reserve=True)
+            except SnoozeHireError:
+                raise
+            except Exception as exc:
+                raise _browser_unavailable("the browser would not start", exc) from exc
+            try:
+                session = await runtime.open_session(job, self._deps_for(job, runtime))
+            except SnoozeHireError:
+                self._release(member)
+                raise
+            except Exception as exc:
+                self._release(member)
+                if not _browser_gone(exc):
+                    raise _browser_unavailable("the browser would not open a tab", exc) from exc
+                runtime.mark_closed()  # the next _runtime_for starts a fresh browser
+                if attempt == _OPEN_TRIES:
+                    raise _browser_unavailable("the browser kept closing", exc) from exc
+                _log.warning("the browser was gone when a tab opened; starting it again")
+                continue
+            except BaseException:
+                self._release(member)
+                raise
+            return runtime, session
+        msg = "unreachable: the loop returns or raises"
+        raise AssertionError(msg)
 
     @asynccontextmanager
     async def _session(self, job: ApplyJob) -> AsyncGenerator[ApplySession]:
